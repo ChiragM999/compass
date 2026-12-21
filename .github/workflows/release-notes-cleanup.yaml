@@ -17,6 +17,7 @@ permissions:
 
 jobs:
   cleanup_notes:
+    if: github.repository == 'mongodb-js/compass'
     name: Cleanup Notes
     runs-on: ubuntu-latest
     steps:

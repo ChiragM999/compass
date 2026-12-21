@@ -13,6 +13,7 @@ on:
 
 jobs:
   detect-flags:
+    if: github.repository == 'mongodb-js/compass'
     name: Detect new feature flags
     runs-on: ubuntu-latest
     permissions:

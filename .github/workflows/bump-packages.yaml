@@ -10,6 +10,7 @@ permissions:
 
 jobs:
   update_generated_files:
+    if: github.repository == 'mongodb-js/compass'
     name: Bump packages
     runs-on: ubuntu-latest
     steps:

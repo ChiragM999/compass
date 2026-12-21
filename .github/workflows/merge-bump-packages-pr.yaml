@@ -10,6 +10,7 @@ permissions:
 
 jobs:
   merge_bump_packages_pr:
+    if: github.repository == 'mongodb-js/compass'
     name: Merge bump packages PR
     runs-on: ubuntu-latest
     steps:

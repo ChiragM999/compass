@@ -16,6 +16,7 @@ permissions:
 
 jobs:
   merge_update_dependencies_prs:
+    if: github.repository == 'mongodb-js/compass'
     name: Merge update dependencies PRs
     runs-on: ubuntu-latest
     steps:
