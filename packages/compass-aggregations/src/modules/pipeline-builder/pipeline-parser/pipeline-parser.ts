@@ -12,14 +12,14 @@ function commentsToCommentGroups(
   comments: t.Comment[]
 ): (t.CommentBlock | t.CommentLine[])[] {
   const groups: (t.CommentBlock | t.CommentLine[])[] = [];
-  let i = 0;
   for (const comment of comments) {
+    const lastGroup = groups[groups.length - 1];
     if (comment.type === 'CommentBlock') {
       groups.push(comment);
-      i++;
+    } else if (Array.isArray(lastGroup)) {
+      lastGroup.push(comment);
     } else {
-      groups[i] ??= [];
-      (groups[i] as t.CommentLine[]).push(comment);
+      groups.push([comment]);
     }
   }
   return groups;

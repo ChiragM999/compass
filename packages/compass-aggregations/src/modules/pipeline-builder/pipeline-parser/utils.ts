@@ -24,9 +24,18 @@ export class PipelineParserError extends SyntaxError {
   }
 }
 
+/**
+ * Generates source that is only going to be parsed again. Formatting takes
+ * several times longer than generating and parsing, use `generate` only for
+ * the code that the user will see
+ */
+export function generateUnformatted(ast: Node): string {
+  return babelGenerate(ast).code;
+}
+
 export function generate(ast: Node, formatOptions?: FormatOptions) {
   return prettify(
-    babelGenerate(ast).code,
+    generateUnformatted(ast),
     'javascript-expression',
     formatOptions
   );

@@ -1,3 +1,4 @@
+import { getCollationForExecution, isCollationReady } from './collation-string';
 import type { AnyAction } from 'redux';
 import { isAction } from '../utils/is-action';
 import type { NewPipelineConfirmedAction } from './is-new-pipeline-confirm';
@@ -170,14 +171,18 @@ export const openCreateView = (): PipelineBuilderThunkAction<Promise<void>> => {
   ) => {
     const state = getState();
     const sourceNs = state.namespace;
-    const sourcePipeline = await getPipelineFromBuilderState(
-      getState(),
-      pipelineBuilder
-    );
+    if (!isCollationReady(state.collationString)) {
+      return;
+    }
+    const [sourcePipeline, collation] = await Promise.all([
+      getPipelineFromBuilderState(state, pipelineBuilder),
+      getCollationForExecution(state.collationString),
+    ]);
 
     const meta = {
       source: sourceNs,
       pipeline: sourcePipeline,
+      ...(collation && { collation }),
     };
 
     const { id: connectionId } = connectionInfoRef.current;

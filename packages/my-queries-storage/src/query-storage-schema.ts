@@ -9,6 +9,7 @@ const queryProps = {
   limit: z.number().optional(),
   update: z.any().optional(),
   hint: z.any().optional(),
+  maxTimeMS: z.number().optional().catch(undefined),
 };
 
 const commonMetadata = {

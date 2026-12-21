@@ -40,11 +40,10 @@ export class BaseCompassPipelineStorage<
 
   async create(data: Omit<SavedPipeline, 'lastModified'>): Promise<boolean> {
     try {
-      await this.userData.write(data.id, {
+      return await this.userData.write(data.id, {
         ...data,
         lastModified: Date.now(),
       } as z.input<TSchema>);
-      return true;
     } catch {
       return false;
     }
@@ -55,12 +54,11 @@ export class BaseCompassPipelineStorage<
     attributes: Partial<SavedPipeline>
   ): Promise<boolean> {
     try {
-      await this.userData.write(id, {
+      return await this.userData.write(id, {
         ...(await this.userData.readOne(id)),
         ...attributes,
         lastModified: Date.now(),
       } as z.input<TSchema>);
-      return true;
     } catch {
       return false;
     }

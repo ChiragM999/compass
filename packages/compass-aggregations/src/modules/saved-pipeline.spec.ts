@@ -1,5 +1,6 @@
 import { expect } from 'chai';
 import type { SavedPipeline } from '@mongodb-js/my-queries-storage';
+import { createElectronPipelineStorage } from '@mongodb-js/my-queries-storage';
 import Sinon from 'sinon';
 import configureStore from '../../test/configure-store';
 import reducer, {
@@ -26,9 +27,17 @@ describe('saved pipelines module', function () {
 
   describe('#saveCurrentPipeline', function () {
     it('tracks the save when the pipeline has syntax errors', async function () {
-      const result = await configureStore({
-        pipelineText: `[{$match: {_id: ObjectId('invalid')}}]`,
+      const pipelineStorage = createElectronPipelineStorage({
+        basepath: '/tmp/test',
       });
+      Sinon.stub(pipelineStorage, 'createOrUpdate').resolves(true);
+      const result = await configureStore(
+        {
+          pipelineText: `[{$match: {_id: ObjectId('invalid')}}]`,
+        },
+        undefined,
+        { pipelineStorage: { getStorage: () => pipelineStorage } }
+      );
       result.track.resetHistory();
 
       await result.plugin.store.dispatch(saveCurrentPipeline());

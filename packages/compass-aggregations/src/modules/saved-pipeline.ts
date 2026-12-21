@@ -19,6 +19,7 @@ import type { PipelineBuilderThunkAction } from '.';
 const PREFIX = 'aggregations/saved-pipeline';
 
 export const SAVED_PIPELINE_ADD = `${PREFIX}/ADD` as const;
+export const PIPELINE_SAVED = `${PREFIX}/PIPELINE_SAVED` as const;
 export const RESTORE_PIPELINE = `${PREFIX}/RESTORE_PIPELINE` as const;
 
 export interface SavedPipelineAddAction {
@@ -87,11 +88,7 @@ export const getSavedPipelines =
  */
 export const updatePipelineList =
   (): PipelineBuilderThunkAction<void> =>
-  (
-    dispatch,
-    getState,
-    { pipelineStorage, logger: { debug }, globalAppRegistry }
-  ) => {
+  (dispatch, getState, { pipelineStorage, logger: { debug } }) => {
     const state = getState();
     pipelineStorage
       ?.loadAll()
@@ -100,7 +97,6 @@ export const updatePipelineList =
           ({ namespace }) => namespace === state.namespace
         );
         dispatch(savedPipelineAdd(thisNamespacePipelines));
-        globalAppRegistry.emit('agg-pipeline-saved', { name: state.name });
       })
       .catch((err) => {
         debug('Failed to load pipelines', err);
@@ -139,7 +135,9 @@ export const openStoredPipeline = (
       await pipelineBuilder.reset(pipelineData.pipelineText);
       dispatch(restorePipeline(pipelineData, pipelineBuilder));
       await dispatch(
-        collationStringChanged(pipelineData.collationString ?? '')
+        collationStringChanged(pipelineData.collationString ?? '', {
+          restore: true,
+        })
       );
       if (updatePreview) {
         dispatch(updatePipelinePreview());
@@ -162,6 +160,8 @@ export const openStoredPipeline = (
   };
 };
 
+const pendingSaves = new Map<string, Promise<boolean>>();
+
 /**
  * Save the current state of your pipeline
  */
@@ -170,7 +170,14 @@ export const saveCurrentPipeline =
   async (
     dispatch,
     getState,
-    { pipelineBuilder, pipelineStorage, track, connectionInfoRef }
+    {
+      pipelineBuilder,
+      pipelineStorage,
+      track,
+      connectionInfoRef,
+      globalAppRegistry,
+      logger: { debug },
+    }
   ) => {
     if (getState().id === '') {
       dispatch(createId());
@@ -201,7 +208,62 @@ export const saveCurrentPipeline =
         dataService.dataService?.getConnectionString().hosts.join(',') ?? null,
     };
 
-    await pipelineStorage?.createOrUpdate(savedPipeline.id, savedPipeline);
+    const hasBrokenDisabledStage =
+      getState().pipelineBuilder.pipelineMode === 'builder-ui' &&
+      pipelineBuilder.stages.some(
+        (stage) => stage.disabled && stage.syntaxError
+      );
+    const previousSave = pendingSaves.get(id);
+    const write = async () => {
+      await previousSave?.catch(() => {});
+      return Boolean(await pipelineStorage?.createOrUpdate(id, savedPipeline));
+    };
+    const save = write();
+    pendingSaves.set(id, save);
+    let saved = false;
+    let isLatestSave = false;
+    try {
+      saved = await save;
+    } catch (error) {
+      debug('Failed to save pipeline', error);
+    } finally {
+      isLatestSave = pendingSaves.get(id) === save;
+      if (isLatestSave) {
+        pendingSaves.delete(id);
+      }
+    }
+    if (!saved) {
+      openToast('save-pipeline-failed', {
+        title: "Couldn't save pipeline",
+        variant: 'warning',
+        timeout: 10000,
+      });
+      return;
+    }
+
+    const current = getState();
+    if (
+      isLatestSave &&
+      current.id === id &&
+      current.name === name &&
+      current.collationString.text === text &&
+      current.comments === comments &&
+      current.autoPreview === autoPreview &&
+      getPipelineStringFromBuilderState(current, pipelineBuilder) ===
+        savedPipeline.pipelineText
+    ) {
+      dispatch({ type: PIPELINE_SAVED });
+    }
+    if (hasBrokenDisabledStage) {
+      openToast('save-pipeline-with-disabled-errors', {
+        title: 'Disabled stage contains syntax errors',
+        description:
+          'The stage was saved as a comment and may not reopen as a stage.',
+        variant: 'warning',
+        timeout: 10000,
+      });
+    }
+    globalAppRegistry.emit('agg-pipeline-saved', { name });
 
     const stagesLength = await getPipelineFromBuilderState(
       getState(),

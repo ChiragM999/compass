@@ -15,8 +15,8 @@ import type {
 import { StageEditorActionTypes } from './pipeline-builder/stage-editor';
 import type { EditorValueChangeAction } from './pipeline-builder/text-editor-pipeline';
 import { EditorActionTypes } from './pipeline-builder/text-editor-pipeline';
-import type { SavedPipelineAddAction } from './saved-pipeline';
-import { SAVED_PIPELINE_ADD } from './saved-pipeline';
+import { isCollationEdit } from './collation-string';
+import { PIPELINE_SAVED, RESTORE_PIPELINE } from './saved-pipeline';
 import type {
   LoadGeneratedPipelineAction,
   PipelineGeneratedFromQueryAction,
@@ -28,6 +28,9 @@ import { AIPipelineActionTypes } from './pipeline-builder/pipeline-ai';
  */
 export default function reducer(state = false, action: AnyAction): boolean {
   if (
+    isCollationEdit(action) ||
+    action.type === StageEditorActionTypes.WizardToStageClicked ||
+    isAction<ClonePipelineAction>(action, CLONE_PIPELINE) ||
     isAction<StageAddAction>(action, StageEditorActionTypes.StageAdded) ||
     isAction<StageMoveAction>(action, StageEditorActionTypes.StageMoved) ||
     isAction<ChangeStageDisabledAction>(
@@ -59,12 +62,12 @@ export default function reducer(state = false, action: AnyAction): boolean {
     return true;
   }
   if (
-    isAction<ClonePipelineAction>(action, CLONE_PIPELINE) ||
+    action.type === RESTORE_PIPELINE ||
     isAction<NewPipelineConfirmedAction>(
       action,
       ConfirmNewPipelineActions.NewPipelineConfirmed
     ) ||
-    isAction<SavedPipelineAddAction>(action, SAVED_PIPELINE_ADD)
+    action.type === PIPELINE_SAVED
   ) {
     return false;
   }

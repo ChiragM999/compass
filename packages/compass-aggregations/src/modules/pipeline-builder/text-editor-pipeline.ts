@@ -250,18 +250,27 @@ export const loadPreviewForPipeline = (): PipelineBuilderThunkAction<
       },
     } = getState();
 
-    if (await pipelineBuilder.isLastPipelinePreviewEqual(pipeline, true)) {
+    if (pipelineBuilder.isDisposed) {
       return;
     }
 
-    // Ignoring the state of the stage, always try to stop current preview fetch
-    pipelineBuilder.cancelPreviewForPipeline();
-
-    if (!canRunPipeline(autoPreview, pipelineBuilder.syntaxError)) {
+    if (
+      (!collationString.isValid && !collationString.isParsing) ||
+      !canRunPipeline(autoPreview, pipelineBuilder.syntaxError)
+    ) {
+      pipelineBuilder.cancelPreviewForPipeline();
       dispatch({
         type: EditorActionTypes.EditorPreviewFetchSkipped,
       });
 
+      return;
+    }
+
+    if (
+      (await pipelineBuilder.isLastPipelinePreviewEqual(pipeline, true)) ||
+      pipelineBuilder.isDisposed ||
+      getState().collationString.text !== collationString.text
+    ) {
       return;
     }
 
