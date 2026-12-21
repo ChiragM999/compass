@@ -132,6 +132,11 @@ function PerformanceComponent() {
 
   useEffect(() => {
     localAppRegistry.emit('performance-tab-shown');
+    if (!document.hidden) {
+      Actions.serverStats();
+      Actions.top();
+      Actions.currentOp();
+    }
     return () => {
       // Reset the store on unmount so that when this is remounted
       // the errors and previous state are reset.

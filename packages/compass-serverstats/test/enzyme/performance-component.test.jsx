@@ -9,6 +9,7 @@ const {
   renderWithActiveConnection,
   screen,
 } = require('@mongodb-js/testing-library-compass');
+const Actions = require('../../src/actions');
 const ServerStatsStore = require('../../src/stores/server-stats-graphs-store');
 const TopStore = require('../../src/stores/top-store');
 const { PerformanceComponent } = require('../../src/components/');
@@ -18,6 +19,33 @@ const {
 } = require('../../src/plugin-tab-title');
 
 describe('rtss', function () {
+  it('requests every performance sample on mount before the first interval', async function () {
+    const visibility = Object.getOwnPropertyDescriptor(document, 'hidden');
+    Object.defineProperty(document, 'hidden', {
+      configurable: true,
+      value: false,
+    });
+    const polls = [];
+    const listeners = ['serverStats', 'top', 'currentOp'].map((name) =>
+      Actions[name].listen(() => polls.push(name))
+    );
+    try {
+      render(<PerformanceComponent />);
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(polls).to.have.members(['serverStats', 'top', 'currentOp']);
+    } finally {
+      listeners.forEach((unsubscribe) => unsubscribe());
+      cleanup();
+      if (visibility) {
+        Object.defineProperty(document, 'hidden', visibility);
+      } else {
+        delete document.hidden;
+      }
+    }
+  });
+
   it('renames the mounted Performance tab when the connection is saved', async function () {
     const info = {
       id: 'lab',
