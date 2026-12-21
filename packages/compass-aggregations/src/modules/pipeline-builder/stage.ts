@@ -12,6 +12,7 @@ import {
 } from './pipeline-parser/stage-parser';
 import {
   generate,
+  generateUnformatted,
   parseShellBSON,
   type PipelineParserError,
 } from './pipeline-parser/utils';
@@ -83,7 +84,14 @@ export default class Stage {
     this.value = value;
     try {
       if (!isStageLike(this.node, true)) {
-        this.node = createStageNode({ value });
+        const node = createStageNode({
+          key: this.operator ?? undefined,
+          value,
+        });
+        node.leadingComments = this.node.leadingComments;
+        node.trailingComments = this.node.trailingComments;
+        setNodeDisabled(node, this.disabled);
+        this.node = node;
       } else {
         this.node.properties[0].value = babelParser.parseExpression(value);
       }
@@ -149,11 +157,11 @@ export default class Stage {
     return this;
   }
 
-  toString() {
+  toString(generateSource: (node: t.Node) => string = generate) {
     let str = '';
 
     if (!this.syntaxError) {
-      str = generate(this.node);
+      str = generateSource(this.node);
     } else {
       // In cases where stage contains syntax errors, we will not be able to just
       // generate the source from node. Instead we will create a template and use
@@ -184,18 +192,23 @@ export default class Stage {
           this.node.properties[0].trailingComments;
       }
 
-      str = generate(template)
-        .replace('$$_STAGE_OPERATOR', this.operator ?? '')
-        .replace('$$_STAGE_VALUE', this.value ?? '');
+      str = generateSource(template)
+        .replace('$$_STAGE_OPERATOR', () => this.operator ?? '')
+        .replace('$$_STAGE_VALUE', () => this.value ?? '');
     }
 
     if (!this.disabled) {
       return str;
     }
 
-    return str
-      .split('\n')
-      .map((line) => (/^\s*\/\//.test(line) ? line : `// ${line}`))
+    const lines = str.split('\n');
+    const isStageLine = (line: string) => !/^\s*\/\//.test(line);
+    const firstStageLine = lines.findIndex(isStageLine);
+    const lastStageLine = lines.findLastIndex(isStageLine);
+    return lines
+      .map((line, index) =>
+        index >= firstStageLine && index <= lastStageLine ? `// ${line}` : line
+      )
       .join('\n');
   }
 
@@ -203,6 +216,6 @@ export default class Stage {
     if (this.disabled) {
       return null;
     }
-    return await parseShellBSON<Document>(this.toString());
+    return await parseShellBSON<Document>(this.toString(generateUnformatted));
   }
 }

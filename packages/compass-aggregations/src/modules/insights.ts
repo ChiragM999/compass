@@ -71,6 +71,9 @@ export const fetchExplainForPipeline = (): PipelineBuilderThunkAction<
   Promise<void>
 > => {
   return async (dispatch, getState, { pipelineBuilder }) => {
+    if (process.env.COMPASS_DISABLE_INSIGHTS === '1') {
+      return;
+    }
     const { id, namespace, dataService, maxTimeMS } = getState();
     const signal = getAbortSignal(id);
     try {

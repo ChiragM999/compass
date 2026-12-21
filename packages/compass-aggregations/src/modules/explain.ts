@@ -1,7 +1,7 @@
 import type { AnyAction } from 'redux';
 import { isAction } from '../utils/is-action';
 import { getPipelineFromBuilderState } from './pipeline-builder/builder-helpers';
-import { getCollationForExecution } from './collation-string';
+import { getCollationForExecution, isCollationReady } from './collation-string';
 import type { PipelineBuilderThunkAction } from '.';
 
 export type ExplainMode = 'visual-tree' | 'raw-output' | 'interpret';
@@ -10,11 +10,12 @@ export const explainAggregation = (
   mode: ExplainMode
 ): PipelineBuilderThunkAction<Promise<void>> => {
   return async (_dispatch, getState, { pipelineBuilder, localAppRegistry }) => {
-    const pipeline = await getPipelineFromBuilderState(
-      getState(),
-      pipelineBuilder
-    );
-    const { collationString, maxTimeMS } = getState();
+    const state = getState();
+    if (!isCollationReady(state.collationString)) {
+      return;
+    }
+    const pipeline = await getPipelineFromBuilderState(state, pipelineBuilder);
+    const { collationString, maxTimeMS } = state;
     const collation = await getCollationForExecution(collationString);
     const payload = { aggregation: { pipeline, collation, maxTimeMS } };
 

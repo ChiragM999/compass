@@ -36,7 +36,7 @@ export default function reducer(
     return INITIAL_STATE;
   }
   if (isAction<RestorePipelineAction>(action, RESTORE_PIPELINE)) {
-    return action.storedOptions.autoPreview;
+    return action.storedOptions.autoPreview ?? INITIAL_STATE;
   }
   return state;
 }

@@ -450,7 +450,7 @@ export const isLastStageOutputStage = (pipeline: Record<string, unknown>[]) => {
 export const isMissingAtlasStageSupport = (
   env: ServerEnvironment,
   operator: string | null | undefined,
-  serverError: MongoServerError | null | undefined
+  serverError: Partial<Pick<MongoServerError, 'code'>> | null | undefined
 ) => {
   return (
     ![ADL, ATLAS].includes(env) &&

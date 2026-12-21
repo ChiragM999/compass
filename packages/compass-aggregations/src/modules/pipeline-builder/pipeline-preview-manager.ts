@@ -44,6 +44,11 @@ export interface PreviewOptions extends AggregateOptions {
   previewSize?: number;
 }
 
+export type PreviewCompanion = {
+  controller: AbortController;
+  result: Promise<unknown>;
+};
+
 export function createPreviewAggregation(
   pipeline: Document[],
   options: Pick<
@@ -97,48 +102,69 @@ export class PipelinePreviewManager {
     namespace: string,
     getPipeline: () => Promise<Document[]>,
     getPreviewOptions: () => Promise<PreviewOptions>,
-    force = false
+    force = false,
+    companion?: PreviewCompanion
   ): Promise<Document[]> {
     this.queue.get(idx)?.abort();
-    const controller = new AbortController();
+    this.lastPipeline.delete(idx);
+    const controller = companion?.controller ?? new AbortController();
     this.queue.set(idx, controller);
-    // Registered before the pipeline and options (collation) resolve so that
-    // cancelling while they are still parsing aborts this request.
-    const [
-      pipeline,
-      { sampleSize, previewSize, totalDocumentCount, ...options },
-    ] = await abortable(Promise.all([getPipeline(), getPreviewOptions()]), {
-      signal: controller.signal,
-    });
-    if (!force) {
-      await cancellableWait(
-        options.debounceMs ?? DEFAULT_PREVIEW_DEBOUNCE_MS,
-        undefined,
-        controller
-      );
-    }
-    this.lastPipeline.set(idx, pipeline);
-    const result = await aggregatePipeline({
-      dataService: this.dataService,
-      preferences: this.preferences,
-      signal: controller.signal,
-      namespace,
-      pipeline: createPreviewAggregation(pipeline, {
+    const { signal } = controller;
+    try {
+      const {
         sampleSize,
         previewSize,
         totalDocumentCount,
-      }),
-      options: {
-        comment: PREVIEW_AGGREGATION_COMMENT,
-        ...options,
-      },
-    });
-    this.queue.delete(idx);
-    return result;
+        debounceMs,
+        ...options
+      } = await abortable(getPreviewOptions(), { signal });
+      if (!force) {
+        await cancellableWait(
+          debounceMs ?? DEFAULT_PREVIEW_DEBOUNCE_MS,
+          undefined,
+          { signal }
+        );
+      }
+      signal.throwIfAborted();
+      const pipeline = await abortable(getPipeline(), { signal });
+      const [documents] = await abortable(
+        Promise.all([
+          aggregatePipeline({
+            dataService: this.dataService,
+            preferences: this.preferences,
+            signal,
+            namespace,
+            pipeline: createPreviewAggregation(pipeline, {
+              sampleSize,
+              previewSize,
+              totalDocumentCount,
+            }),
+            options: {
+              comment: PREVIEW_AGGREGATION_COMMENT,
+              ...options,
+            },
+          }),
+          companion?.result,
+        ]),
+        { signal }
+      );
+      signal.throwIfAborted();
+      this.lastPipeline.set(idx, pipeline);
+      return documents;
+    } catch (error) {
+      controller.abort();
+      throw error;
+    } finally {
+      if (this.queue.get(idx) === controller) {
+        this.queue.delete(idx);
+      }
+    }
   }
 
   isLastPipelineEqual(idx: number, pipeline: Document[]): boolean {
-    return isEqual(pipeline, this.lastPipeline.get(idx));
+    return (
+      !this.queue.has(idx) && isEqual(pipeline, this.lastPipeline.get(idx))
+    );
   }
 
   /**
@@ -154,11 +180,15 @@ export class PipelinePreviewManager {
    * Clear request queue starting from an index
    */
   clearQueue(from = 0) {
-    for (const [idx, controller] of Array.from(this.queue.entries())) {
+    for (const [idx, controller] of this.queue) {
       if (idx >= from) {
         controller.abort();
-        this.lastPipeline.delete(idx);
         this.queue.delete(idx);
+      }
+    }
+    for (const idx of this.lastPipeline.keys()) {
+      if (idx >= from) {
+        this.lastPipeline.delete(idx);
       }
     }
   }

@@ -103,7 +103,7 @@ export type StagePreviewFetchSuccessAction = {
 export type StagePreviewFetchErrorAction = {
   type: typeof StageEditorActionTypes.StagePreviewFetchError;
   id: number;
-  error: MongoServerError;
+  error: Error & Partial<Pick<MongoServerError, 'code'>>;
 };
 
 export type StageRunAction = {
@@ -270,7 +270,7 @@ export function getIndexOfFirstStageWithServerError(
 
 /** Builds the pipeline string (up to and including `toIndex`) used as
  *  context for the Assistant's Analyze Output entry point. */
-export function getPipelineStringForStage(
+function getPipelineStringForStage(
   stages: StageEditorState['stages'],
   toIndex: number
 ): string {
@@ -283,6 +283,14 @@ export function getPipelineStringForStage(
     .map((s) => `{ ${s.stageOperator}: ${s.value} }`)
     .join(', ')}]`;
 }
+
+export const getStagePipelineForAnalysis =
+  (index: number): PipelineBuilderThunkAction<string> =>
+  (_dispatch, getState) =>
+    getPipelineStringForStage(
+      getState().pipelineBuilder.stageEditor.stages,
+      index
+    );
 
 function canRunStage(stage?: StoreStage, allowOut = false): boolean {
   return (
@@ -315,7 +323,12 @@ export const loadStagePreview = (
       },
       dataService,
       autoPreview,
+      collationString,
     } = getState();
+
+    if (pipelineBuilder.isDisposed) {
+      return;
+    }
 
     const stage = stages[idx];
     if (!stage || stage.type !== 'stage') {
@@ -323,12 +336,20 @@ export const loadStagePreview = (
     }
 
     const { idxInPipeline } = stage;
+    const getCurrentStageIndex = () =>
+      getState().pipelineBuilder.stageEditor.stages.findIndex(
+        (current) =>
+          current.type === 'stage' &&
+          current.id === stage.id &&
+          current.idxInPipeline === idxInPipeline
+      );
     // Ignoring the state of the stage, always try to stop current preview fetch
     pipelineBuilder.cancelPreviewForStage(idxInPipeline);
 
     const stagesForPreview = pipelineFromStore(stages.slice(0, idx + 1));
     const canFetchPreviewForStage =
       autoPreview &&
+      (collationString.isValid || collationString.isParsing) &&
       !stage.disabled &&
       // Only run stage if all previous ones are valid (otherwise it will fail
       // anyway)
@@ -348,14 +369,8 @@ export const loadStagePreview = (
         id: idx,
       });
 
-      const {
-        namespace,
-        maxTimeMS,
-        collationString,
-        limit,
-        largeLimit,
-        collectionStats,
-      } = getState();
+      const { namespace, maxTimeMS, limit, largeLimit, collectionStats } =
+        getState();
 
       // Shared by the preview and the metadata query so collation is parsed
       // at most once per request
@@ -371,22 +386,18 @@ export const loadStagePreview = (
           totalDocumentCount: collectionStats?.document_count,
         })));
 
-      const previewPromise = pipelineBuilder.getPreviewForStage(
-        idxInPipeline,
-        namespace,
-        getPreviewOptions
-      );
-
       const activeDataService = dataService.dataService;
       const isSingleSearchStagePreview =
-        !!activeDataService &&
         stagesForPreview.length === 1 &&
         stagesForPreview[0].stageOperator === '$search';
 
-      const metadataAbortController = new AbortController();
-      const metadataPromise =
+      const metadataController =
         isSingleSearchStagePreview && activeDataService
-          ? (async () => {
+          ? new AbortController()
+          : undefined;
+      const metadataPromise =
+        metadataController && activeDataService
+          ? (async (signal: AbortSignal) => {
               try {
                 const assignment = await experimentationServices.getAssignment(
                   ExperimentTestNames.searchActivationProgramP2,
@@ -399,17 +410,16 @@ export const loadStagePreview = (
                   return null;
                 }
 
-                await cancellableWait(
-                  DEFAULT_PREVIEW_DEBOUNCE_MS,
-                  undefined,
-                  metadataAbortController
-                );
+                await cancellableWait(DEFAULT_PREVIEW_DEBOUNCE_MS, undefined, {
+                  signal,
+                });
                 const previewOptions = await getPreviewOptions();
+                signal.throwIfAborted();
 
                 return await aggregatePipeline({
                   dataService: activeDataService,
                   preferences,
-                  signal: metadataAbortController.signal,
+                  signal,
                   namespace,
                   pipeline: createPreviewAggregation(
                     injectSearchScoreMetadata(
@@ -428,50 +438,49 @@ export const loadStagePreview = (
               } catch {
                 return null;
               }
-            })()
-          : Promise.resolve(null);
+            })(metadataController.signal)
+          : undefined;
+      const [documents, metadataDocs] = await Promise.all([
+        pipelineBuilder.getPreviewForStage(
+          idxInPipeline,
+          namespace,
+          getPreviewOptions,
+          false,
+          metadataController && metadataPromise
+            ? { controller: metadataController, result: metadataPromise }
+            : undefined
+        ),
+        metadataPromise,
+      ]).finally(() => metadataController?.abort());
 
-      try {
-        const [documents, metadataDocs] = await Promise.all([
-          previewPromise,
-          metadataPromise,
-        ]);
-        const stageMetadata = createSearchStageMetadata(
-          metadataDocs,
-          documents.length
-        );
+      const currentIdx = getCurrentStageIndex();
+      if (currentIdx !== -1) {
         dispatch({
           type: StageEditorActionTypes.StagePreviewFetchSuccess,
-          id: idx,
+          id: currentIdx,
           previewDocs: documents.map((doc) => new HadronDocument(doc)),
-          stageMetadata,
+          stageMetadata: createSearchStageMetadata(
+            metadataDocs ?? null,
+            documents.length
+          ),
         });
-      } finally {
-        // Cancel the metadata aggregation if it's still in flight.
-        metadataAbortController.abort();
       }
     } catch (err) {
-      if (dataService.dataService?.isCancelError(err)) {
+      if (
+        dataService.dataService?.isCancelError(err) ||
+        (err instanceof Error && err.name === 'AbortError')
+      ) {
         return;
       }
-
-      // Cancel subsequent stages' preview fetches as they will
-      // error as well.
-      for (let i = idx + 1; i < stages.length; i++) {
-        const futureStage = stages[i];
-        if (
-          futureStage.type === 'stage' &&
-          !futureStage.disabled &&
-          futureStage.loading
-        ) {
-          pipelineBuilder.cancelPreviewForStage(futureStage.idxInPipeline);
-        }
+      const currentIdx = getCurrentStageIndex();
+      if (currentIdx === -1) {
+        return;
       }
-
+      pipelineBuilder.stopPreview(idxInPipeline + 1);
       dispatch({
         type: StageEditorActionTypes.StagePreviewFetchError,
-        id: idx,
-        error: err as MongoServerError,
+        id: currentIdx,
+        error: err instanceof Error ? err : new Error(String(err)),
       });
     }
   };
@@ -917,6 +926,7 @@ export const addStage = (
       includeIndex: true,
     });
 
+    pipelineBuilder.stopPreview(addAfterIdxInPipeline + 1);
     const stage = pipelineBuilder.addStage(addAfterIdxInPipeline);
     track(
       'Aggregation Edited',
@@ -933,6 +943,7 @@ export const addStage = (
       after: addAfter,
       stage: mapBuilderStageToStoreStage(stage, addAfterIdxInPipeline),
     });
+    dispatch(loadPreviewForStagesFrom(addAfter + 1));
   };
 };
 
@@ -972,7 +983,7 @@ export const removeStage = (
 
     const { idxInPipeline } = stageInStore;
 
-    pipelineBuilder.cancelPreviewForStage(idxInPipeline);
+    pipelineBuilder.stopPreview(idxInPipeline);
     const stage = pipelineBuilder.removeStage(idxInPipeline);
     track(
       'Aggregation Edited',
@@ -1047,6 +1058,9 @@ export const moveStage = (
         connectionInfoRef.current
       );
 
+      pipelineBuilder.stopPreview(
+        Math.min(stageAtFromIdx.idxInPipeline, toIdxInPipeline)
+      );
       pipelineBuilder.moveStage(stageAtFromIdx.idxInPipeline, toIdxInPipeline);
       dispatch({ type: StageEditorActionTypes.StageMoved, from, to });
       dispatch(loadPreviewForStagesFrom(Math.min(from, to)));
@@ -1206,6 +1220,7 @@ export const convertWizardToStage = (
     }
 
     const afterStageIndex = storeIndexToPipelineIndex(stages, at);
+    pipelineBuilder.stopPreview(afterStageIndex + 1);
     const stage = pipelineBuilder.addStage(afterStageIndex);
     stage.changeOperator(itemAtIdx.stageOperator);
 
@@ -1249,7 +1264,7 @@ export type StoreStage = {
   stageOperator: string | null;
   value: string | null;
   syntaxError: PipelineParserError | null;
-  serverError: MongoServerError | null;
+  serverError: (Error & Partial<Pick<MongoServerError, 'code'>>) | null;
   loading: boolean;
   previewDocs: HadronDocument[] | null;
   // Sticky flag: true once a successful preview has returned at least one

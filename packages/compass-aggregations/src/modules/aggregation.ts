@@ -27,7 +27,7 @@ import {
   mapPipelineModeToEditorViewType,
 } from './pipeline-builder/builder-helpers';
 import { fetchExplainForPipeline } from './insights';
-import { getCollationForExecution } from './collation-string';
+import { getCollationForExecution, isCollationReady } from './collation-string';
 import type { PipelineBuilderThunkAction } from '.';
 
 // Used in the `comment` on the aggregate command to help identify
@@ -136,10 +136,12 @@ export const INITIAL_STATE: State = {
   resultsViewType: 'document',
 };
 
-function getAggregationError(error: Error): AggregationError {
+function getAggregationError(
+  error: Error & Partial<Pick<MongoServerError, 'errInfo'>>
+): AggregationError {
   return {
     message: error.message,
-    info: (error as MongoServerError).errInfo,
+    info: error.errInfo,
   };
 }
 
@@ -226,6 +228,8 @@ const reducer: Reducer<State, Action> = (state = INITIAL_STATE, action) => {
       ...state,
       isLast: true,
       loading: false,
+      abortController: undefined,
+      previousPageData: undefined,
       page: action.page,
     };
   }
@@ -322,10 +326,11 @@ export const runAggregation = (): PipelineBuilderThunkAction<Promise<void>> => {
       preferences,
     }
   ) => {
-    const pipeline = await getPipelineFromBuilderState(
-      getState(),
-      pipelineBuilder
-    );
+    const state = getState();
+    if (!state.collationString.isParsing && !state.collationString.isValid) {
+      return;
+    }
+    const pipeline = await getPipelineFromBuilderState(state, pipelineBuilder);
 
     if (
       !(await confirmWriteOperationIfNeeded({
@@ -339,6 +344,9 @@ export const runAggregation = (): PipelineBuilderThunkAction<Promise<void>> => {
       return;
     }
 
+    if (pipelineBuilder.isDisposed) {
+      return;
+    }
     pipelineBuilder.stopPreview();
 
     void dispatch(fetchExplainForPipeline());
@@ -452,15 +460,11 @@ const fetchAggregationData = (
     // Cancel the existing aggregate
     _abortAggregation(_abortController);
 
+    const abortController = new AbortController();
+    const signal = abortController.signal;
+    dispatch({ type: ActionTypes.AggregationStarted, abortController });
+
     try {
-      const abortController = new AbortController();
-      const signal = abortController.signal;
-
-      dispatch({
-        type: ActionTypes.AggregationStarted,
-        abortController,
-      });
-
       const collation = await getCollationForExecution(collationString);
       const options: AggregateOptions = {
         maxTimeMS: maxTimeMS ?? DEFAULT_MAX_TIME_MS,
@@ -483,10 +487,13 @@ const fetchAggregationData = (
         options,
         ...(!isMergeOrOut && {
           skip: (page - 1) * limit,
-          limit,
+          limit: limit + 1,
         }),
       });
 
+      if (getState().aggregation.abortController !== abortController) {
+        return;
+      }
       if (isMergeOrOut) {
         connectionScopedAppRegistry.emit(
           'agg-pipeline-out-executed',
@@ -502,40 +509,40 @@ const fetchAggregationData = (
       } else {
         dispatch({
           type: ActionTypes.AggregationFinished,
-          documents: documents.map((doc) => new HadronDocument(doc)),
+          documents: documents
+            .slice(0, limit)
+            .map((doc) => new HadronDocument(doc)),
           page,
-          isLast: documents.length < limit,
+          isLast: documents.length <= limit,
         });
       }
     } catch (e) {
       // User cancel is handled in cancelAggregation
-      if (dataService.isCancelError(e)) {
+      if (
+        dataService.isCancelError(e) ||
+        getState().aggregation.abortController !== abortController
+      ) {
         return;
       }
-      // Server errors are surfaced to the user
-      if ((e as MongoServerError).code) {
-        dispatch({
-          type: ActionTypes.AggregationFailed,
-          error: getAggregationError(e as Error),
-          page,
-        });
-        if ((e as MongoServerError).codeName === 'MaxTimeMSExpired') {
-          track(
-            'Aggregation Timed Out',
-            { max_time_ms: maxTimeMS ?? null },
-            connectionInfoRef.current
-          );
-        }
-        log.warn(
-          mongoLogId(1001000106),
-          'Aggregations',
-          'Failed to run aggregation',
-          { message: (e as Error).message }
+      const error = e instanceof Error ? e : new Error(String(e));
+      dispatch({
+        type: ActionTypes.AggregationFailed,
+        error: getAggregationError(error),
+        page,
+      });
+      if ('codeName' in error && error.codeName === 'MaxTimeMSExpired') {
+        track(
+          'Aggregation Timed Out',
+          { max_time_ms: maxTimeMS ?? null },
+          connectionInfoRef.current
         );
-        return;
       }
-      // Anything else is not expected, throw
-      throw e;
+      log.warn(
+        mongoLogId(1001000106),
+        'Aggregations',
+        'Failed to run aggregation',
+        { message: error.message }
+      );
     }
   };
 };
@@ -555,6 +562,9 @@ export const exportAggregationResults = (): PipelineBuilderThunkAction<
       collationString,
     } = getState();
 
+    if (!isCollationReady(collationString)) {
+      return;
+    }
     const [pipeline, collation] = await Promise.all([
       getPipelineFromBuilderState(getState(), pipelineBuilder),
       getCollationForExecution(collationString),

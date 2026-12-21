@@ -1,6 +1,6 @@
 import type { Reducer } from 'redux';
 import parseNs from '@mongodb-js/mongodb-ns';
-import type { Document } from 'bson';
+import type { CollationOptions, Document } from 'mongodb';
 import type { CreateViewThunkAction } from '../../stores/create-view';
 import { isAction } from '../../utils/is-action';
 
@@ -12,7 +12,8 @@ export type CreateViewState = {
   name: string;
   error: Error | null;
   source: string;
-  pipeline: unknown[];
+  pipeline: Document[];
+  collation?: CollationOptions;
 };
 
 export const INITIAL_STATE: CreateViewState = {
@@ -40,7 +41,8 @@ export type OpenAction = {
   type: typeof CreateViewActionTypes.Open;
   connectionId: string;
   source: string;
-  pipeline: unknown[];
+  pipeline: Document[];
+  collation?: CollationOptions;
   duplicate: boolean;
 };
 
@@ -84,17 +86,20 @@ export const open = ({
   connectionId,
   sourceNs,
   sourcePipeline,
+  collation,
   duplicate,
 }: {
   connectionId: string;
   sourceNs: string;
-  sourcePipeline: unknown[];
+  sourcePipeline: Document[];
+  collation?: CollationOptions;
   duplicate: boolean;
 }): OpenAction => ({
   type: CreateViewActionTypes.Open,
   connectionId,
   source: sourceNs,
   pipeline: sourcePipeline,
+  ...(collation && { collation }),
   duplicate: duplicate,
 });
 
@@ -140,13 +145,13 @@ const reducer: Reducer<CreateViewState, CreateViewAction> = (
   }
   if (isAction<OpenAction>(action, CreateViewActionTypes.Open)) {
     return {
-      ...state,
       ...INITIAL_STATE,
       isVisible: true,
       connectionId: action.connectionId,
       isDuplicating: action.duplicate,
       source: action.source,
       pipeline: action.pipeline,
+      ...(action.collation && { collation: action.collation }),
     };
   }
   if (
@@ -208,10 +213,11 @@ export const createView = (): CreateViewThunkAction<Promise<void>> => {
       name: viewName,
       source: viewSource,
       pipeline: viewPipeline,
+      collation,
       connectionId,
     } = getState();
     const { database } = parseNs(viewSource);
-    const options = {};
+    const options = collation ? { collation } : {};
 
     dispatch(clearError());
 
@@ -219,12 +225,7 @@ export const createView = (): CreateViewThunkAction<Promise<void>> => {
       const dataService = connections.getDataServiceForConnection(connectionId);
 
       dispatch(toggleIsRunning(true));
-      await dataService.createView(
-        viewName,
-        viewSource,
-        viewPipeline as Document[],
-        options
-      );
+      await dataService.createView(viewName, viewSource, viewPipeline, options);
       const ns = `${database}.${viewName}`;
       track(
         'Aggregation Saved As View',

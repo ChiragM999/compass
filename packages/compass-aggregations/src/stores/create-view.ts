@@ -1,3 +1,4 @@
+import type { CollationOptions, Document } from 'mongodb';
 import type { Action } from 'redux';
 import { createStore, applyMiddleware } from 'redux';
 import type { ThunkAction } from 'redux-thunk';
@@ -37,7 +38,8 @@ export type CreateViewThunkAction<
 
 type OpenCreateViewEventParams = {
   source: string;
-  pipeline: any[];
+  pipeline: Document[];
+  collation?: CollationOptions;
   duplicate?: boolean;
 };
 
@@ -80,6 +82,7 @@ export function activateCreateViewPlugin(
           connectionId: connectionMeta.connectionId,
           sourceNs: eventParams.source,
           sourcePipeline: eventParams.pipeline,
+          collation: eventParams.collation,
           duplicate: eventParams.duplicate ?? false,
         })
       );

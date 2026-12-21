@@ -9,7 +9,7 @@ import { ActionTypes as WorkspaceActionTypes } from './workspace';
 import type { NewPipelineConfirmedAction } from './is-new-pipeline-confirm';
 import { ActionTypes as ConfirmNewPipelineActions } from './is-new-pipeline-confirm';
 import { getPipelineFromBuilderState } from './pipeline-builder/builder-helpers';
-import { getCollationForExecution } from './collation-string';
+import { getCollationForExecution, isCollationReady } from './collation-string';
 import type { PipelineBuilderThunkAction } from '.';
 
 export const ActionTypes = {
@@ -74,9 +74,7 @@ const reducer: Reducer<State, AnyAction> = (state = INITIAL_STATE, action) => {
   }
   if (isAction<CountFailedAction>(action, ActionTypes.CountFailed)) {
     return {
-      ...state,
       loading: false,
-      abortController: undefined,
     };
   }
   return state;
@@ -100,10 +98,15 @@ export const countDocuments = (): PipelineBuilderThunkAction<Promise<void>> => {
       collationString,
     } = getState();
 
-    if (!dataService) {
+    if (
+      !dataService ||
+      pipelineBuilder.isDisposed ||
+      !isCollationReady(collationString)
+    ) {
       return;
     }
 
+    getState().countDocuments.abortController?.abort();
     const abortController = new AbortController();
     const signal = abortController.signal;
     dispatch({
@@ -128,7 +131,7 @@ export const countDocuments = (): PipelineBuilderThunkAction<Promise<void>> => {
         collation: collation ?? undefined,
       };
 
-      const [{ count }] = await aggregatePipeline({
+      const [result] = await aggregatePipeline({
         dataService,
         preferences,
         signal,
@@ -142,7 +145,7 @@ export const countDocuments = (): PipelineBuilderThunkAction<Promise<void>> => {
       }
       dispatch({
         type: ActionTypes.CountFinished,
-        count: Number(count),
+        count: Number(result?.count ?? 0),
       });
     } catch {
       if (!isCurrentRequest()) {

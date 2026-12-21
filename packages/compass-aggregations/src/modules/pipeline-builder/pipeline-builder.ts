@@ -4,10 +4,14 @@ import type { PreferencesAccess } from '@mongodb-js/compass-preferences-model';
 import { isLastStageOutputStage } from '../../utils/stage';
 import type { DataService } from '../data-service';
 import { PipelinePreviewManager } from './pipeline-preview-manager';
-import type { PreviewOptions } from './pipeline-preview-manager';
+import type {
+  PreviewCompanion,
+  PreviewOptions,
+} from './pipeline-preview-manager';
 import { PipelineParser } from './pipeline-parser';
 import Stage from './stage';
 import {
+  generateUnformatted,
   parseShellBSON,
   PipelineParserError,
   prettify,
@@ -29,6 +33,17 @@ export class PipelineBuilder {
   private _stages: Stage[] = [];
   // todo: make private COMPASS-6167
   previewManager: PipelinePreviewManager;
+  private disposed = false;
+
+  get isDisposed(): boolean {
+    return this.disposed;
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.stopPreview();
+  }
+
   private parsePromise: Promise<void> = Promise.resolve();
 
   constructor(
@@ -275,9 +290,13 @@ export class PipelineBuilder {
   async getPipelineFromStages(
     stages = this.nonEmptyStages
   ): Promise<Document[]> {
-    return await parseShellBSON<Document[]>(
-      this.getPipelineStringFromStages(stages)
-    );
+    const code = stages
+      // A disabled stage is only a comment, its comma would leave an empty item
+      .filter((stage) => !stage.disabled)
+      .map((stage) => stage.toString(generateUnformatted))
+      // On a new line because the stage might end with a line comment
+      .join('\n,\n');
+    return await parseShellBSON<Document[]>(`[${code}\n]`);
   }
 
   /**
@@ -308,14 +327,16 @@ export class PipelineBuilder {
     idx: number,
     namespace: string,
     getPreviewOptions: () => Promise<PreviewOptions>,
-    force = false
+    force = false,
+    companion?: PreviewCompanion
   ): Promise<Document[]> {
     return this.previewManager.getPreviewForStage(
       idx,
       namespace,
       () => this.getPipelineFromStages(this.stages.slice(0, idx + 1)),
       getPreviewOptions,
-      force
+      force,
+      companion
     );
   }
 

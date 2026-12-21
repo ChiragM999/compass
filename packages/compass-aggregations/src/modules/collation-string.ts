@@ -6,6 +6,7 @@ import { isAction } from '../utils/is-action';
 import type { NewPipelineConfirmedAction } from './is-new-pipeline-confirm';
 import { ActionTypes as ConfirmNewPipelineActions } from './is-new-pipeline-confirm';
 import type { PipelineBuilderThunkAction } from '.';
+import { updatePipelinePreview } from './pipeline-builder/builder-helpers';
 
 /**
  * Collation string changed action.
@@ -18,7 +19,15 @@ const COLLATION_STRING_PARSED =
 type CollationStringChangedAction = {
   type: typeof COLLATION_STRING_CHANGED;
   collationString: string;
+  restore?: boolean;
 };
+
+export function isCollationEdit(action: AnyAction): boolean {
+  return (
+    isAction<CollationStringChangedAction>(action, COLLATION_STRING_CHANGED) &&
+    !action.restore
+  );
+}
 
 type CollationStringParsedAction = {
   type: typeof COLLATION_STRING_PARSED;
@@ -75,13 +84,20 @@ async function getCollationStateFromString(
   }
 }
 
+export function isCollationReady(state: CollationStringState): boolean {
+  return !state.isParsing && state.isValid;
+}
+
 export async function getCollationForExecution(
   collationState: CollationStringState
 ): Promise<CollationOptions | null> {
-  if (!collationState.isParsing) {
-    return collationState.value;
+  const parsed = collationState.isParsing
+    ? await getCollationStateFromString(collationState.text)
+    : collationState;
+  if (!parsed.isValid) {
+    throw new Error('Invalid collation');
   }
-  return (await getCollationStateFromString(collationState.text)).value;
+  return parsed.value;
 }
 
 /**
@@ -118,7 +134,8 @@ export default function reducer(
  * Action creator for collation string changed event.
  */
 export const collationStringChanged = (
-  value: string
+  value: string,
+  options: { updatePreview?: boolean; restore?: boolean } = {}
 ): PipelineBuilderThunkAction<
   Promise<void>,
   CollationStringChangedAction | CollationStringParsedAction
@@ -127,11 +144,16 @@ export const collationStringChanged = (
     dispatch({
       type: COLLATION_STRING_CHANGED,
       collationString: value,
+      restore: options.restore,
     });
+    const change = getState().collationString;
     const collationState = await getCollationStateFromString(value);
-    if (getState().collationString.text !== value) {
+    if (getState().collationString !== change) {
       return;
     }
     dispatch({ type: COLLATION_STRING_PARSED, collationState });
+    if (options.updatePreview) {
+      dispatch(updatePipelinePreview());
+    }
   };
 };

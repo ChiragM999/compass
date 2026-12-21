@@ -29,6 +29,7 @@ const NOT_FETCHABLE_STATUSES: SearchIndexesStatus[] = [
 ];
 
 export const ActionTypes = {
+  SearchSupported: 'compass-aggregations/search-indexes/SearchSupported',
   FetchIndexesStarted:
     'compass-aggregations/search-indexes/FetchIndexesStarted',
   FetchIndexesFinished:
@@ -51,6 +52,7 @@ type FetchIndexesFailedAction = {
 };
 
 export type SearchIndexesAction =
+  | { type: typeof ActionTypes.SearchSupported }
   | FetchIndexesFailedAction
   | FetchIndexesStartedAction
   | FetchIndexesFinishedAction;
@@ -68,6 +70,9 @@ export const INITIAL_STATE: State = {
 };
 
 const reducer: Reducer<State, Action> = (state = INITIAL_STATE, action) => {
+  if (action.type === ActionTypes.SearchSupported) {
+    return { ...state, isSearchIndexesSupported: true };
+  }
   if (
     isAction<FetchIndexesStartedAction>(action, ActionTypes.FetchIndexesStarted)
   ) {

@@ -82,7 +82,11 @@ const reducer: Reducer<SettingsState, Action> = (
     };
   }
 
-  if (isAction<SetSampleSizeAction>(action, SET_SAMPLE_SIZE)) {
+  if (
+    isAction<SetSampleSizeAction>(action, SET_SAMPLE_SIZE) &&
+    Number.isSafeInteger(action.value) &&
+    action.value > 0
+  ) {
     return {
       ...state,
       sampleSize: action.value,
@@ -90,7 +94,11 @@ const reducer: Reducer<SettingsState, Action> = (
     };
   }
 
-  if (isAction<SetLimitAction>(action, SET_LIMIT)) {
+  if (
+    isAction<SetLimitAction>(action, SET_LIMIT) &&
+    Number.isSafeInteger(action.value) &&
+    action.value > 0
+  ) {
     return {
       ...state,
       limit: action.value,

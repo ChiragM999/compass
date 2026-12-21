@@ -176,7 +176,7 @@ describe('aggregation module', function () {
 
       expect(omit(aggregation, 'documents')).to.deep.equal({
         pipeline: [],
-        isLast: false,
+        isLast: true,
         page: 3,
         limit: 4,
         loading: false,
@@ -227,7 +227,7 @@ describe('aggregation module', function () {
         },
         {
           aggregate() {
-            return Promise.resolve(mockDocuments);
+            return Promise.resolve([...mockDocuments, { id: 5 }]);
           },
         } as any
       );

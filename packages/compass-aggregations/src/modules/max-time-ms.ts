@@ -4,6 +4,7 @@ import { isAction } from '../utils/is-action';
 import type { NewPipelineConfirmedAction } from './is-new-pipeline-confirm';
 import { ActionTypes as ConfirmNewPipelineActions } from './is-new-pipeline-confirm';
 import type { PipelineBuilderThunkAction } from '.';
+import { updatePipelinePreview } from './pipeline-builder/builder-helpers';
 
 export const MAX_TIME_MS_CHANGED =
   'aggregations/max-time-ms/MAX_TIME_MS_CHANGED' as const;
@@ -32,14 +33,19 @@ const reducer: Reducer<State, Action> = (state = INITIAL_STATE, action) => {
 };
 
 export const maxTimeMSChanged = (
-  value: number | null
+  value: number | null,
+  updatePreview = true
 ): PipelineBuilderThunkAction<void> => {
-  return (dispatch, _getState, { preferences }) => {
+  return (dispatch, getState, { preferences }) => {
     const maxTimeMS = capMaxTimeMSAtPreferenceLimit(preferences, value);
+    const changed = getState().maxTimeMS !== maxTimeMS;
     dispatch({
       type: MAX_TIME_MS_CHANGED,
       maxTimeMS,
     });
+    if (changed && updatePreview) {
+      dispatch(updatePipelinePreview());
+    }
   };
 };
 

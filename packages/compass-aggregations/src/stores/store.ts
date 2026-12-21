@@ -1,3 +1,4 @@
+import { getLastStageOperator, isOutputStage } from '../utils/stage';
 import type { Store } from 'redux';
 import { createStore, applyMiddleware } from 'redux';
 import thunk from 'redux-thunk';
@@ -43,6 +44,7 @@ import {
 } from '../modules/collections-fields';
 import type { CollectionInfo } from '../modules/collections-fields';
 import {
+  ActionTypes as SearchActions,
   INITIAL_STATE as SEARCH_INDEXES_INITIAL_STATE,
   stopPollingSearchIndexes,
 } from '../modules/search-indexes';
@@ -175,7 +177,10 @@ export function activateAggregationsPlugin(
       editViewName: options.editViewName,
       searchIndexes: {
         ...SEARCH_INDEXES_INITIAL_STATE,
-        isSearchIndexesSupported: Boolean(options.isSearchIndexesSupported),
+        isSearchIndexesSupported: Boolean(
+          options.isSearchIndexesSupported ||
+          (!collectionModel.isView && instance.isSearchIndexesSupported)
+        ),
       },
       // This is the initial state of the STAGE WIZARD side panel (NOT OPTIONS
       // side panel)
@@ -212,6 +217,12 @@ export function activateAggregationsPlugin(
   const refreshInput = () => {
     void store.dispatch(refreshInputDocuments());
   };
+
+  on(instance, 'change:isSearchIndexesSupported', () => {
+    if (!collectionModel.isView && instance.isSearchIndexesSupported) {
+      store.dispatch({ type: SearchActions.SearchSupported });
+    }
+  });
 
   on(localAppRegistry, 'generate-aggregation-from-query', (data) => {
     void store.dispatch(generateAggregationFromQuery(data));
@@ -281,7 +292,7 @@ export function activateAggregationsPlugin(
   void loadInitialPipeline();
 
   store.dispatch(
-    maxTimeMSChanged(preferences.getPreferences().maxTimeMS || null)
+    maxTimeMSChanged(preferences.getPreferences().maxTimeMS || null, false)
   );
 
   const onCloseOrReplace = () => {
@@ -293,6 +304,12 @@ export function activateAggregationsPlugin(
   addCleanup(workspaces.onTabClose?.(onCloseOrReplace));
 
   addCleanup(() => {
+    pipelineBuilder.dispose();
+    const { aggregation, countDocuments } = store.getState();
+    if (!isOutputStage(getLastStageOperator(aggregation.pipeline))) {
+      aggregation.abortController?.abort();
+    }
+    countDocuments.abortController?.abort();
     store.dispatch(stopPollingSearchIndexes());
   });
 
