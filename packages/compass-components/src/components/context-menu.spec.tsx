@@ -99,6 +99,18 @@ describe('useContextMenuGroups', function () {
     expect(screen.getByTestId('menu-group-0-item-1')).to.exist;
   });
 
+  it('does not let the anchor of the last menu catch the next right-click', function () {
+    render(
+      <TestComponent items={[{ label: 'Test Item', onAction: () => {} }]} />
+    );
+
+    userEvent.click(screen.getByTestId(menuTestTriggerId), { button: 2 });
+
+    expect(
+      screen.getByTestId('context-menu-anchor').style.pointerEvents
+    ).to.equal('none');
+  });
+
   it('triggers the correct action when menu item is clicked', function () {
     const onAction = sinon.spy();
     const items = [

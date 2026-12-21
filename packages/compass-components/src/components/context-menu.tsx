@@ -94,6 +94,9 @@ export function ContextMenu({
           // This is to ensure the menu gets positioned correctly as the left and top updates
           width: 1,
           height: 1,
+          // The anchor stays where the last menu opened. Without this, the next
+          // right-click on that spot lands on it instead of on the content.
+          pointerEvents: 'none',
         }}
       />
       <Menu
