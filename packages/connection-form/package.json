@@ -49,7 +49,6 @@
   },
   "dependencies": {
     "@mongodb-js/compass-components": "^1.72.0",
-    "@mongodb-js/compass-editor": "^0.74.0",
     "@mongodb-js/connection-info": "^0.31.0",
     "@mongodb-js/mongodb-build-info": "^1.9.24",
     "@mongodb-js/mongodb-data-service": "^22.43.0",

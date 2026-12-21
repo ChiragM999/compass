@@ -4,9 +4,9 @@
   "productName": "MongoDB Compass",
   "description": "The MongoDB GUI",
   "homepage": "https://www.mongodb.com/products/compass",
-  "version": "0.0.1-dev.0",
+  "version": "1.54.1",
   "apiVersion": "3.0.0",
-  "main": "build/main.js",
+  "main": "build/main-fast.js",
   "author": {
     "name": "MongoDB Inc",
     "email": "compass@mongodb.com"
@@ -36,7 +36,8 @@
           "productName": "MongoDB Compass",
           "bundleId": "com.mongodb.compass",
           "plugins-directory": ".mongodb/compass/plugins",
-          "upgradeCode": "0152273D-2F9F-4913-B67F-0FCD3557FFD1"
+          "upgradeCode": "0152273D-2F9F-4913-B67F-0FCD3557FFD1",
+          "isolated": true
         },
         "compass-readonly": {
           "name": "mongodb-compass-readonly",
@@ -97,7 +98,7 @@
       },
       "asar": {
         "unpack": [
-          "**/@mongosh/node-runtime-worker-thread/**",
+          "**/build/shell-worker/**",
           "**/web-worker/**",
           "**/interruptor/**",
           "**/kerberos/**",
@@ -142,15 +143,16 @@
   "scripts": {
     "install": "node scripts/download-fonts.js && node scripts/download-csfle.js",
     "electron-rebuild": "node scripts/electron-rebuild.js",
-    "prestart": "npm run electron-rebuild && npm run compile --workspace=@mongodb-js/webpack-config-compass",
+    "prestart": "npm run electron-rebuild && npm run compile --workspace=@mongodb-js/webpack-config-compass && node shell-worker/build.js --formatter-only",
     "start": "HADRON_DISTRIBUTION=${HADRON_DISTRIBUTION:-compass} npm run webpack serve -- --mode development",
     "test-electron": "npm run test-main && npm run test-renderer",
     "test-main": "xvfb-maybe electron-mocha --no-sandbox \"./src/main/**/*.spec.*\"  \"./src/main/**/*.test.*\" \"./src/preload/**/*.spec.*\"",
     "test-renderer": "xvfb-maybe electron-mocha --no-sandbox --config ./.mocharc.renderer.js \"./src/app/**/*.spec.*\"",
     "check": "npm run typecheck && npm run lint && npm run depcheck",
     "webpack": "webpack-compass",
+    "ship-startup-cache": "node startup/warm-cache.js",
     "compile": "npm run webpack -- --mode production",
-    "postcompile": "npm run generate-3rd-party-notices",
+    "postcompile": "node shell-worker/build.js && node startup/install.js && npm run generate-3rd-party-notices",
     "check-bundled-app-size": "ts-node ./scripts/check-bundled-app-size.ts",
     "generate-3rd-party-notices": "mongodb-sbom-tools generate-3rd-party-notices --product='Mongodb Compass' --dependencies=../../.sbom/dependencies.json > THIRD-PARTY-NOTICES.md",
     "postgenerate-3rd-party-notices": "prettier --write THIRD-PARTY-NOTICES.md",
@@ -184,8 +186,8 @@
     "@mongodb-js/connection-string-policy": "^0.2.14",
     "@mongodb-js/device-id": "^0.4.24",
     "@mongodb-js/native-machine-id": "^1.0.8",
-    "@mongosh/node-runtime-worker-thread": "^5.5.7",
     "clipboard": "^2.0.6",
+    "interruptor": "^2.0.1",
     "kerberos": "^7.1.0",
     "mongodb-client-encryption": "^7.2.2",
     "os-dns-native": "^2.0.1",
@@ -253,6 +255,8 @@
     "@mongodb-js/tsconfig-compass": "^1.3.2",
     "@mongodb-js/webpack-config-compass": "^1.15.0",
     "@mongodb-js/workspace-info": "^1.16.0",
+    "@mongosh/browser-runtime-electron": "5.11.12",
+    "@mongosh/node-runtime-worker-thread": "^5.5.7",
     "@segment/analytics-node": "^1.1.4",
     "@types/minimatch": "^5.1.2",
     "bson": "^7.3.4",
@@ -267,6 +271,7 @@
     "electron-dl": "^3.5.0",
     "electron-mocha": "^12.2.0",
     "ensure-error": "^3.0.1",
+    "esbuild": "0.26.0",
     "glob": "^10.2.5",
     "make-fetch-happen": "^10.2.1",
     "minimatch": "^10.0.1",
@@ -274,6 +279,7 @@
     "mongodb-cloud-info": "^2.3.26",
     "mongodb-connection-string-url": "^7.0.3",
     "mongodb-log-writer": "^3.0.9",
+    "postmsg-rpc": "2.4.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "resolve-mongodb-srv": "^1.1.5",
@@ -281,6 +287,7 @@
     "sinon": "^22.1.0",
     "source-code-pro": "^2.38.0",
     "ts-node": "^10.9.2",
+    "tsrs": "7.1.0",
     "web-vitals": "^2.1.2",
     "winreg-ts": "^1.0.4"
   },
