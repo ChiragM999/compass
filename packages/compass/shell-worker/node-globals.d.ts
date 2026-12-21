@@ -1,0 +1,26 @@
+interface Buffer extends Uint8Array {}
+declare var Buffer: any;
+declare var process: any;
+declare var console: any;
+declare var global: any;
+declare var module: any;
+declare var exports: any;
+declare var require: any;
+declare var __dirname: string;
+declare var __filename: string;
+declare var URL: any;
+declare var URLSearchParams: any;
+declare var TextEncoder: any;
+declare var TextDecoder: any;
+declare var AbortController: any;
+declare var performance: any;
+declare var crypto: any;
+declare function fetch(...args: any[]): any;
+declare function setTimeout(...args: any[]): any;
+declare function setInterval(...args: any[]): any;
+declare function setImmediate(...args: any[]): any;
+declare function clearTimeout(timer: any): void;
+declare function clearInterval(timer: any): void;
+declare function clearImmediate(timer: any): void;
+declare function queueMicrotask(callback: () => void): void;
+declare function structuredClone(value: any): any;
