@@ -4,17 +4,21 @@ import { prettify } from './prettify';
 describe('prettify', function () {
   context('json parser', function () {
     it('preserves quoted keys', function () {
-      expect(prettify('{ "foo": "bar" }', 'json')).to.equal('{ "foo": "bar" }');
+      expect(prettify('{ "foo": "bar" }', 'json')).to.equal(
+        '{\n  "foo": "bar"\n}'
+      );
     });
 
     it('preserves quoted keys with mongodb operators', function () {
       expect(prettify('{ "price": { "$gt": 20 } }', 'json')).to.equal(
-        '{ "price": { "$gt": 20 } }'
+        '{\n  "price": {\n    "$gt": 20\n  }\n}'
       );
     });
 
     it('adds quotes to unquoted keys', function () {
-      expect(prettify('{ foo: "bar" }', 'json')).to.equal('{ "foo": "bar" }');
+      expect(prettify('{ foo: "bar" }', 'json')).to.equal(
+        '{\n  "foo": "bar"\n}'
+      );
     });
   });
 
