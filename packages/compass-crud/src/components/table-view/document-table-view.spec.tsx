@@ -195,11 +195,31 @@ describe('<DocumentTableView />', function () {
       expectField(35, 24);
       expect(queryCell(35, 'f25')).not.to.exist;
       scrollGrid(2800, 28 * 35);
-      expectField(35, 8);
+      const ahead = expectField(35, 8);
       expect(queryCell(35, 'f20')).not.to.exist;
-      fireEvent(grid(), new Event('scrollend'));
-      expect(queryCell(35, 'f8')).not.to.exist;
-      expectField(35, 17);
+      // Programmatic scrolling can emit scrollend after each animation frame.
+      const clock = sinon.useFakeTimers();
+      try {
+        fireEvent(grid(), new Event('scrollend'));
+        act(() => {
+          clock.tick(50);
+        });
+        expect(queryCell(35, 'f8')).to.equal(ahead);
+        scrollGrid(2600, 28 * 35);
+        act(() => {
+          clock.tick(200);
+        });
+        expect(queryCell(35, 'f8')).to.equal(ahead);
+        expectField(35, 13);
+        fireEvent(grid(), new Event('scrollend'));
+        act(() => {
+          clock.tick(200);
+        });
+        expect(queryCell(35, 'f8')).not.to.exist;
+        expectField(35, 16);
+      } finally {
+        clock.restore();
+      }
       scrollGrid(0, 28 * 35);
       expectField(35, 0);
       expect(queryCell(35, 'f15')).not.to.exist;

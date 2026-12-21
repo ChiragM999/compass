@@ -181,6 +181,7 @@ function useGridViewport(box: React.RefObject<HTMLDivElement>) {
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [direction, setDirection] = useState(0);
   const position = useRef({ x: 0, y: 0 });
+  const settleTimer = useRef<ReturnType<typeof setTimeout>>();
   const horizontal = useRef<OffsetListener>();
   const vertical = useRef<OffsetListener>();
   const observeElementOffset = useCallback(
@@ -197,6 +198,7 @@ function useGridViewport(box: React.RefObject<HTMLDivElement>) {
     []
   );
   const update = useCallback((node: HTMLDivElement, scrolling: boolean) => {
+    clearTimeout(settleTimer.current);
     // Reading the second axis after committing the first forces layout.
     const { scrollLeft: x, scrollTop: y } = node;
     const dx = x - position.current.x;
@@ -258,12 +260,19 @@ function useGridViewport(box: React.RefObject<HTMLDivElement>) {
       event.preventDefault();
       update(node, true);
     };
+    // Chromium can emit scrollend for every scrollLeft assignment. Keep the
+    // fling buffer until scrolling is idle, or each frame remounts it.
+    const onScrollEnd = () => {
+      clearTimeout(settleTimer.current);
+      settleTimer.current = setTimeout(measure, 150);
+    };
     node.addEventListener('wheel', wheel, { passive: false });
-    node.addEventListener('scrollend', measure);
+    node.addEventListener('scrollend', onScrollEnd);
     return () => {
+      clearTimeout(settleTimer.current);
       observer.disconnect();
       node.removeEventListener('wheel', wheel);
-      node.removeEventListener('scrollend', measure);
+      node.removeEventListener('scrollend', onScrollEnd);
     };
   }, [box, update]);
   return { ...size, observeElementOffset, onScroll, direction };
