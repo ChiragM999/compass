@@ -78,6 +78,34 @@ describe('BulkDeleteModal Component', function () {
     );
   });
 
+  it('shows only the current filter and count after closing and reopening', function () {
+    const props = {
+      namespace: 'mydb.mycoll',
+      onCancel: sinon.spy(),
+      onConfirmDeletion: sinon.spy(),
+      onExportToLanguage: sinon.spy(),
+      sampleDocuments: [],
+      filter: { a: 1 },
+      documentCount: 2,
+    };
+    const { rerender } = render(<BulkDeleteModal {...props} open />);
+    expect(screen.getByTestId('readonly-filter')).to.have.text('{\n  a: 1\n}');
+    expect(screen.getByTestId('delete-button')).to.have.text(
+      'Delete 2 documents'
+    );
+    userEvent.click(screen.getByTestId('cancel-button'));
+    expect(props.onCancel).to.have.been.calledOnce;
+    rerender(<BulkDeleteModal {...props} open={false} />);
+    rerender(
+      <BulkDeleteModal {...props} open filter={{ b: 3 }} documentCount={1} />
+    );
+    expect(screen.getByTestId('readonly-filter')).to.have.text('{\n  b: 3\n}');
+    expect(screen.getByTestId('delete-button')).to.have.text(
+      'Delete 1 document'
+    );
+    expect(screen.queryByText('Delete 2 documents')).not.to.exist;
+  });
+
   it('closes the modal when cancelled', function () {
     const onCloseSpy = sinon.spy();
     renderBulkDeleteModal({ onCancel: onCloseSpy });

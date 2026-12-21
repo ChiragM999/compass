@@ -66,6 +66,7 @@ type BulkDeleteModalProps = {
   open: boolean;
   documentCount?: number;
   filter: BSONObject;
+  collation?: BSONObject | null;
   namespace: string;
   sampleDocuments: Document[];
   onCancel: () => void;
@@ -77,6 +78,7 @@ const BulkDeleteModal: React.FunctionComponent<BulkDeleteModalProps> = ({
   open,
   documentCount,
   filter,
+  collation,
   namespace,
   sampleDocuments,
   onCancel,
@@ -127,6 +129,15 @@ const BulkDeleteModal: React.FunctionComponent<BulkDeleteModalProps> = ({
             Export
           </Button>
         </div>
+
+        {collation && (
+          <div>
+            <ReadonlyFilter
+              queryLabel="Collation"
+              filterQuery={toJSString(collation) ?? ''}
+            />
+          </div>
+        )}
 
         <div>
           <b data-testid="preview-title">

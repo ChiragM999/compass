@@ -9,7 +9,7 @@ import type { MongoServerError } from 'mongodb';
 
 type BulkDeleteSuccessToastProps = {
   affectedDocuments?: number;
-  onRefresh: () => void;
+  onRefresh?: () => void;
 };
 
 export function openBulkDeleteSuccessToast({
@@ -30,7 +30,7 @@ export function openBulkDeleteSuccessToast({
 
   const closeAndThenRefresh = () => {
     closeToast('bulk-delete-toast');
-    onRefresh();
+    onRefresh?.();
   };
 
   openToast('bulk-delete-toast', {
@@ -40,8 +40,8 @@ export function openBulkDeleteSuccessToast({
     description: (
       <ToastBody
         statusMessage={text}
-        actionHandler={closeAndThenRefresh}
-        actionText="refresh"
+        actionHandler={onRefresh ? closeAndThenRefresh : undefined}
+        actionText={onRefresh ? 'refresh' : undefined}
       />
     ),
   });
@@ -132,11 +132,13 @@ export const openBulkDeleteFailureToast = (
 
 type BulkUpdateSuccessToastProps = {
   affectedDocuments?: number;
-  onRefresh: () => void;
+  matchedDocuments?: number;
+  onRefresh?: () => void;
 };
 
 export function openBulkUpdateSuccessToast({
   affectedDocuments,
+  matchedDocuments,
   onRefresh,
 }: BulkUpdateSuccessToastProps): void {
   let text;
@@ -151,9 +153,16 @@ export function openBulkUpdateSuccessToast({
       text = `${affectedDocuments} documents have been updated.`;
   }
 
+  if (
+    matchedDocuments !== undefined &&
+    matchedDocuments !== affectedDocuments
+  ) {
+    text += ` ${matchedDocuments} document${matchedDocuments === 1 ? '' : 's'} matched.`;
+  }
+
   const closeAndThenRefresh = () => {
     closeToast('bulk-update-toast');
-    onRefresh();
+    onRefresh?.();
   };
 
   openToast('bulk-update-toast', {
@@ -163,8 +172,8 @@ export function openBulkUpdateSuccessToast({
     description: (
       <ToastBody
         statusMessage={text}
-        actionHandler={closeAndThenRefresh}
-        actionText="refresh"
+        actionHandler={onRefresh ? closeAndThenRefresh : undefined}
+        actionText={onRefresh ? 'refresh' : undefined}
       />
     ),
   });

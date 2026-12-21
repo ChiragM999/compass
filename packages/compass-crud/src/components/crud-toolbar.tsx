@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo } from 'react';
+import React, { useCallback, useMemo, useLayoutEffect, useRef } from 'react';
 import { useTelemetry } from '@mongodb-js/compass-telemetry/provider';
 
 import {
@@ -9,6 +9,7 @@ import {
   IconButton,
   SpinLoader,
   css,
+  cx,
   spacing,
   WarningSummary,
   ErrorSummary,
@@ -21,10 +22,15 @@ import {
 } from '@mongodb-js/compass-components';
 import type { MenuAction, Signal } from '@mongodb-js/compass-components';
 import { usePreference } from '@mongodb-js/compass-preferences-model/provider';
+import { useLocalAppRegistry } from '@mongodb-js/compass-app-registry';
+import type { DocumentCommands } from '@mongodb-js/compass-workspaces/provider';
 import { QueryBar } from '@mongodb-js/compass-query-bar';
 import { useConnectionInfoRef } from '@mongodb-js/compass-connections/provider';
 import { type DocumentView } from '../stores/crud-store';
-import { DOCUMENT_NARROW_ICON_BREAKPOINT } from '../constants/document-narrow-icon-breakpoint';
+import {
+  DOCUMENT_NARROW_ICON_BREAKPOINT,
+  getIconBreakpoint,
+} from '../constants/document-narrow-icon-breakpoint';
 import { BulkActionsMenu } from './bulk-actions-menu';
 import { AddDataMenu } from './add-data-menu';
 import { ViewSwitcher } from './view-switcher';
@@ -42,11 +48,22 @@ const crudToolbarStyles = css({
   padding: spacing[400],
 });
 
+const compactToolbarStyles = css({
+  gap: spacing[200],
+  paddingBlock: spacing[200],
+});
+
+const compactCrudBarStyles = css({
+  minHeight: 28,
+});
+
 const crudBarStyles = css({
   width: '100%',
   display: 'flex',
   gap: spacing[200],
   justifyContent: 'space-between',
+  flexWrap: 'wrap',
+  rowGap: spacing[100],
 });
 
 const toolbarLeftActionStyles = css({
@@ -147,6 +164,8 @@ export type CrudToolbarProps = {
   isMockDataGeneratorEligible?: boolean;
   lastCountRunMaxTimeMS: number;
   loadingCount: boolean;
+  loadingMore?: number;
+  onStopLoading: () => void;
   onApplyClicked: () => void;
   onResetClicked: () => void;
   onUpdateButtonClicked: () => void;
@@ -158,7 +177,8 @@ export type CrudToolbarProps = {
   outdated: boolean;
   page: number;
   readonly: boolean;
-  refreshDocuments: () => void;
+  canRunBulk?: boolean;
+  refreshDocuments: (onApply?: boolean, refreshStats?: boolean) => void;
   resultId: string;
   start: number;
   viewSwitchHandler: (view: DocumentView) => void;
@@ -182,6 +202,8 @@ const CrudToolbar: React.FunctionComponent<CrudToolbarProps> = ({
   isMockDataGeneratorEligible,
   lastCountRunMaxTimeMS,
   loadingCount,
+  loadingMore = 0,
+  onStopLoading,
   onApplyClicked,
   onResetClicked,
   onUpdateButtonClicked,
@@ -193,6 +215,7 @@ const CrudToolbar: React.FunctionComponent<CrudToolbarProps> = ({
   outdated,
   page,
   readonly,
+  canRunBulk = true,
   refreshDocuments,
   resultId,
   start,
@@ -205,13 +228,18 @@ const CrudToolbar: React.FunctionComponent<CrudToolbarProps> = ({
 }) => {
   const track = useTelemetry();
   const connectionInfoRef = useConnectionInfoRef();
+  const compact = usePreference('compactDocuments');
   const isImportExportEnabled = usePreference('enableImportExport');
 
   const onClickRefreshDocuments = useCallback(() => {
     track('Query Results Refreshed', {}, connectionInfoRef.current);
-    refreshDocuments();
+    refreshDocuments(false, true);
   }, [refreshDocuments, track, connectionInfoRef]);
 
+  const remaining =
+    typeof count === 'number'
+      ? Math.min(loadingMore, count - end)
+      : loadingMore;
   const prevButtonDisabled = useMemo(() => page === 0, [page]);
   const nextButtonDisabled = useMemo(
     // If we don't know the count, we can't know if there are more pages.
@@ -222,10 +250,40 @@ const CrudToolbar: React.FunctionComponent<CrudToolbarProps> = ({
     [count, page, docsPerPage]
   );
 
+  const registry = useLocalAppRegistry();
+  const queryCommands = useRef<DocumentCommands>(null);
+  useLayoutEffect(() => {
+    function collect(accept: (commands: DocumentCommands) => void) {
+      accept({
+        ...queryCommands.current,
+        list: () => viewSwitchHandler('List'),
+        json: () => viewSwitchHandler('JSON'),
+        table: () => viewSwitchHandler('Table'),
+        refresh: onClickRefreshDocuments,
+        insert:
+          !readonly && isWritable
+            ? () => insertDataHandler('insert-document')
+            : undefined,
+      });
+    }
+    registry.on('get-document-commands', collect);
+    registry.emit('document-commands-ready');
+    return () => {
+      registry.removeListener('get-document-commands', collect);
+    };
+  }, [
+    registry,
+    viewSwitchHandler,
+    onClickRefreshDocuments,
+    readonly,
+    isWritable,
+    insertDataHandler,
+  ]);
+
   const enableExplainPlan = usePreference('enableExplainPlan');
   const shouldDisableBulkOp = useMemo(
-    () => querySkip || queryLimit,
-    [querySkip, queryLimit]
+    () => !canRunBulk || querySkip || queryLimit,
+    [canRunBulk, querySkip, queryLimit]
   );
 
   const contextMenuRef = useContextMenuGroups(
@@ -318,10 +376,15 @@ const CrudToolbar: React.FunctionComponent<CrudToolbarProps> = ({
   );
 
   return (
-    <div className={crudToolbarStyles} ref={contextMenuRef}>
+    <div
+      className={cx(crudToolbarStyles, compact && compactToolbarStyles)}
+      ref={contextMenuRef}
+    >
       <div className={crudQueryBarStyles}>
         <QueryBar
+          commandsRef={queryCommands}
           source="crud"
+          compact={compact}
           resultId={resultId}
           buttonLabel="Find"
           onApply={onApplyClicked}
@@ -330,7 +393,7 @@ const CrudToolbar: React.FunctionComponent<CrudToolbarProps> = ({
         />
       </div>
 
-      <div className={crudBarStyles}>
+      <div className={cx(crudBarStyles, compact && compactCrudBarStyles)}>
         <div className={toolbarLeftActionStyles}>
           {!readonly && (
             <AddDataMenu
@@ -365,7 +428,7 @@ const CrudToolbar: React.FunctionComponent<CrudToolbarProps> = ({
                 size: 'xsmall',
                 leftGlyph: <Icon glyph="Export" />,
               }}
-              narrowBreakpoint={DOCUMENT_NARROW_ICON_BREAKPOINT}
+              narrowBreakpoint={getIconBreakpoint(compact)}
             />
           )}
           <Button
@@ -377,7 +440,9 @@ const CrudToolbar: React.FunctionComponent<CrudToolbarProps> = ({
             size="xsmall"
             leftGlyph={<Icon glyph="Code" />}
           >
-            <span className={exportCodeButtonTextStyles}>Export Code</span>
+            {!compact && (
+              <span className={exportCodeButtonTextStyles}>Export Code</span>
+            )}
           </Button>
           {insights && <SignalPopover signals={insights} />}
         </div>
@@ -427,7 +492,17 @@ const CrudToolbar: React.FunctionComponent<CrudToolbarProps> = ({
                 )}
               </span>
             )}
+            {remaining > 0 && <small> (loading {remaining} more)</small>}
           </Body>
+          {remaining > 0 && (
+            <Button
+              size="xsmall"
+              aria-label="Stop loading more documents"
+              onClick={onStopLoading}
+            >
+              Stop
+            </Button>
+          )}
           {loadingCount && (
             <div className={loaderContainerStyles}>
               <SpinLoader size="12px" title="Fetching document count…" />

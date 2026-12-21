@@ -38,6 +38,7 @@ describe('CrudToolbar Component', function () {
         lastCountRunMaxTimeMS={12345}
         insertDataHandler={noop}
         loadingCount={false}
+        onStopLoading={noop}
         isFetching={false}
         docsPerPage={25}
         isWritable
@@ -472,9 +473,14 @@ describe('CrudToolbar Component', function () {
       const selector = screen.getByTestId(testDocumentsPerPageId);
 
       await waitFor(() => expect(selector).to.be.visible);
-      userEvent.click(selector);
-      userEvent.click(screen.getByText('75'));
-      expect(stub).to.be.calledWithExactly(75);
+      for (const size of [50, 75, 100]) {
+        userEvent.click(selector);
+        const option = await screen.findByText(String(size));
+        expect(screen.queryByText('250')).not.to.exist;
+        expect(screen.queryByText('500')).not.to.exist;
+        userEvent.click(option);
+        expect(stub).to.be.calledWithExactly(size);
+      }
     });
   });
 

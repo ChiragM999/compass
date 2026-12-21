@@ -7,7 +7,8 @@ import {
   useDarkMode,
 } from '@mongodb-js/compass-components';
 import type { MenuAction } from '@mongodb-js/compass-components';
-import { DOCUMENT_NARROW_ICON_BREAKPOINT } from '../constants/document-narrow-icon-breakpoint';
+import { usePreference } from '@mongodb-js/compass-preferences-model/provider';
+import { getIconBreakpoint } from '../constants/document-narrow-icon-breakpoint';
 
 const tooltipContainerStyles = css({
   display: 'flex',
@@ -55,6 +56,8 @@ function BulkActionsMenuButton({
   onUpdate,
   onDelete,
 }: BulkActionsMenuButtonProps) {
+  const isCompact = usePreference('compactDocuments');
+
   const onAction = useCallback(
     (action: BulkActionOption) => {
       if (action === 'bulk-update') {
@@ -78,7 +81,7 @@ function BulkActionsMenuButton({
         disabled,
         className: bulkActionsMenuButtonStyles,
       }}
-      narrowBreakpoint={DOCUMENT_NARROW_ICON_BREAKPOINT}
+      narrowBreakpoint={getIconBreakpoint(isCompact)}
     />
   );
 }

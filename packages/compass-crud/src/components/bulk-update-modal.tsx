@@ -39,7 +39,7 @@ import {
 import { useFavoriteQueryStorageAccess } from '@mongodb-js/my-queries-storage/provider';
 import { useTelemetry } from '@mongodb-js/compass-telemetry/provider';
 import type { BSONObject } from '../stores/crud-store';
-import { ChangeView } from './change-view';
+import type { ChangeView as LazyChangeView } from './change-view';
 import { ReadonlyFilter } from './readonly-filter';
 
 const modalContentStyles = css({
@@ -329,6 +329,7 @@ export type BulkUpdateModalProps = {
   isOpen: boolean;
   ns: string;
   filter: BSONObject;
+  collation?: BSONObject | null;
   count?: number;
   updateText: string;
   preview: UpdatePreview;
@@ -346,6 +347,7 @@ export default function BulkUpdateModal({
   isOpen,
   ns,
   filter,
+  collation,
   count,
   updateText,
   preview,
@@ -440,6 +442,15 @@ export default function BulkUpdateModal({
             <div className={queryFieldStyles}>
               <ReadonlyFilter filterQuery={toJSString(filter) ?? ''} />
             </div>
+
+            {collation && (
+              <div className={queryFieldStyles}>
+                <ReadonlyFilter
+                  queryLabel="Collation"
+                  filterQuery={toJSString(collation) ?? ''}
+                />
+              </div>
+            )}
 
             <div className={cx(queryFieldStyles, updateFieldStyles)}>
               <Label htmlFor={bulkUpdateUpdateId}>Update</Label>
@@ -543,6 +554,12 @@ export default function BulkUpdateModal({
   );
 }
 
+const ChangeView = React.lazy<typeof LazyChangeView>(async () => {
+  // @ts-expect-error the bundler resolves this path, see compass/src/main/index.ts
+  const { ChangeView } = await import('./change-view');
+  return { default: ChangeView };
+});
+
 const previewCardStyles = css({
   padding: spacing[400],
 });
@@ -561,7 +578,9 @@ function UpdatePreviewDocument({
       data-testid={props['data-testid']}
       className={previewCardStyles}
     >
-      <ChangeView before={before} after={after} name={props['data-testid']} />
+      <React.Suspense fallback={null}>
+        <ChangeView before={before} after={after} name={props['data-testid']} />
+      </React.Suspense>
     </KeylineCard>
   );
 }
