@@ -11,6 +11,7 @@ import {
 import { type BSONObject } from '../stores/crud-store';
 import type { DocumentProps } from './document';
 import { DocumentListViewItem } from './document-list-view-item';
+import { estimateDocumentHeight } from './estimate-document-height';
 
 const spacingStyles = css({
   padding: spacing[400],
@@ -19,26 +20,7 @@ const spacingStyles = css({
 });
 
 const estimateDocumentInitialHeight = (doc: HadronDocument) => {
-  const DEFAULT_VISIBLE_FIELDS = 25;
-  const keylineCardBorder = spacing[25] + spacing[25];
-  // top and bottom padding taken up by the document card
-  const occupiedStaticSizePerItem = spacing[400] + spacing[400];
-  // total size occupied by the "Show more fields" button whenever visible
-  const showMoreButtonSize =
-    DEFAULT_VISIBLE_FIELDS < doc.elements.size
-      ? spacing[400] + spacing[200]
-      : 0;
-  // total size occupied by initially rendered fields
-  const visibleFieldsSize =
-    Math.min(DEFAULT_VISIBLE_FIELDS, doc.elements.size) *
-    (spacing[400] + spacing[25]);
-
-  return (
-    keylineCardBorder +
-    occupiedStaticSizePerItem +
-    showMoreButtonSize +
-    visibleFieldsSize
-  );
+  return estimateDocumentHeight(doc.elements.size);
 };
 
 type VirtualizedDocumentListViewProps = {

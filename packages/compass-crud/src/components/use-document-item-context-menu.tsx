@@ -36,13 +36,22 @@ export function useDocumentItemContextMenu({
       {
         telemetryLabel: 'Document Item',
         items: [
-          ...(isEditable
+          ...(isEditable &&
+          !doc.isJSONEditing &&
+          !doc.writePending &&
+          !doc.markedForDeletion
             ? [
                 {
                   label: isEditing ? 'Cancel editing' : 'Edit document',
                   onAction: () => {
-                    if (isEditing) {
-                      doc.finishEditing();
+                    if (
+                      doc.isJSONEditing ||
+                      doc.writePending ||
+                      doc.markedForDeletion
+                    )
+                      return;
+                    if (doc.editing) {
+                      doc.cancel();
                     } else {
                       doc.startEditing();
                     }
@@ -75,7 +84,7 @@ export function useDocumentItemContextMenu({
             : undefined,
         ],
       },
-      isEditable && !isEditing
+      isEditable && !isEditing && !doc.writePending && !doc.markedForDeletion
         ? {
             telemetryLabel: 'Document Item Delete',
             items: [

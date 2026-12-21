@@ -29,7 +29,7 @@ export type ReadonlyDocumentProps = {
   openInsertDocumentDialog?: (doc: BSONObject, cloned: boolean) => void;
   doc: Document;
   onUpdateQuery?: (field: string, value: unknown) => void;
-  query?: Record<string, unknown>;
+  query?: Record<string, unknown> | (() => Record<string, unknown> | undefined);
 };
 
 type ReadonlyDocumentState = {
@@ -87,8 +87,8 @@ class ReadonlyDocument extends React.Component<
    * Unsubscribe from the document events.
    */
   unsubscribeFromDocumentEvents(doc: Document) {
-    doc.on(DocumentEvents.Expanded, this.handleExpanded);
-    doc.on(DocumentEvents.Collapsed, this.handleCollapsed);
+    doc.off(DocumentEvents.Expanded, this.handleExpanded);
+    doc.off(DocumentEvents.Collapsed, this.handleCollapsed);
   }
 
   handleExpanded = () => {

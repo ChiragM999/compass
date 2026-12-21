@@ -19,10 +19,12 @@ export type EditableDocumentProps = {
   openInsertDocumentDialog?: CrudActions['openInsertDocumentDialog'];
   copyToClipboard?: CrudActions['copyToClipboard'];
   onUpdateQuery?: (field: string, value: unknown) => void;
-  query?: Record<string, unknown>;
+  query?: Record<string, unknown> | (() => Record<string, unknown> | undefined);
 };
 
 type EditableDocumentState = {
+  writePending: boolean;
+  jsonEditing: boolean;
   editing: boolean;
   deleting: boolean;
   expanded: boolean;
@@ -38,6 +40,8 @@ class EditableDocument extends React.Component<
   constructor(props: EditableDocumentProps) {
     super(props);
     this.state = {
+      writePending: props.doc.writePending,
+      jsonEditing: props.doc.isJSONEditing,
       editing: props.doc.editing,
       deleting: props.doc.markedForDeletion,
       expanded: props.doc.expanded,
@@ -61,11 +65,21 @@ class EditableDocument extends React.Component<
     if (prevProps.doc !== this.props.doc) {
       this.unsubscribeFromDocumentEvents(prevProps.doc);
       this.subscribeToDocumentEvents(this.props.doc);
-      if (this.state.editing || this.state.deleting) {
+      if (
+        this.state.editing ||
+        this.state.deleting ||
+        this.state.writePending ||
+        this.state.jsonEditing
+      ) {
         // If the underlying document changed, that means that the collection
         // contents have been refreshed. In that case, stop editing/deleting.
         setTimeout(() => {
-          this.setState({ editing: false, deleting: false });
+          this.setState({
+            editing: this.props.doc.editing,
+            deleting: this.props.doc.markedForDeletion,
+            writePending: this.props.doc.writePending,
+            jsonEditing: this.props.doc.isJSONEditing,
+          });
         });
       }
     }
@@ -78,12 +92,27 @@ class EditableDocument extends React.Component<
     this.unsubscribeFromDocumentEvents(this.props.doc);
   }
 
+  private static readonly writeEvents = [
+    HadronDocument.Events.UpdateStarted,
+    HadronDocument.Events.UpdateSuccess,
+    HadronDocument.Events.UpdateBlocked,
+    HadronDocument.Events.UpdateError,
+    HadronDocument.Events.RemoveStarted,
+    HadronDocument.Events.RemoveSuccess,
+    HadronDocument.Events.RemoveError,
+  ];
+
+  handleWriteState = () =>
+    this.setState({ writePending: this.props.doc.writePending });
+
   /**
    * Subscribe to the hadron document events.
    *
    * @param {Document} doc - The hadron document.
    */
   subscribeToDocumentEvents(doc: Document) {
+    for (const event of EditableDocument.writeEvents)
+      doc.on(event, this.handleWriteState);
     doc.on(HadronDocument.Events.Cancel, this.handleCancel);
     doc.on(HadronDocument.Events.Expanded, this.handleExpanded);
     doc.on(HadronDocument.Events.Collapsed, this.handleCollapsed);
@@ -99,6 +128,8 @@ class EditableDocument extends React.Component<
    * @param {Document} doc - The hadron document.
    */
   unsubscribeFromDocumentEvents(doc: Document) {
+    for (const event of EditableDocument.writeEvents)
+      doc.off(event, this.handleWriteState);
     doc.removeListener(HadronDocument.Events.Cancel, this.handleCancel);
     doc.removeListener(HadronDocument.Events.Expanded, this.handleExpanded);
     doc.removeListener(HadronDocument.Events.Collapsed, this.handleCollapsed);
@@ -141,6 +172,7 @@ class EditableDocument extends React.Component<
    * Handles canceling edits to the document.
    */
   handleCancel = () => {
+    if (this.props.doc.writePending || this.props.doc.isJSONEditing) return;
     if (this.state.editing) {
       this.props.doc.finishEditing();
     } else if (this.state.deleting) {
@@ -199,7 +231,7 @@ class EditableDocument extends React.Component<
    * Update state when editing starts
    */
   handleEditingStarted = () => {
-    this.setState({ editing: true });
+    this.setState({ editing: true, jsonEditing: this.props.doc.isJSONEditing });
   };
 
   /**
@@ -208,6 +240,7 @@ class EditableDocument extends React.Component<
   handleEditingFinished = () => {
     this.setState({
       editing: false,
+      jsonEditing: false,
     });
   };
 
@@ -217,7 +250,11 @@ class EditableDocument extends React.Component<
    * @returns {Component} The actions component.
    */
   renderActions() {
-    if (!this.state.editing && !this.state.deleting) {
+    if (
+      !this.state.editing &&
+      !this.state.deleting &&
+      !this.state.writePending
+    ) {
       return (
         <DocumentList.DocumentActionsGroup
           onEdit={this.handleStartEditing.bind(this)}
@@ -239,11 +276,15 @@ class EditableDocument extends React.Component<
    * @returns {Array} The elements.
    */
   renderElements() {
+    const editable =
+      !this.state.writePending &&
+      !this.state.jsonEditing &&
+      !this.state.deleting;
     return (
       <DocumentList.Document
         value={this.props.doc}
-        editable
-        editing={this.state.editing}
+        editable={editable}
+        editing={editable && this.state.editing}
         onEditStart={this.handleStartEditing.bind(this)}
         onUpdateQuery={this.props.onUpdateQuery}
         query={this.props.query}
@@ -257,6 +298,8 @@ class EditableDocument extends React.Component<
    * @returns {Component} The footer component.
    */
   renderFooter() {
+    if (this.state.jsonEditing)
+      return <div>Finish or discard in JSON view.</div>;
     return (
       <DocumentList.DocumentEditActionsFooter
         doc={this.props.doc}

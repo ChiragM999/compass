@@ -3,7 +3,7 @@ import type HadronDocument from '@mongodb-js/hadron-document';
 import { KeylineCard, useMergeRefs } from '@mongodb-js/compass-components';
 import {
   useChangeQueryBarQuery,
-  useQueryBarQuery,
+  useGetQueryBarFilter,
 } from '@mongodb-js/compass-query-bar';
 import Document, { type DocumentProps } from './document';
 import { useDocumentItemContextMenu } from './use-document-item-context-menu';
@@ -45,7 +45,7 @@ const DocumentListViewItem: React.FC<DocumentListViewItemProps> = ({
   });
 
   const changeQuery = useChangeQueryBarQuery();
-  const queryBarQuery = useQueryBarQuery();
+  const getFilter = useGetQueryBarFilter();
 
   const handleAddToQuery = useCallback(
     (field: string, value: unknown) => {
@@ -65,7 +65,7 @@ const DocumentListViewItem: React.FC<DocumentListViewItemProps> = ({
       <Document
         doc={doc}
         key={doc.uuid}
-        query={queryBarQuery.filter}
+        query={getFilter}
         onUpdateQuery={handleAddToQuery}
         editable={isEditable}
         isTimeSeries={isTimeSeries}
