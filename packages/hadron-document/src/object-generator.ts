@@ -94,7 +94,7 @@ export class ObjectGenerator {
         if (options.excludeInternalFields && element.isInternalField()) {
           continue;
         }
-        if (!element.isRemoved() && element.currentKey !== '') {
+        if (!element.isRemoved() && !element.isUnfilledPlaceholder()) {
           object[element.currentKey] = element.generateObject(options);
           maybeDecorateWithDecryptedKeys(object, element);
         }
@@ -310,7 +310,7 @@ export class ObjectGenerator {
 
           if (
             includeUpdatedFields &&
-            element.currentKey !== '' &&
+            !element.isUnfilledPlaceholder() &&
             !element.isRemoved()
           ) {
             newFields.push({
@@ -325,7 +325,7 @@ export class ObjectGenerator {
         includeUpdatedFields &&
         !element.isRemoved() &&
         (element.isAdded() || element.hasChangedKey()) &&
-        element.currentKey !== ''
+        !element.isUnfilledPlaceholder()
       ) {
         // When a new field is added, check if the original value of that
         // field (which is typically that it was missing) was changed in
@@ -357,8 +357,7 @@ export class ObjectGenerator {
       if (
         includeUpdatedFields &&
         !element.isAdded() &&
-        (element.isRemoved() || element.hasChangedKey()) &&
-        element.key !== ''
+        (element.isRemoved() || element.hasChangedKey())
       ) {
         // Remove the original field when an element is removed or renamed.
         if (canIncludeOriginalValue) {
@@ -512,7 +511,9 @@ export class ObjectGenerator {
     const query: any = {};
     if (
       originalFields.some(({ path }) =>
-        path.some(({ key }) => key.includes('.') || key.startsWith('$'))
+        path.some(
+          ({ key }) => key === '' || key.includes('.') || key.startsWith('$')
+        )
       )
     ) {
       // Some of the keys in this query are only accesible via $getField,
@@ -560,7 +561,9 @@ export class ObjectGenerator {
 
     if (
       newFields.some(({ path }) =>
-        path.some(({ key }) => key.includes('.') || key.startsWith('$'))
+        path.some(
+          ({ key }) => key === '' || key.includes('.') || key.startsWith('$')
+        )
       )
     ) {
       // Some of the keys in this query are only writable via $setField/$unsetField,

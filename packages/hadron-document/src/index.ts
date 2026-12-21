@@ -4,6 +4,7 @@ export default Document;
 export {
   Document,
   DEFAULT_VISIBLE_ELEMENTS as DEFAULT_VISIBLE_DOCUMENT_ELEMENTS,
+  type EJSONOutlineField,
 } from './document';
 export { DocumentEvents, type DocumentEventsType } from './document-events';
 

@@ -999,7 +999,28 @@ describe('Document', function () {
           doc.generateUpdateUnlessChangedInBackgroundQuery().query
         ).to.deep.equal({
           _id: null,
-          name: 'test',
+          $expr: {
+            $and: [
+              {
+                $eq: [
+                  {
+                    $type: {
+                      $getField: { field: { $literal: '' }, input: '$$ROOT' },
+                    },
+                  },
+                  'missing',
+                ],
+              },
+              {
+                $eq: [
+                  {
+                    $getField: { field: { $literal: 'name' }, input: '$$ROOT' },
+                  },
+                  { $literal: 'test' },
+                ],
+              },
+            ],
+          },
         });
       });
     });
@@ -1060,7 +1081,28 @@ describe('Document', function () {
           doc.generateUpdateUnlessChangedInBackgroundQuery().query
         ).to.deep.equal({
           _id: null,
-          name: 'test',
+          $expr: {
+            $and: [
+              {
+                $eq: [
+                  {
+                    $type: {
+                      $getField: { field: { $literal: '' }, input: '$$ROOT' },
+                    },
+                  },
+                  'missing',
+                ],
+              },
+              {
+                $eq: [
+                  {
+                    $getField: { field: { $literal: 'name' }, input: '$$ROOT' },
+                  },
+                  { $literal: 'test' },
+                ],
+              },
+            ],
+          },
         });
       });
     });
@@ -1074,11 +1116,21 @@ describe('Document', function () {
         doc.elements.at(1)?.rename('');
       });
 
-      it('does not have any element in the object', function () {
+      it('checks that the empty field name is missing', function () {
         expect(
           doc.generateUpdateUnlessChangedInBackgroundQuery().query
         ).to.deep.equal({
           _id: null,
+          $expr: {
+            $eq: [
+              {
+                $type: {
+                  $getField: { field: { $literal: '' }, input: '$$ROOT' },
+                },
+              },
+              'missing',
+            ],
+          },
         });
       });
     });
@@ -1396,10 +1448,29 @@ describe('Document', function () {
         doc.elements.at(0)?.rename('');
       });
 
-      it('has the original key in the object', function () {
-        expect(updateDocOf(doc).$unset).to.deep.equal({
-          name: true,
-        });
+      it('renames the field using literal field names', function () {
+        expect(
+          doc.generateUpdateUnlessChangedInBackgroundQuery().updateDoc
+        ).to.deep.equal([
+          {
+            $replaceWith: {
+              $setField: {
+                field: { $literal: '' },
+                input: '$$ROOT',
+                value: { $literal: 'test' },
+              },
+            },
+          },
+          {
+            $replaceWith: {
+              $setField: {
+                field: { $literal: 'name' },
+                input: '$$ROOT',
+                value: '$$REMOVE',
+              },
+            },
+          },
+        ]);
       });
     });
 

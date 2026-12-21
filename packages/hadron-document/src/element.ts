@@ -34,6 +34,10 @@ export { ElementEvents, type ElementEventsType };
  */
 const ID = '_id';
 
+// Only has to be unique within the window. A real UUID is a chain of joined
+// strings that takes more memory than the rest of a small field.
+let lastElementId = 0;
+
 /**
  * Is this the path to a field that is used internally by the
  * MongoDB driver or server and not for user consumption?
@@ -66,9 +70,120 @@ function isBinary(value: unknown): value is Binary {
 
 export const DEFAULT_VISIBLE_ELEMENTS = 25;
 export function isValueExpandable(
-  value: BSONValue
+  value: unknown
 ): value is BSONObject | BSONArray {
-  return isPlainObject(value) || isArray(value);
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  if (isArray(value)) {
+    return true;
+  }
+  const prototype: unknown = Object.getPrototypeOf(value);
+  if (prototype === null || prototype === Object.prototype) {
+    return !(Symbol.toStringTag in value);
+  }
+  // `isPlainObject` creates the source text of the whole class to compare it
+  return (
+    !('_bsontype' in value || value instanceof Date) && isPlainObject(value)
+  );
+}
+
+const DECRYPTED_KEYS = Symbol.for('@@mdb.decryptedKeys');
+
+function hasDecryptedKeys(value: BSONObject | BSONArray): boolean {
+  const decryptedKeys: unknown = Reflect.get(value, DECRYPTED_KEYS);
+  if (isArray(decryptedKeys) && decryptedKeys.length > 0) {
+    return true;
+  }
+  return Object.values(value).some(
+    (child) => isValueExpandable(child) && hasDecryptedKeys(child)
+  );
+}
+
+/**
+ * Whether the values can be read from the source itself instead of from
+ * `copyUntouchedSource()`, because the copy would have the same content
+ */
+export function hasSameContentAsCopy(source: BSONObject | BSONArray): boolean {
+  if (isArray(source)) {
+    for (let i = 0; i < source.length; i++) {
+      if (!(i in source) || !isSameInCopy(source[i])) {
+        return false;
+      }
+    }
+    return true;
+  }
+  return Object.keys(source).every((key) => isSameInCopy(source[key]));
+}
+
+function isSameInCopy(value: unknown): boolean {
+  return (
+    typeof value !== 'number' &&
+    (!isValueExpandable(value) || hasSameContentAsCopy(value))
+  );
+}
+
+export function countUUIDs(value: BSONObject | BSONArray): {
+  subtype4Count: number;
+  subtype3Count: number;
+} {
+  let subtype4Count = 0;
+  let subtype3Count = 0;
+  for (const child of Object.values(value)) {
+    if (isValueExpandable(child)) {
+      const counts = countUUIDs(child);
+      subtype4Count += counts.subtype4Count;
+      subtype3Count += counts.subtype3Count;
+    } else if (TypeChecker.type(child) === 'Binary' && isBinary(child)) {
+      if (child.sub_type === 4) subtype4Count++;
+      if (child.sub_type === 3) subtype3Count++;
+    }
+  }
+  return { subtype4Count, subtype3Count };
+}
+
+/**
+ * Returns what `generateObject` would return for a list of elements that were
+ * never created, without creating them: the elements of one big document take
+ * about 1 MB and stay in memory as long as the document.
+ */
+export function copyUntouchedSource(source: BSONObject): BSONObject;
+export function copyUntouchedSource(
+  source: BSONObject | BSONArray
+): BSONObject | BSONArray;
+export function copyUntouchedSource(
+  source: BSONObject | BSONArray
+): BSONObject | BSONArray {
+  const copyValue = (value: unknown): unknown => {
+    if (typeof value === 'number') {
+      return TypeChecker.cast(value, TypeChecker.type(value));
+    }
+    return isValueExpandable(value) ? copyUntouchedSource(value) : value;
+  };
+  const decryptedKeys: unknown = Reflect.get(source, DECRYPTED_KEYS);
+  let copy: BSONObject | BSONArray;
+  if (isArray(source)) {
+    copy = Object.values(source).map(copyValue);
+  } else {
+    const object: BSONObject = Object.create(null);
+    for (const [key, value] of Object.entries(source)) {
+      object[key] = copyValue(value);
+    }
+    copy = object;
+  }
+  if (isArray(decryptedKeys)) {
+    const keys = decryptedKeys.map(String);
+    const copiedKeys = Object.keys(source).filter((key) => keys.includes(key));
+    if (copiedKeys.length > 0) {
+      Object.defineProperty(copy, DECRYPTED_KEYS, {
+        value: copiedKeys,
+        writable: true,
+        configurable: true,
+        enumerable: false,
+      });
+    }
+  }
+  return copy;
 }
 
 /**
@@ -81,6 +196,7 @@ export class Element extends EventEmitter {
   value: BSONValue;
   currentValue: BSONValue;
   added: boolean;
+  declare placeholder?: true;
   removed: boolean;
   elements?: ElementList;
   // With Arrays and Objects we store the value in the
@@ -103,7 +219,7 @@ export class Element extends EventEmitter {
    * Cancel any modifications to the element.
    */
   cancel(): void {
-    if (this.elements) {
+    if (this.elements && !this.elements.untouchedSource) {
       // Cancel will remove elements from iterator, clone it before iterating
       // otherwise we will skip items
       for (const element of Array.from(this.elements)) {
@@ -130,7 +246,7 @@ export class Element extends EventEmitter {
     added = false
   ) {
     super();
-    this.uuid = new UUID().toHexString();
+    this.uuid = String(++lastElementId);
     this.key = key;
     this.currentKey = key;
     this.parent = parent;
@@ -139,7 +255,10 @@ export class Element extends EventEmitter {
     this.type = TypeChecker.type(value);
     this.currentType = this.type;
     this.level = this._getLevel();
-    this.setValid();
+    // No Valid event here: listeners check the whole document, and a new element
+    // cannot have been invalid before
+    this.currentTypeValid = true;
+    this.invalidTypeMessage = undefined;
 
     // Make sure that all values that element will hold onto will be explicit
     // bson types: convert JavaScript numbers to either Int32 or Double
@@ -198,6 +317,7 @@ export class Element extends EventEmitter {
    * @param value - The new value.
    */
   edit(value: BSONValue): void {
+    if (this.getRoot()?.writePending) return;
     this.currentType = TypeChecker.type(value);
     if (isValueExpandable(value) && !isValueExpandable(this.currentValue)) {
       this.currentValue = null;
@@ -260,7 +380,8 @@ export class Element extends EventEmitter {
    */
   preserveTypeFromSchema(
     schemaFields: Readonly<Record<string, { type: string | string[] }>>,
-    parentPath: string
+    parentPath: string,
+    input?: { value: unknown }
   ): void {
     const fieldPath = parentPath
       ? `${parentPath}.${String(this.currentKey)}`
@@ -268,7 +389,18 @@ export class Element extends EventEmitter {
 
     if (this.currentType === 'Object' && this.elements) {
       for (const child of this.elements) {
-        child.preserveTypeFromSchema(schemaFields, fieldPath);
+        child.preserveTypeFromSchema(
+          schemaFields,
+          fieldPath,
+          input
+            ? {
+                value:
+                  isValueExpandable(input.value) && !isArray(input.value)
+                    ? input.value[child.currentKey]
+                    : undefined,
+              }
+            : undefined
+        );
       }
       return;
     }
@@ -276,7 +408,10 @@ export class Element extends EventEmitter {
     // NOTE: Purposefully leaving Array elements alone because deciding
     // whether to turn an Int32 into a Double or Int64 or not is complex
     // and error-prone. Also leaving every other non-Int32 type alone.
-    if (this.currentType !== 'Int32') {
+    if (
+      this.currentType !== 'Int32' ||
+      (input && typeof input.value !== 'number')
+    ) {
       return;
     }
 
@@ -297,6 +432,7 @@ export class Element extends EventEmitter {
   }
 
   changeType(newType: TypeCastTypes): void {
+    if (this.getRoot()?.writePending) return;
     if (newType === 'Object') {
       this._convertToEmptyObject();
     } else if (newType === 'Array') {
@@ -382,6 +518,7 @@ export class Element extends EventEmitter {
    * @param key - The new key.
    */
   rename(key: string | number): void {
+    if (this.getRoot()?.writePending) return;
     this.currentKey = key;
     this._bubbleUp(ElementEvents.Edited, this);
   }
@@ -392,6 +529,10 @@ export class Element extends EventEmitter {
    * @returns The javascript object.
    */
   generateObject(options?: ObjectGeneratorOptions): BSONValue {
+    const untouched = this.elements?.untouchedSource;
+    if (untouched && !options?.excludeInternalFields) {
+      return copyUntouchedSource(untouched);
+    }
     if (this.currentType === 'Array') {
       return ObjectGenerator.generateArray(this.elements!, options);
     }
@@ -454,12 +595,19 @@ export class Element extends EventEmitter {
   insertAfter(
     element: Element,
     key: string | number,
-    value: BSONValue
+    value: BSONValue,
+    placeholder = false
   ): Element {
     if (!this.elements) {
       throw new Error('Cannot insert values on non-array/non-object elements');
     }
-    const newElement = this.elements.insertAfter(element, key, value);
+    const newElement = this.elements.insertAfter(
+      element,
+      key,
+      value,
+      true,
+      placeholder
+    );
     newElement!._bubbleUp(ElementEvents.Added, newElement, this);
     if (
       newElement &&
@@ -479,11 +627,15 @@ export class Element extends EventEmitter {
    *
    * @returns The new element.
    */
-  insertEnd(key: string | number, value: BSONValue): Element {
+  insertEnd(
+    key: string | number,
+    value: BSONValue,
+    placeholder = false
+  ): Element {
     if (!this.elements) {
       throw new Error('Cannot insert values on non-array/non-object elements');
     }
-    const newElement = this.elements.insertEnd(key, value, true);
+    const newElement = this.elements.insertEnd(key, value, true, placeholder);
     this._bubbleUp(ElementEvents.Added, newElement);
     this.emitVisibleElementsChanged();
     return newElement;
@@ -502,7 +654,7 @@ export class Element extends EventEmitter {
         ? getDefaultValueForType(this.elements?.lastElement.currentType)
         : '';
 
-    return this.insertEnd('', placeholderValue);
+    return this.insertEnd('', placeholderValue, true);
   }
 
   insertSiblingPlaceholder(): Element {
@@ -513,7 +665,7 @@ export class Element extends EventEmitter {
       this.parent?.currentType === 'Array'
         ? getDefaultValueForType(this.currentType)
         : '';
-    return this.parent!.insertAfter(this, '', placeholderValue)!;
+    return this.parent!.insertAfter(this, '', placeholderValue, true)!;
   }
 
   /**
@@ -531,7 +683,11 @@ export class Element extends EventEmitter {
    * @returns If the element is blank.
    */
   isBlank(): boolean {
-    return this.currentKey === '' && this.currentValue === '';
+    return this.isUnfilledPlaceholder() && this.currentValue === '';
+  }
+
+  isUnfilledPlaceholder(): boolean {
+    return this.placeholder === true && this.currentKey === '';
   }
 
   /**
@@ -547,6 +703,7 @@ export class Element extends EventEmitter {
    * Set the element as valid.
    */
   setValid(): void {
+    if (this.getRoot()?.writePending) return;
     this.currentTypeValid = true;
     this.invalidTypeMessage = undefined;
     this._bubbleUp(ElementEvents.Valid, this);
@@ -560,6 +717,7 @@ export class Element extends EventEmitter {
    * @param message - The error message.
    */
   setInvalid(value: BSONValue, newType: TypeCastTypes, message: string): void {
+    if (this.getRoot()?.writePending) return;
     this.currentValue = value;
     this.currentType = newType;
     this.currentTypeValid = false;
@@ -575,15 +733,18 @@ export class Element extends EventEmitter {
    * @returns If the key is a duplicate.
    */
   isDuplicateKey(value: string | number): boolean {
-    if (value === '') {
+    if (value === '' && this.placeholder) {
       return false;
     }
-    for (const element of this.parent?.elements ?? []) {
-      if (element.uuid !== this.uuid && element.currentKey === value) {
-        return true;
-      }
-    }
-    return false;
+    return (
+      this.parent?.elements?.some((element) => {
+        return (
+          element.currentKey === value &&
+          element !== this &&
+          !element.isUnfilledPlaceholder()
+        );
+      }) ?? false
+    );
   }
 
   /**
@@ -735,6 +896,9 @@ export class Element extends EventEmitter {
     if (this.isValueDecrypted()) {
       return true;
     }
+    if (this.elements?.untouchedSource) {
+      return this.elements.sourceHasDecryptedKeys;
+    }
     for (const element of this.elements || []) {
       if (element.containsDecryptedChildren()) {
         return true;
@@ -822,7 +986,7 @@ export class Element extends EventEmitter {
    * @returns If the element is modified.
    */
   isModified(): boolean {
-    if (this.elements) {
+    if (this.elements && !this.elements.untouchedSource) {
       for (const element of this.elements) {
         if (element.isModified()) {
           return true;
@@ -847,7 +1011,7 @@ export class Element extends EventEmitter {
    * @returns If any immediate children of this element are flagged for removal.
    */
   hasAnyRemovedChild(): boolean {
-    if (this.elements) {
+    if (this.elements && !this.elements.untouchedSource) {
       for (const element of this.elements) {
         if (element.isRemoved()) {
           return true;
@@ -870,6 +1034,7 @@ export class Element extends EventEmitter {
    * Flag the element for removal.
    */
   remove(): void {
+    if (this.getRoot()?.writePending) return;
     this.revert();
     this.removed = true;
     if (this.parent) {
@@ -882,6 +1047,7 @@ export class Element extends EventEmitter {
    * Revert the changes to the element.
    */
   revert(): void {
+    if (this.getRoot()?.writePending) return;
     if (this.isAdded()) {
       this.parent?.elements?.remove(this);
       this._bubbleUp(ElementEvents.Removed, this, this.parent);
@@ -921,8 +1087,12 @@ export class Element extends EventEmitter {
 
     this.expanded = true;
     if (expandChildren && this.elements) {
-      for (const element of this.elements) {
-        element.expand(expandChildren);
+      if (this.elements.untouchedSource) {
+        this.elements.expandOnCreate = true;
+      } else {
+        for (const element of this.elements) {
+          element.expand(expandChildren);
+        }
       }
     }
     this.emit(ElementEvents.Expanded, this);
@@ -938,7 +1108,9 @@ export class Element extends EventEmitter {
     }
 
     this.expanded = false;
-    if (this.elements) {
+    if (this.elements?.untouchedSource) {
+      this.elements.expandOnCreate = false;
+    } else if (this.elements) {
       for (const element of this.elements) {
         element.collapse();
       }
@@ -1007,7 +1179,7 @@ export class Element extends EventEmitter {
    * Removes the added elements from the element.
    */
   _removeAddedElements(): void {
-    if (this.elements) {
+    if (this.elements && !this.elements.untouchedSource) {
       for (const element of this.elements) {
         if (element.isAdded()) {
           this.elements.remove(element);
@@ -1020,7 +1192,7 @@ export class Element extends EventEmitter {
     if (!this.elements || !this.expanded) {
       return [];
     }
-    return [...this.elements].slice(0, this.maxVisibleElementsCount);
+    return this.elements.slice(0, this.maxVisibleElementsCount);
   }
 
   setMaxVisibleElementsCount(newCount: number) {
@@ -1051,6 +1223,10 @@ export class Element extends EventEmitter {
 
     if (!this.elements) {
       return { subtype4Count, subtype3Count };
+    }
+    const untouched = this.elements.untouchedSource;
+    if (untouched) {
+      return countUUIDs(untouched);
     }
     for (const element of this.elements) {
       if (element.currentType === 'Binary') {
@@ -1098,21 +1274,66 @@ export class Element extends EventEmitter {
  * Represents a doubly linked list.
  */
 export class ElementList implements Iterable<Element> {
-  private elements: Element[];
   private parent: Document | Element;
+  // Creating an Element for every nested field of every loaded document is what
+  // makes big documents expensive, and most of them are never expanded. The
+  // children are only created when something actually needs them.
+  private createdElements: Element[] | null = null;
+  /** Whether children start expanded, with everything below them */
+  expandOnCreate = false;
+  private source: BSONObject | BSONArray;
+  private readonly sourceIsArray: boolean;
+  private readonly sourceIsCloned: boolean;
   constructor(
     parent: Document | Element,
     originalDoc: BSONObject | BSONArray | null | undefined
   ) {
     this.parent = parent;
-    this.elements = Object.entries(originalDoc ?? {}).map(([k, v]) => {
-      return new Element(
-        this.isArray() ? parseInt(k, 10) : k,
-        v as BSONValue,
-        parent,
-        parent.isRoot() ? parent.cloned : false
-      );
-    });
+    this.source = originalDoc ?? {};
+    this.sourceIsArray = this.isArray();
+    this.sourceIsCloned = parent.isRoot() ? parent.cloned : false;
+  }
+
+  private get elements(): Element[] {
+    if (!this.createdElements) {
+      const source = this.source;
+      this.source = {};
+      this.createdElements = Object.entries(source).map(([k, v]) => {
+        return new Element(
+          this.sourceIsArray ? parseInt(k, 10) : k,
+          v as BSONValue,
+          this.parent,
+          this.sourceIsCloned
+        );
+      });
+      if (this.expandOnCreate) {
+        // Nothing can listen to these elements yet, so no events are needed
+        for (const element of this.createdElements) {
+          if (element.elements) {
+            element.expanded = true;
+            element.elements.expandOnCreate = true;
+          }
+        }
+      }
+    }
+    return this.createdElements;
+  }
+
+  /**
+   * The value the list was created from, as long as no child elements exist yet.
+   * In that case nothing below it can be added, edited, removed or expanded.
+   */
+  get untouchedSource(): BSONObject | BSONArray | undefined {
+    return this.createdElements || this.sourceIsCloned
+      ? undefined
+      : this.source;
+  }
+
+  private decryptedKeysInSource?: boolean;
+
+  /** Every render of every field asks for this, and the source never changes */
+  get sourceHasDecryptedKeys(): boolean {
+    return (this.decryptedKeysInSource ??= hasDecryptedKeys(this.source));
   }
 
   private isArray(): boolean {
@@ -1120,11 +1341,30 @@ export class ElementList implements Iterable<Element> {
   }
 
   get size(): number {
+    if (!this.createdElements) {
+      return Object.keys(this.source).length;
+    }
     return this.elements.length;
+  }
+
+  /**
+   * Number of fields in the object that the elements stand for. Two elements
+   * can have the same key while one of them is being renamed
+   */
+  get keyCount(): number {
+    if (!this.createdElements) {
+      return this.size;
+    }
+    return new Set(this.createdElements.map((el) => String(el.currentKey)))
+      .size;
   }
 
   at(index: number): Element | undefined {
     return this.elements[index];
+  }
+
+  slice(start: number, end: number): Element[] {
+    return this.elements.slice(start, end);
   }
 
   get(key: string | number): Element | undefined {
@@ -1167,7 +1407,8 @@ export class ElementList implements Iterable<Element> {
     afterElement: Element,
     key: string | number,
     value: BSONValue,
-    added = true
+    added = true,
+    placeholder = false
   ): Element | undefined {
     let newElement;
     let newElementIdx = -1;
@@ -1187,6 +1428,9 @@ export class ElementList implements Iterable<Element> {
       }
     }
     if (newElement) {
+      if (placeholder) {
+        newElement.placeholder = true;
+      }
       this.elements.splice(newElementIdx, 0, newElement);
     }
     return newElement;
@@ -1268,13 +1512,21 @@ export class ElementList implements Iterable<Element> {
    *
    * @returns The data element.
    */
-  insertEnd(key: string | number, value: BSONValue, added = true): Element {
+  insertEnd(
+    key: string | number,
+    value: BSONValue,
+    added = true,
+    placeholder = false
+  ): Element {
     const newElement = new Element(
       this.isArray() ? this.elements.length : key,
       value,
       this.parent,
       added
     );
+    if (placeholder) {
+      newElement.placeholder = true;
+    }
     this.elements.push(newElement);
     return newElement;
   }

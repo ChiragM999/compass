@@ -1,10 +1,16 @@
 'use strict';
+import type { Element, ElementEventsType } from './element';
+import {
+  copyUntouchedSource,
+  hasSameContentAsCopy,
+  countUUIDs,
+  ElementList,
+  isValueExpandable,
+} from './element';
 import EventEmitter from 'eventemitter3';
 import { EJSON, UUID } from 'bson';
 import { toJSString } from '@mongodb-js/shell-bson-parser';
 import type { Binary, MongoServerError } from 'mongodb';
-import type { Element, ElementEventsType } from './element';
-import { ElementList } from './element';
 import type {
   KeyInclusionOptions,
   ObjectGeneratorOptions,
@@ -17,7 +23,7 @@ import type {
   HadronShellSyntaxOptions,
   HadronEJSONOptions,
 } from './utils';
-import { objectToIdiomaticEJSON } from './utils';
+import { objectToIdiomaticEJSON, toIdiomaticEJSONValue } from './utils';
 import { DocumentEvents, type DocumentEventsType } from './document-events';
 import { ElementEvents } from './element-events';
 
@@ -27,6 +33,13 @@ import { ElementEvents } from './element-events';
 const ID = '_id';
 
 export const DEFAULT_VISIBLE_ELEMENTS = 25;
+
+export type EJSONOutlineField = {
+  key: string;
+  /** JSON text of the value, only the opening bracket if it is folded */
+  value: string;
+  isFolded: boolean;
+};
 
 /**
  * Represents a document.
@@ -46,6 +59,9 @@ export class Document extends EventEmitter<
   maxVisibleElementsCount = DEFAULT_VISIBLE_ELEMENTS;
   editing = false;
   markedForDeletion = false;
+  isJSONEditing = false;
+  writePending = false;
+  updateBlockedReason?: 'conflict' | 'guard-unavailable';
   // This is used to store the changed EJSON string when the document is modified
   // via the JSONEditor.
   modifiedEJSONString: string | null = null;
@@ -54,12 +70,14 @@ export class Document extends EventEmitter<
    * Send cancel event.
    */
   cancel(): void {
+    if (this.writePending) return;
     // Cancel will remove elements from iterator, clone it before iterating
     // otherwise we will skip items
     for (const element of Array.from(this.elements)) {
       element.cancel();
     }
     this.emit(DocumentEvents.Cancel);
+    this.finishEditing();
   }
 
   /**
@@ -88,7 +106,7 @@ export class Document extends EventEmitter<
     for (const [key, value] of Object.entries(doc)) {
       if (this.get(key)) {
         this.get(key)!.edit(value as BSONValue);
-      } else if (prevKey) {
+      } else if (prevKey !== null) {
         this.insertAfter(this.get(prevKey)!, key, value as BSONValue);
       } else {
         this.insertBeginning(key, value as BSONValue);
@@ -129,10 +147,15 @@ export class Document extends EventEmitter<
    *   in this map are considered for type adjustment.
    */
   preserveTypesFromSchema(
-    schemaFields: Readonly<Record<string, { type: string | string[] }>>
+    schemaFields: Readonly<Record<string, { type: string | string[] }>>,
+    input?: BSONObject
   ): void {
     for (const element of this.elements) {
-      element.preserveTypeFromSchema(schemaFields, '');
+      element.preserveTypeFromSchema(
+        schemaFields,
+        '',
+        input ? { value: input[element.currentKey] } : undefined
+      );
     }
   }
 
@@ -142,6 +165,14 @@ export class Document extends EventEmitter<
    * @returns {Object} The javascript object.
    */
   generateObject(options?: ObjectGeneratorOptions): BSONObject {
+    const untouched = this.elements.untouchedSource;
+    if (
+      untouched &&
+      !Array.isArray(untouched) &&
+      !options?.excludeInternalFields
+    ) {
+      return copyUntouchedSource(untouched);
+    }
     return ObjectGenerator.generate(this.elements, options);
   }
 
@@ -291,7 +322,7 @@ export class Document extends EventEmitter<
    * @returns {Element} The placeholder element.
    */
   insertPlaceholder(): Element {
-    return this.insertEnd('', '');
+    return this.insertEnd('', '', true);
   }
 
   /**
@@ -317,8 +348,12 @@ export class Document extends EventEmitter<
    *
    * @returns {Element} The new element.
    */
-  insertEnd(key: string | number, value: BSONValue): Element {
-    const newElement = this.elements.insertEnd(key, value);
+  insertEnd(
+    key: string | number,
+    value: BSONValue,
+    placeholder = false
+  ): Element {
+    const newElement = this.elements.insertEnd(key, value, true, placeholder);
     newElement._bubbleUp(ElementEvents.Added, newElement, this);
     this.emit(DocumentEvents.VisibleElementsChanged, this);
     return newElement;
@@ -336,9 +371,16 @@ export class Document extends EventEmitter<
   insertAfter(
     element: Element,
     key: string | number,
-    value: BSONValue
+    value: BSONValue,
+    placeholder = false
   ): Element | undefined {
-    const newElement = this.elements.insertAfter(element, key, value);
+    const newElement = this.elements.insertAfter(
+      element,
+      key,
+      value,
+      true,
+      placeholder
+    );
     newElement?._bubbleUp(ElementEvents.Added, newElement, this);
     if (
       newElement &&
@@ -371,6 +413,20 @@ export class Document extends EventEmitter<
       }
     }
     return false;
+  }
+
+  getInvalidElements(): Set<Element> {
+    const invalid = new Set<Element>();
+    const visit = (elements?: ElementList) => {
+      if (!elements || elements.untouchedSource) return;
+      for (const element of elements) {
+        if (element.isRemoved() || element.isUnfilledPlaceholder()) continue;
+        if (!element.isCurrentTypeValid()) invalid.add(element);
+        visit(element.elements);
+      }
+    };
+    visit(this.elements);
+    return invalid;
   }
 
   /**
@@ -435,11 +491,48 @@ export class Document extends EventEmitter<
     source: 'original' | 'current' = 'current',
     options: HadronEJSONOptions = {}
   ): string {
+    const untouched = this.elements.untouchedSource;
     const obj =
       source === 'original'
         ? this.generateOriginalObject()
-        : this.generateObject();
+        : untouched && hasSameContentAsCopy(untouched)
+          ? untouched
+          : this.generateObject();
     return objectToIdiomaticEJSON(obj, options);
+  }
+
+  /**
+   * The top level fields of `toEJSON()` with nested values reduced to their
+   * opening bracket, without converting those nested values.
+   */
+  getEJSONOutline(): EJSONOutlineField[] {
+    const source = Object.entries<unknown>(
+      this.elements.untouchedSource ?? this.generateObject()
+    );
+    const simpleValues: Record<string, unknown> = Object.create(null);
+    for (const [key, value] of source) {
+      if (!isValueExpandable(value)) {
+        simpleValues[key] = value;
+      }
+    }
+    const simpleEJSON: Record<string, unknown> =
+      toIdiomaticEJSONValue(simpleValues);
+    return source.map(([key, value]) => {
+      const ejson = isValueExpandable(value) ? value : simpleEJSON[key];
+      const isFolded =
+        typeof ejson === 'object' &&
+        ejson !== null &&
+        Object.keys(ejson).length > 0;
+      return {
+        key,
+        value: isFolded
+          ? Array.isArray(ejson)
+            ? '['
+            : '{'
+          : JSON.stringify(ejson),
+        isFolded,
+      };
+    });
   }
 
   toShellSyntax(
@@ -478,7 +571,7 @@ export class Document extends EventEmitter<
   }
 
   getVisibleElements() {
-    return [...this.elements].slice(0, this.maxVisibleElementsCount);
+    return this.elements.slice(0, this.maxVisibleElementsCount);
   }
 
   setMaxVisibleElementsCount(newCount: number) {
@@ -496,6 +589,10 @@ export class Document extends EventEmitter<
   }
 
   findUUIDs() {
+    const untouched = this.elements.untouchedSource;
+    if (untouched) {
+      return countUUIDs(untouched);
+    }
     let subtype4Count = 0;
     let subtype3Count = 0;
     for (const element of this.elements) {
@@ -520,34 +617,54 @@ export class Document extends EventEmitter<
   }
 
   startEditing(elementId?: string, field?: 'key' | 'value' | 'type'): void {
-    if (!this.editing) {
+    if (!this.editing && !this.writePending && !this.markedForDeletion) {
       this.editing = true;
       this.emit(DocumentEvents.EditingStarted, elementId, field);
     }
   }
 
+  startJSONEditing() {
+    if (
+      this.editing ||
+      this.writePending ||
+      this.markedForDeletion ||
+      this.isModified()
+    )
+      return;
+    this.isJSONEditing = true;
+    this.startEditing();
+  }
+
   finishEditing() {
-    if (this.editing) {
+    if (this.editing && !this.writePending) {
       this.editing = false;
+      this.isJSONEditing = false;
+      this.updateBlockedReason = undefined;
       this.setModifiedEJSONString(null);
       this.emit(DocumentEvents.EditingFinished);
     }
   }
 
   onUpdateStart() {
+    this.writePending = true;
+    this.updateBlockedReason = undefined;
     this.emit(DocumentEvents.UpdateStarted);
   }
 
   onUpdateSuccess(doc: Record<string, unknown>) {
+    this.writePending = false;
     this.emit(DocumentEvents.UpdateSuccess, doc);
     this.finishEditing();
   }
 
-  onUpdateBlocked() {
+  onUpdateBlocked(reason: 'conflict' | 'guard-unavailable' = 'conflict') {
+    this.writePending = false;
+    this.updateBlockedReason = reason;
     this.emit(DocumentEvents.UpdateBlocked);
   }
 
   onUpdateError(error: Error) {
+    this.writePending = false;
     this.emit(
       DocumentEvents.UpdateError,
       error,
@@ -556,29 +673,32 @@ export class Document extends EventEmitter<
   }
 
   markForDeletion() {
-    if (!this.markedForDeletion) {
+    if (!this.markedForDeletion && !this.writePending && !this.editing) {
       this.markedForDeletion = true;
       this.emit(DocumentEvents.MarkedForDeletion);
     }
   }
 
   finishDeletion() {
-    if (this.markedForDeletion) {
+    if (this.markedForDeletion && !this.writePending) {
       this.markedForDeletion = false;
       this.emit(DocumentEvents.DeletionFinished);
     }
   }
 
   onRemoveStart() {
+    this.writePending = true;
     this.emit(DocumentEvents.RemoveStarted);
   }
 
   onRemoveSuccess() {
+    this.writePending = false;
     this.emit(DocumentEvents.RemoveSuccess);
     this.finishDeletion();
   }
 
   onRemoveError(error: Error) {
+    this.writePending = false;
     this.emit(
       DocumentEvents.RemoveError,
       error,
@@ -587,6 +707,6 @@ export class Document extends EventEmitter<
   }
 
   setModifiedEJSONString(ejson: string | null) {
-    this.modifiedEJSONString = ejson;
+    if (!this.writePending) this.modifiedEJSONString = ejson;
   }
 }

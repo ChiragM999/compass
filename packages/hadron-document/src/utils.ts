@@ -79,17 +79,31 @@ export function objectToIdiomaticEJSON(
   value: any,
   options: HadronEJSONOptions = {}
 ): string {
+  let isRoot = true;
+  return EJSON.stringify(
+    value,
+    // The first call gets the whole converted value. Changing it here saves
+    // parsing the string again and writing it a second time
+    (_key, entry) => {
+      if (isRoot) {
+        isRoot = false;
+        makeEJSONIdiomatic(entry);
+      }
+      return entry;
+    },
+    'indent' in options ? options.indent : 2,
+    { relaxed: false }
+  );
+}
+
+export function toIdiomaticEJSONValue(value: any): any {
   const serialized = EJSON.serialize(value, {
     relaxed: false,
   });
 
   makeEJSONIdiomatic(serialized);
 
-  return JSON.stringify(
-    serialized,
-    null,
-    'indent' in options ? options.indent : 2
-  );
+  return serialized;
 }
 
 /**

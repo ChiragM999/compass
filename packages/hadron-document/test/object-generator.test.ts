@@ -18,7 +18,7 @@ describe('ObjectGenerator', function () {
       });
     });
 
-    context('when an element is blank', function () {
+    context('when a stored element is renamed to an empty key', function () {
       const object = { name: 'test' };
       const doc = new Document(object);
 
@@ -26,8 +26,10 @@ describe('ObjectGenerator', function () {
         doc.elements.at(0)?.rename('');
       });
 
-      it('does not include the element in the object', function () {
-        expect(ObjectGenerator.generate(doc.elements)).to.deep.equal({});
+      it('includes the empty field name', function () {
+        expect(ObjectGenerator.generate(doc.elements)).to.deep.equal({
+          '': 'test',
+        });
       });
     });
 
