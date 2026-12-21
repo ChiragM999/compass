@@ -46,16 +46,19 @@ export class RpcClient<
   private closed: Error | undefined;
   private readonly stopListening = new DisposableStack();
   private readonly port: RpcPort;
+  private readonly onClosed?: () => void;
 
   static create<M extends RpcMethods, E extends RpcEvents = RpcEvents>(
-    port: RpcPort
+    port: RpcPort,
+    onClosed?: () => void
   ): RpcClient<M, E> {
-    return new RpcClient<M, E>(port);
+    return new RpcClient<M, E>(port, onClosed);
   }
 
-  constructor(port: RpcPort) {
+  constructor(port: RpcPort, onClosed?: () => void) {
     super();
     this.port = port;
+    this.onClosed = onClosed;
     this.stopListening.use(listen(port, 'message', this.onMessage.bind(this)));
     this.stopListening.use(listen(port, 'close', this.onClose.bind(this)));
   }
@@ -146,11 +149,13 @@ export class RpcClient<
 
   /** Rejects pending calls and every later one: a closed port drops them */
   private close(reason: Error) {
+    if (this.closed) return;
     // Formats the stack, so the stored error does not keep its frames alive
     void reason.stack;
-    this.closed ??= reason;
+    this.closed = reason;
     for (const entry of this.pending.values()) entry.reject(reason);
     this.pending.clear();
+    this.onClosed?.();
   }
 
   private forwardAborts(): AbortSignalReplacer {

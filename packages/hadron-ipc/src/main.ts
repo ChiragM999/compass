@@ -1,4 +1,4 @@
-import type { IpcMain, IpcMainEvent } from 'electron';
+import type { IpcMain, IpcMainEvent, WebContents } from 'electron';
 import electron from 'electron';
 import createDebug from 'debug';
 import { getResponseChannel } from './common';
@@ -44,21 +44,21 @@ export function respondTo(
 
   ipcMain?.on(methodName, (event, ...args) => {
     const resolve = (result: any) => {
-      debug(`responding with result for ${methodName}`, result);
+      debug(`responding with result for ${methodName}`);
       if (event.sender.isDestroyed()) {
         return debug('browserWindow went away.  nothing to send response to.');
       }
       event.sender.send(responseChannel, result);
     };
     const reject = (err: any) => {
-      debug(`responding with error for ${methodName}`, err);
+      debug(`responding with error for ${methodName}`);
       if (event.sender.isDestroyed()) {
         return debug('browserWindow went away.  nothing to send response to.');
       }
       event.sender.send(errorResponseChannel, err);
     };
 
-    debug(`calling ${methodName} handler with args`, args);
+    debug(`calling ${methodName} handler`);
     const res = handler?.(event, ...args);
     if (isPromiseLike(res)) {
       res.then(resolve, reject);
@@ -157,6 +157,27 @@ const ipcMain = electron.ipcMain
 export const ControllerMap = new Map<string, AbortController>();
 
 let setup = false;
+const trackedSenders = new WeakSet<WebContents>();
+
+function senderPrefix(sender: WebContents): string {
+  return `${sender.id}:`;
+}
+
+function trackSender(sender: WebContents): void {
+  if (trackedSenders.has(sender)) {
+    return;
+  }
+  trackedSenders.add(sender);
+  const prefix = senderPrefix(sender);
+  sender.once('destroyed', () => {
+    for (const [key, controller] of ControllerMap) {
+      if (key.startsWith(prefix)) {
+        ControllerMap.delete(key);
+        controller.abort();
+      }
+    }
+  });
+}
 
 export function setupSignalHandler(
   _ipcMain: Pick<IpcMain, 'handle'> | undefined = ipcMain,
@@ -168,12 +189,8 @@ export function setupSignalHandler(
 
   setup = true;
 
-  _ipcMain?.handle('ipcHandlerInvoke', (_evt, id: string) => {
-    ControllerMap.set(id, new AbortController());
-  });
-
-  _ipcMain?.handle('ipcHandlerAborted', (_evt, id: string) => {
-    ControllerMap.get(id)?.abort();
+  _ipcMain?.handle('ipcHandlerAborted', ({ sender }, id: string) => {
+    ControllerMap.get(senderPrefix(sender) + id)?.abort();
   });
 }
 
@@ -194,11 +211,25 @@ export function ipcHandle<T>(
     ipcMain?.handle(
       channel,
       async (
-        _evt,
-        { signal, ...rest }: { signal: string } & Record<string, unknown>
+        { sender },
+        {
+          signal,
+          ...rest
+        }: {
+          signal?: { id: string; aborted: boolean };
+        } & Record<string, unknown>
       ) => {
+        const key = signal && senderPrefix(sender) + signal.id;
+        let controller: AbortController | undefined;
         try {
-          const controller = ControllerMap.get(signal);
+          if (key && signal) {
+            trackSender(sender);
+            controller = new AbortController();
+            if (signal.aborted) {
+              controller.abort();
+            }
+            ControllerMap.set(key, controller);
+          }
           return await (obj[name] as (...args: any[]) => any).call(obj, {
             signal: controller?.signal,
             ...rest,
@@ -206,7 +237,9 @@ export function ipcHandle<T>(
         } catch (err) {
           return serializeErrorForIpc(err);
         } finally {
-          ControllerMap.delete(signal);
+          if (key) {
+            ControllerMap.delete(key);
+          }
         }
       }
     );

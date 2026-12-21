@@ -11,6 +11,7 @@ const sandbox = Sinon.createSandbox();
 
 describe('ipcHandle / ipcInvoke', function () {
   const MockIpc = class {
+    sender = Object.assign(new EventEmitter(), { id: 1 });
     handlers = new Map<string, (...args: any[]) => any>();
     handle = sandbox
       .stub()
@@ -18,7 +19,10 @@ describe('ipcHandle / ipcInvoke', function () {
         this.handlers.set(channel, fn);
       });
     async invoke(channel: string, ...args: any[]) {
-      return await this.handlers.get(channel)?.({}, ...args);
+      return await this.handlers.get(channel)?.(
+        { sender: this.sender },
+        ...args
+      );
     }
   };
 
@@ -61,7 +65,7 @@ describe('ipcHandle / ipcInvoke', function () {
     await foo({ test: 1 });
 
     expect(mockHandler.foo).to.have.been.calledOnceWith({
-      signal: new AbortController().signal,
+      signal: undefined,
       test: 1,
     });
   });

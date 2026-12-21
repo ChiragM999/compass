@@ -13,21 +13,21 @@ export function call(
   methodName: string,
   ...args: any[]
 ): Promise<any> {
-  debug(`calling ${methodName} with args`, args);
+  debug(`calling ${methodName}`);
 
   const responseChannel = getResponseChannel(methodName);
   const errorResponseChannel = `${responseChannel}-error`;
 
   return new Promise(function (resolve, reject) {
     ipcRenderer?.on(responseChannel, function (_event, result) {
-      debug(`got response for ${methodName} from main`, result);
+      debug(`got response for ${methodName} from main`);
       ipcRenderer?.removeAllListeners(responseChannel);
       ipcRenderer?.removeAllListeners(errorResponseChannel);
       resolve(result);
     });
 
     ipcRenderer?.on(errorResponseChannel, function (_event, err) {
-      debug(`error for ${methodName} from main`, err);
+      debug(`error for ${methodName} from main`);
       ipcRenderer?.removeAllListeners(responseChannel);
       ipcRenderer?.removeAllListeners(errorResponseChannel);
       reject(err);
@@ -76,8 +76,6 @@ const ipcRenderer = electron.ipcRenderer
     })
   : undefined;
 
-let cId = 0;
-
 type PickByValue<T, K> = Pick<
   T,
   { [k in keyof T]: T[k] extends K ? k : never }[keyof T]
@@ -97,41 +95,31 @@ export function ipcInvoke<
   return Object.fromEntries(
     methodNames.map((name) => {
       const channel = `${serviceName}.${name}`;
-      const signalId = `${channel}:${++cId}`;
       return [
         name,
         async ({
           signal,
           ...rest
         }: { signal?: AbortSignal } & Record<string, unknown> = {}) => {
-          await ipcRenderer?.invoke('ipcHandlerInvoke', signalId);
+          const id = signal ? globalThis.crypto.randomUUID() : undefined;
           const onAbort = () => {
-            return ipcRenderer?.invoke('ipcHandlerAborted', signalId);
+            void ipcRenderer?.invoke('ipcHandlerAborted', id).catch(() => {});
           };
-          // If signal is already aborted, make sure that handler will see it
-          // when it runs, otherwise just set up abort listener to communicate
-          // this to main process
-          if (signal?.aborted) {
-            await onAbort();
-          } else {
-            signal?.addEventListener(
-              'abort',
-              () => {
-                void onAbort();
-              },
-              { once: true }
-            );
+          try {
+            const pending = ipcRenderer?.invoke(channel, {
+              ...rest,
+              signal:
+                id && signal ? { id, aborted: signal.aborted } : undefined,
+            });
+            signal?.addEventListener('abort', onAbort, { once: true });
+            const res = await pending;
+            if (isSerializedError(res)) {
+              throw deserializeErrorFromIpc(res);
+            }
+            return res;
+          } finally {
+            signal?.removeEventListener('abort', onAbort);
           }
-          const res = await ipcRenderer?.invoke(`${serviceName}.${name}`, {
-            // We replace this with a matched signal on the other side, this
-            // is mostly for testing / debugging purposes
-            signal: signalId,
-            ...rest,
-          });
-          if (isSerializedError(res)) {
-            throw deserializeErrorFromIpc(res);
-          }
-          return res;
         },
       ];
     })

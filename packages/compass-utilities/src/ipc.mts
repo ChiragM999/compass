@@ -20,6 +20,9 @@ export function currentParentPort(): UtilityParentPort | undefined {
   return undefined;
 }
 
+// Long enough to not start again for someone who reconnects
+const IDLE_MS = 30_000;
+
 /**
  * The host hands a utility its MessagePorts over `parentPort`, one per renderer
  * (or other peer) that wants to talk to it. `handler` attaches its listeners
@@ -28,19 +31,50 @@ export function currentParentPort(): UtilityParentPort | undefined {
  * In Compass the port is really Electron's `MessagePortMain`, which only shares
  * `postMessage`, `start` and `close` with a DOM `MessagePort`: reach its events
  * through `listen` and friends, never `.on` or `.addEventListener`.
+ *
+ * Once every port has been closed for a while, the utility tells the host how
+ * many it got. The host can end it if none is on its way. A message without a
+ * port only starts the utility early, and it waits for one just as long.
  */
 export function onPort(
   parentPort: UtilityParentPort,
   handler: (port: MessagePort) => void
 ): Disposable {
-  return listen(
-    parentPort,
-    'message',
-    ({ ports }: { ports: readonly MessagePort[] }) => {
-      for (const port of ports) {
-        handler(port);
-        port.start();
-      }
+  using ds = new DisposableStack();
+  let received = 0;
+  let open = 0;
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  ds.defer(() => clearTimeout(idleTimer));
+
+  const waitForPort = () => {
+    clearTimeout(idleTimer);
+    if (open === 0) {
+      idleTimer = setTimeout(() => {
+        parentPort.postMessage({ channel: 'compass:idle', data: received });
+      }, IDLE_MS);
     }
+  };
+  const onClose = () => {
+    open--;
+    waitForPort();
+  };
+
+  ds.use(
+    listen(
+      parentPort,
+      'message',
+      ({ ports }: { ports: readonly MessagePort[] }) => {
+        for (const port of ports) {
+          received++;
+          open++;
+          clearTimeout(idleTimer);
+          handler(port);
+          listen(port, 'close', onClose, { once: true });
+          port.start();
+        }
+        waitForPort();
+      }
+    )
   );
+  return ds.move();
 }

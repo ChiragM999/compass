@@ -29,3 +29,11 @@ export function openUtilityPort(name: string): MessagePort {
   port1.start();
   return port1;
 }
+
+/**
+ * Starts the named utility ahead of a likely `openUtilityPort`. Without a port
+ * before long it ends again, see `onPort` in compass-utilities.
+ */
+export function prestartUtility(name: string): void {
+  window.postMessage({ type: utilityPortChannel(name) }, '*');
+}
