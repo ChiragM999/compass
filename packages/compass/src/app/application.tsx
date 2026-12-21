@@ -589,10 +589,20 @@ class Application {
       lastKnownVersion !== this.version ||
       highestInstalledVersion !== this.highestInstalledVersion
     ) {
-      await defaultPreferencesInstance.savePreferences({
-        lastKnownVersion: this.version,
-        highestInstalledVersion: this.highestInstalledVersion,
-      });
+      try {
+        await defaultPreferencesInstance.savePreferences({
+          lastKnownVersion: this.version,
+          highestInstalledVersion: this.highestInstalledVersion,
+        });
+      } catch (err) {
+        // The window has to open even when the settings file can't be written
+        log.warn(
+          mongoLogId(1_001_000_467),
+          'Main Window',
+          'Could not save the installed version at startup',
+          { error: err instanceof Error ? err.name : undefined }
+        );
+      }
     }
   }
 }
