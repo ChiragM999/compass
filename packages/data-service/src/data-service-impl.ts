@@ -1,12 +1,17 @@
 import { EventEmitter } from 'node:events';
+import { deserialize } from 'bson';
+import { selectTopTimes } from './top-times';
+import type { TopChartReply } from './top-times';
 import type { DevtoolsProxyOptions } from '@mongodb-js/devtools-proxy-support';
 import {
   ExplainVerbosity,
   ClientEncryption,
   MongoBulkWriteError,
+  MongoServerError,
   ReadPreference,
 } from 'mongodb';
 import type {
+  BSONSerializeOptions,
   BulkWriteResult,
   AggregateOptions,
   AggregationCursor,
@@ -114,6 +119,7 @@ import type {
 } from './logger';
 import { WithLogContext, debug, mongoLogId } from './logger';
 import type { DataServiceCursorBatches } from './rpc-protocol';
+import type { DocumentDecoding } from './packed-documents';
 
 import type {
   DataService,
@@ -329,7 +335,7 @@ async function* flattenBatches(
 
 class DataServiceImpl
   extends WithLogContext
-  implements DataService, DataServiceCursorBatches
+  implements DataService, DataServiceCursorBatches, DocumentDecoding
 {
   private readonly _connectionOptions: Readonly<ConnectionOptions>;
   private readonly _proxyOptions: Readonly<DevtoolsProxyOptions>;
@@ -477,6 +483,31 @@ class DataServiceImpl
       enabled,
     });
     this._useCRUDClient = enabled;
+  }
+
+  getDocumentDecoding(
+    options: BSONSerializeOptions = {}
+  ): BSONSerializeOptions | null {
+    if (
+      options.raw ||
+      !this._crudClient ||
+      Object.keys(
+        options.fieldsAsRaw ?? this._crudClient.bsonOptions.fieldsAsRaw ?? {}
+      ).length > 0 ||
+      this.getCSFLEMode() !== 'unavailable'
+    ) {
+      return null;
+    }
+    const { bsonOptions } = this._crudClient;
+    return {
+      useBigInt64: options.useBigInt64 ?? bsonOptions.useBigInt64,
+      promoteLongs: options.promoteLongs ?? bsonOptions.promoteLongs,
+      promoteValues: options.promoteValues ?? bsonOptions.promoteValues,
+      promoteBuffers: options.promoteBuffers ?? bsonOptions.promoteBuffers,
+      bsonRegExp: options.bsonRegExp ?? bsonOptions.bsonRegExp,
+      enableUtf8Validation:
+        options.enableUtf8Validation ?? bsonOptions.enableUtf8Validation,
+    };
   }
 
   getCSFLEMode(): CSFLEMode {
@@ -631,12 +662,10 @@ class DataServiceImpl
     collName: string
   ): Promise<CollectionInfoDetails> {
     const [collInfo] = await this._listCollections(dbName, { name: collName });
-    return (
-      adaptCollectionInfo({
-        db: dbName,
-        ...collInfo,
-      }) ?? null
-    );
+    if (!collInfo) {
+      return null;
+    }
+    return adaptCollectionInfo({ db: dbName, ...collInfo });
   }
 
   @op(mongoLogId(1_001_000_031))
@@ -702,7 +731,13 @@ class DataServiceImpl
   private async _listCollections(
     databaseName: string,
     filter: Document = {},
-    { nameOnly }: { nameOnly?: true } = {}
+    {
+      nameOnly,
+      allowUnauthorizedFallback = false,
+    }: {
+      nameOnly?: true;
+      allowUnauthorizedFallback?: boolean;
+    } = {}
   ): Promise<Pick<CollectionInfo, 'name' | 'type'>[]> {
     try {
       const cursor = this._database(databaseName, 'CRUD').listCollections(
@@ -729,21 +764,19 @@ class DataServiceImpl
       }
       return results;
     } catch (err) {
-      // Currently Compass should not fail if listCollections failed for
-      // any possible reason to preserve current behavior. We probably
-      // want this to check at least that what we got back is a server
-      // error and not a weird runtime issue on our side that can be
-      // swallowed in this case, ideally we know exactly what server
-      // errors we want to handle here and only avoid throwing in these
-      // cases
-      //
-      // TODO: https://jira.mongodb.org/browse/COMPASS-5275
+      if (
+        !allowUnauthorizedFallback ||
+        !(err instanceof MongoServerError) ||
+        err.code !== 13
+      ) {
+        throw err;
+      }
       this._logger.warn(
         mongoLogId(1_001_000_099),
         'Failed to run listCollections',
         { message: (err as Error).message }
       );
-      return [] as { name: string }[];
+      return [];
     }
   }
 
@@ -766,6 +799,8 @@ class DataServiceImpl
     const listCollections = async () => {
       const colls = await this._listCollections(databaseName, filter, {
         nameOnly,
+        allowUnauthorizedFallback:
+          fetchNamespacesFromPrivileges && isEmptyObject(filter),
       });
       return colls.map((coll) => ({
         inferred_from_privileges: false,
@@ -853,14 +888,13 @@ class DataServiceImpl
           inferred_from_privileges: false,
         }));
       } catch (err) {
-        // Currently Compass should not fail if listDatabase failed for any
-        // possible reason to preserve current behavior. We probably want this
-        // to check at least that what we got back is a server error and not a
-        // weird runtime issue on our side that can be swallowed in this case,
-        // ideally we know exactly what server errors we want to handle here
-        // and only avoid throwing in these cases
-        //
-        // TODO: https://jira.mongodb.org/browse/COMPASS-5275
+        if (
+          !fetchNamespacesFromPrivileges ||
+          !(err instanceof MongoServerError) ||
+          err.code !== 13
+        ) {
+          throw err;
+        }
         this._logger.warn(
           mongoLogId(1_001_000_098),
           'Failed to run listDatabases',
@@ -1353,21 +1387,65 @@ class DataServiceImpl
   findCursor(
     ns: string,
     filter: Filter<Document>,
-    options: FindOptions = {}
+    options: FindOptions & Abortable & { prefetch?: boolean } = {}
   ): AsyncGenerator<Document> {
     return flattenBatches(this.findCursorBatches(ns, filter, options));
   }
 
   /** `findCursor` one network round trip at a time, for the RPC */
   @op(mongoLogId(1_001_000_043))
-  findCursorBatches(
+  async *findCursorBatches(
     ns: string,
     filter: Filter<Document>,
-    options: FindOptions = {}
+    options: FindOptions & Abortable & { prefetch?: boolean } = {}
   ): AsyncGenerator<Document[]> {
-    return iterateCursorBatches(
-      this._collection(ns, 'CRUD').find(filter, options)
-    );
+    const { prefetch, ...findOptions } = options;
+    const { signal } = findOptions;
+    signal?.throwIfAborted();
+    const session =
+      signal && !options.session ? this._startSession('CRUD') : undefined;
+    try {
+      const batches = iterateCursorBatches(
+        this._collection(ns, 'CRUD').find(
+          filter,
+          session ? { ...findOptions, session } : findOptions
+        )
+      );
+      if (!prefetch) {
+        yield* batches;
+        return;
+      }
+      // Overlap one getMore with RPC transfer, BSON decode and rendering.
+      // A consumer can abort or return while that read is still pending.
+      try {
+        let batch = await batches.next();
+        while (!batch.done) {
+          const next = batches.next();
+          // Observe errors even if the consumer never asks for this batch.
+          void next.catch(() => {});
+          yield batch.value;
+          batch = await next;
+        }
+      } finally {
+        await batches.return(undefined);
+      }
+    } finally {
+      if (session) {
+        try {
+          if (signal?.aborted) {
+            await this._killSessions(session).catch((error: Error) => {
+              this._logger.warn(
+                mongoLogId(1_001_000_489),
+                'Attempting to kill the operation failed',
+                { error: error.message }
+              );
+            });
+          }
+        } finally {
+          await session.endSession();
+        }
+      }
+    }
   }
 
   @op(mongoLogId(1_001_000_044))
@@ -1855,8 +1933,9 @@ class DataServiceImpl
     return this._lastSeenTopology;
   }
 
+  // The reply is 30 KB, and the Performance tab asks for it every second
   @op(mongoLogId(1_001_000_061), (_, result) => {
-    return result ? { result } : undefined;
+    return result ? { uptime: result.uptime } : undefined;
   })
   async serverStatus(): Promise<Document> {
     const admin = this._database('admin', 'META');
@@ -1867,16 +1946,43 @@ class DataServiceImpl
     );
   }
 
+  async checkPerformanceTabSupport(): Promise<void> {
+    await Promise.all([this.currentOp(), this.top('check')]);
+  }
+
+  top(): Promise<{ totals: Record<string, unknown> }>;
+  top(mode: 'charts'): Promise<TopChartReply>;
+  top(mode: 'check'): Promise<void>;
   @op(mongoLogId(1_001_000_062), (_, result) => {
-    return result ? { result } : undefined;
+    if (result?.namespaces !== undefined) {
+      return { namespaces: result.namespaces };
+    }
+    return result && 'totals' in result && result.totals
+      ? { namespaces: Object.keys(result.totals).length }
+      : undefined;
   })
-  async top(): Promise<{ totals: Record<string, unknown> }> {
+  async top(
+    mode?: 'charts' | 'check'
+  ): Promise<(TopChartReply & { namespaces?: number }) | void> {
     const adminDb = this._database('admin', 'META');
-    return await runCommand(
-      adminDb,
-      { top: 1 },
-      { enableUtf8Validation: false }
-    );
+    const command: { top: 1 } = { top: 1 };
+    const options = { enableUtf8Validation: false };
+    if (!mode) return await runCommand(adminDb, command, options);
+
+    const reply = await runCommand(adminDb, command, { ...options, raw: true });
+    if (mode === 'check') return;
+
+    // The driver currently leaves the outer reply decoded in raw mode.
+    const rawTotals: unknown = reply?.totals;
+    if (rawTotals instanceof Uint8Array) {
+      const selected = selectTopTimes(rawTotals);
+      return (
+        selected ?? {
+          totals: deserialize(rawTotals, { validation: { utf8: false } }),
+        }
+      );
+    }
+    return await runCommand(adminDb, command, options);
   }
 
   @op(mongoLogId(1_001_000_055), ([name, sourceNs, pipeline, options]) => {
@@ -2313,6 +2419,8 @@ class DataServiceImpl
     const {
       abortSignal = new AbortController().signal,
       sample = 10,
+      collation,
+      hint,
       timeout = 1000,
     } = executionOptions;
     const startTimeMS = Date.now();
@@ -2331,6 +2439,8 @@ class DataServiceImpl
               const docsToPreview = await coll
                 .find(filter, {
                   session,
+                  collation,
+                  hint,
                   signal,
                   maxTimeMS: remainingTimeoutMS(),
                   // by using promoteValues: false we can spot BSON type changes
@@ -2344,6 +2454,7 @@ class DataServiceImpl
               const idsToPreview = docsToPreview.map((doc) => doc._id);
               await coll.updateMany({ _id: { $in: idsToPreview } }, update, {
                 session,
+                collation,
                 maxTimeMS: remainingTimeoutMS(),
               });
               const changedDocs = await coll
@@ -2351,6 +2462,7 @@ class DataServiceImpl
                   { _id: { $in: idsToPreview } },
                   {
                     session,
+                    collation,
                     signal,
                     maxTimeMS: remainingTimeoutMS(),
                     promoteValues: false,
@@ -2621,7 +2733,10 @@ class DataServiceImpl
     const assertNoExtraProps = <T>(
       _cls: new (
         ...args: never[]
-      ) => NoExtraProps<DataService & DataServiceCursorBatches, T>
+      ) => NoExtraProps<
+        DataService & DataServiceCursorBatches & DocumentDecoding,
+        T
+      >
     ) => {
       // Checking that we are not exposing anything unexpected on our data service
       // implementation. This file will not compile if there are more public methods

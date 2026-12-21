@@ -108,6 +108,8 @@ export type UpdatePreviewChange = {
 export type UpdatePreviewExecutionOptions = ExecutionOptions & {
   sample?: number;
   timeout?: number;
+  collation?: FindOptions['collation'];
+  hint?: FindOptions['hint'];
 };
 
 export type UpdatePreview = {
@@ -317,6 +319,9 @@ export interface DataService {
    */
   instance(): Promise<InstanceDetails>;
 
+  /** Checks the commands required by the Performance tab. */
+  checkPerformanceTabSupport?(): Promise<void>;
+
   /**
    * Returns the results of currentOp.
    */
@@ -333,6 +338,8 @@ export interface DataService {
    * @param callback - the callback.
    */
   top(): Promise<{ totals: Record<string, unknown> }>;
+
+  topForCharts?(): Promise<import('./top-times').TopChartReply>;
 
   /**
    * Kills operation by operation id
@@ -584,7 +591,7 @@ export interface DataService {
   findCursor(
     ns: string,
     filter: Filter<Document>,
-    options?: FindOptions
+    options?: FindOptions & Abortable & { prefetch?: boolean }
   ): AsyncGenerator<Document>;
 
   /**

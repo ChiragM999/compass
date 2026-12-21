@@ -6,6 +6,7 @@ import chaiAsPromised from 'chai-as-promised';
 import type { Sort, TopologyDescriptionChangedEvent } from 'mongodb';
 import {
   Collection,
+  Db,
   MongoBulkWriteError,
   MongoClient,
   MongoServerError,
@@ -702,6 +703,118 @@ describe('DataService', function () {
         const closeSpy = sandbox.spy(findSpy.firstCall.returnValue, 'close');
         await iterator.return(undefined);
         expect(closeSpy).to.have.been.called;
+      });
+
+      it('reads ahead by one network batch for progressive pages', async function () {
+        const find = sandbox.spy(Collection.prototype, 'find');
+        const batches = dataService.findCursorBatches(
+          testNamespace,
+          {},
+          { batchSize: 1, prefetch: true, signal: new AbortController().signal }
+        );
+        const first = await batches.next();
+        assert(!first.done);
+        expect(first.value).to.have.length(1);
+        const second = await batches.next();
+        assert(!second.done);
+        expect(second.value).to.have.length(1);
+        expect(second.value[0]._id).not.to.deep.equal(first.value[0]._id);
+        await batches.return(undefined);
+        expect(find.firstCall.returnValue.closed).to.be.true;
+      });
+
+      it('closes the cursor, kills and ends its session on abort', async function () {
+        const commands = sandbox.spy(Db.prototype, 'command');
+        const find = sandbox.spy(Collection.prototype, 'find');
+        const controller = new AbortController();
+        const iterator = dataService.findCursor(
+          testNamespace,
+          {},
+          { batchSize: 1, prefetch: true, signal: controller.signal }
+        );
+        await iterator.next();
+        const cursor = find.firstCall.returnValue;
+        const session = find.firstCall.args[1]?.session;
+        assert(session);
+        const id = session.id;
+        controller.abort();
+        await iterator.return(undefined);
+        expect(cursor.closed).to.be.true;
+        expect(commands).to.have.been.calledWith({ killSessions: [id] });
+        expect(session.hasEnded).to.be.true;
+      });
+
+      it('closes the cursor and session when aborted during a prefetched getMore', async function () {
+        const client = dataService['_initializedClient']('CRUD');
+        const controller = new AbortController();
+        const started = Promise.withResolvers<number>();
+        const pending = new Set<number>();
+        const onCommand = ({
+          commandName,
+          requestId,
+        }: {
+          commandName: string;
+          requestId: number;
+        }) => {
+          if (commandName === 'getMore') {
+            pending.add(requestId);
+            started.resolve(requestId);
+          }
+        };
+        const onFinished = ({ requestId }: { requestId: number }) => {
+          pending.delete(requestId);
+        };
+        const find = sandbox.spy(Collection.prototype, 'find');
+        const commands = sandbox.spy(Db.prototype, 'command');
+        const batches = dataService.findCursorBatches(
+          testNamespace,
+          {},
+          {
+            batchSize: 1,
+            prefetch: true,
+            signal: controller.signal,
+          }
+        );
+        client.on('commandStarted', onCommand);
+        client.on('commandSucceeded', onFinished);
+        client.on('commandFailed', onFinished);
+        try {
+          const first = await batches.next();
+          assert(!first.done);
+          const session = find.firstCall.args[1]?.session;
+          assert(session);
+          const id = session.id;
+          const requestId = await started.promise;
+          expect(pending.has(requestId)).to.be.true;
+          controller.abort();
+          await batches.return(undefined);
+          expect(find.firstCall.returnValue.closed).to.be.true;
+          expect(commands).to.have.been.calledWith({ killSessions: [id] });
+          expect(session.hasEnded).to.be.true;
+        } finally {
+          client.off('commandStarted', onCommand);
+          client.off('commandSucceeded', onFinished);
+          client.off('commandFailed', onFinished);
+          await batches.return(undefined);
+        }
+      });
+
+      it('ends the owned session without killing it on exhaustion', async function () {
+        const commands = sandbox.spy(Db.prototype, 'command');
+        const find = sandbox.spy(Collection.prototype, 'find');
+        await collect(
+          dataService.findCursor(
+            testNamespace,
+            {},
+            { signal: new AbortController().signal }
+          )
+        );
+        const session = find.firstCall.args[1]?.session;
+        assert(session);
+        expect(session.hasEnded).to.be.true;
+        expect(commands).not.to.have.been.calledWithMatch(
+          sinon.match.has('killSessions')
+        );
       });
 
       it('rethrows the error a consumer throws into it mid-batch', async function () {
@@ -2484,6 +2597,10 @@ describe('DataService', function () {
       it('returns databases with `find` privilege from privileges', async function () {
         const dataService = createDataServiceWithMockedClient({
           commands: {
+            listDatabases: new MongoServerError({
+              code: 13,
+              message: 'Unauthorized',
+            }),
             connectionStatus: {
               authInfo: {
                 authenticatedUserPrivileges: [
@@ -2507,6 +2624,10 @@ describe('DataService', function () {
       it('returns databases with `read`, `readWrite`, `dbAdmin`, `dbOwner` roles roles', async function () {
         const dataService = createDataServiceWithMockedClient({
           commands: {
+            listDatabases: new MongoServerError({
+              code: 13,
+              message: 'Unauthorized',
+            }),
             connectionStatus: {
               authInfo: {
                 authenticatedUserPrivileges: [],
@@ -2557,6 +2678,10 @@ describe('DataService', function () {
       it('filters out databases with no name from privileges', async function () {
         const dataService = createDataServiceWithMockedClient({
           commands: {
+            listDatabases: new MongoServerError({
+              code: 13,
+              message: 'Unauthorized',
+            }),
             connectionStatus: {
               authInfo: {
                 authenticatedUserPrivileges: [
@@ -2625,10 +2750,11 @@ describe('DataService', function () {
         ]);
       });
 
-      it('returns result from privileges even if listDatabases threw any error', async function () {
+      it('propagates a non-authorization listDatabases error', async function () {
+        const error = new Error('Listing failed');
         const dataService = createDataServiceWithMockedClient({
           commands: {
-            listDatabases: new Error('nope'),
+            listDatabases: error,
             connectionStatus: {
               authInfo: {
                 authenticatedUserPrivileges: [
@@ -2641,15 +2767,9 @@ describe('DataService', function () {
             },
           },
         });
-        const dbs = (await dataService.listDatabases()).map(
-          ({ name, inferred_from_privileges }) => ({
-            name,
-            inferred_from_privileges,
-          })
+        await expect(dataService.listDatabases()).to.be.rejectedWith(
+          error.message
         );
-        expect(dbs).to.deep.eq([
-          { name: 'foo', inferred_from_privileges: true },
-        ]);
       });
     });
 
@@ -2755,7 +2875,8 @@ describe('DataService', function () {
         ]);
       });
 
-      it('returns result from privileges even if listCollections threw any error', async function () {
+      it('propagates a non-authorization listCollections error', async function () {
+        const error = new Error('Listing failed');
         const dataService = createDataServiceWithMockedClient({
           commands: {
             connectionStatus: {
@@ -2770,18 +2891,12 @@ describe('DataService', function () {
             },
           },
           collections: {
-            foo: new Error('nope'),
+            foo: error,
           },
         });
-        const colls = (await dataService.listCollections('foo')).map(
-          ({ name, inferred_from_privileges }) => ({
-            name,
-            inferred_from_privileges,
-          })
+        await expect(dataService.listCollections('foo')).to.be.rejectedWith(
+          error.message
         );
-        expect(colls).to.deep.eq([
-          { name: 'bar', inferred_from_privileges: true },
-        ]);
       });
     });
 

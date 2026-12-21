@@ -22,7 +22,7 @@ export type {
 };
 export type { connect };
 export { configuredKMSProviders, createConnectionAttempt };
-export { connectInUtility } from './data-service-renderer';
+export { connectInUtility, prepareToConnect } from './data-service-renderer';
 
 export type { ReauthenticationHandler } from './connect-mongo-client';
 export type {

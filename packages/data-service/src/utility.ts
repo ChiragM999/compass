@@ -1,7 +1,10 @@
 import { RpcServer } from '@mongodb-js/compass-events';
 import type { RpcPort } from '@mongodb-js/compass-events';
+import type { BSONSerializeOptions, Document } from 'mongodb';
 import { DataServiceImpl } from './data-service-impl';
 import type { UnboundDataServiceImplLogger } from './logger';
+import { packDocuments } from './packed-documents';
+import type { DocumentBatch, PackedDocuments } from './packed-documents';
 import { FORWARDED_EVENTS, FORWARDED_METHODS } from './rpc-protocol';
 import type {
   DataServiceRpcEvents,
@@ -20,6 +23,77 @@ function stateOf(dataService: DataServiceImpl): DataServiceState {
     isWritable: dataService.isWritable(),
     csfleMode: dataService.getCSFLEMode(),
   };
+}
+
+const CHARTED_SERVER_STATUS = [
+  'localTime',
+  'uptime',
+  'mem',
+  'network',
+  'connections',
+  'opcounters',
+  'globalLock',
+];
+
+/** The Performance tab asks every second and charts a few of the 30 KB */
+function chartedServerStatus(status: Document): Document {
+  return Object.fromEntries(
+    CHARTED_SERVER_STATUS.filter((key) => key in status).map((key) => [
+      key,
+      status[key],
+    ])
+  );
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+/** Ten counters for each collection of the server, of which three are shown */
+function shownTopTimes(
+  totals: Record<string, unknown>
+): Record<string, unknown> {
+  const shown: Record<string, unknown> = {};
+  for (const [ns, counters] of Object.entries(totals)) {
+    shown[ns] =
+      isObject(counters) && 'total' in counters
+        ? {
+            total: counters.total,
+            readLock: counters.readLock,
+            writeLock: counters.writeLock,
+          }
+        : counters;
+  }
+  return shown;
+}
+
+type Raw = { raw: true };
+
+async function readPacked(
+  dataService: DataServiceImpl,
+  options: BSONSerializeOptions | undefined,
+  read: (raw?: Raw) => Promise<Document[]>
+): Promise<Document[] | PackedDocuments> {
+  const bsonOptions = dataService.getDocumentDecoding(options);
+  return bsonOptions
+    ? packDocuments(await read({ raw: true }), bsonOptions)
+    : await read();
+}
+
+async function* iteratePacked(
+  dataService: DataServiceImpl,
+  options: BSONSerializeOptions | undefined,
+  iterate: (raw?: Raw) => AsyncGenerator<Document[]>
+): AsyncGenerator<DocumentBatch[]> {
+  const bsonOptions = dataService.getDocumentDecoding(options);
+  const batches = iterate(bsonOptions ? { raw: true } : undefined);
+  for await (const documents of batches) {
+    yield [
+      bsonOptions
+        ? packDocuments(documents, bsonOptions)
+        : { kind: 'documents', documents },
+    ];
+  }
 }
 
 /**
@@ -51,6 +125,63 @@ export function serveDataService(
     port,
     {
       ...forwarded,
+      async checkPerformanceTabSupport() {
+        await connected().checkPerformanceTabSupport();
+      },
+      serverStatus: async () =>
+        chartedServerStatus(await connected().serverStatus()),
+      async top() {
+        const { totals } = await connected().top();
+        return { totals: shownTopTimes(totals) };
+      },
+      async topForCharts() {
+        const reply = await connected().top('charts');
+        return 'times' in reply
+          ? { times: reply.times }
+          : { totals: shownTopTimes(reply.totals) };
+      },
+      aggregate: (ns, pipeline, options, executionOptions) =>
+        readPacked(connected(), options, (raw) =>
+          connected().aggregate(
+            ns,
+            pipeline,
+            { ...options, ...raw },
+            executionOptions
+          )
+        ),
+      find: (ns, filter, options, executionOptions) =>
+        readPacked(connected(), options, (raw) =>
+          connected().find(ns, filter, { ...options, ...raw }, executionOptions)
+        ),
+      sample: (ns, samplingOptions, options, executionOptions) =>
+        readPacked(connected(), options, (raw) =>
+          connected().sample(
+            ns,
+            samplingOptions,
+            { ...options, ...raw },
+            executionOptions
+          )
+        ),
+      aggregateCursorBatches: (ns, pipeline, options) =>
+        iteratePacked(connected(), options, (raw) =>
+          connected().aggregateCursorBatches(ns, pipeline, {
+            ...options,
+            ...raw,
+          })
+        ),
+      findCursorBatches: (ns, filter, options) =>
+        iteratePacked(connected(), options, (raw) =>
+          connected().findCursorBatches(ns, filter, { ...options, ...raw })
+        ),
+      sampleCursorBatches: (ns, samplingOptions, options, executionOptions) =>
+        iteratePacked(connected(), options, (raw) =>
+          connected().sampleCursorBatches(
+            ns,
+            samplingOptions,
+            { ...options, ...raw },
+            executionOptions
+          )
+        ),
       async connect(
         {
           connectionOptions,

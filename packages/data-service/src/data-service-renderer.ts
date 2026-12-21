@@ -1,6 +1,10 @@
 import { EventEmitter } from 'node:events';
 import ConnectionStringUrl from 'mongodb-connection-string-url';
-import { RpcClient, openUtilityPort } from '@mongodb-js/compass-events';
+import {
+  RpcClient,
+  openUtilityPort,
+  prestartUtility,
+} from '@mongodb-js/compass-events';
 import type { RpcPort } from '@mongodb-js/compass-events';
 import type { DevtoolsProxyOptions } from '@mongodb-js/devtools-proxy-support';
 import type { ConnectionOptions } from './connection-options';
@@ -14,6 +18,7 @@ import type {
 } from './data-service';
 import type { ReauthenticationHandler } from './connect-mongo-client';
 import { configuredKMSProviders } from './kms-providers';
+import { unpackBatches, unpackDocuments } from './packed-documents';
 import { FORWARDED_EVENTS } from './rpc-protocol';
 import type {
   DataServiceRpcEvents,
@@ -46,6 +51,7 @@ class DataServiceRenderer implements DataService {
   private readonly _connectionOptions: Readonly<ConnectionOptions>;
   private readonly _proxyOptions: DevtoolsProxyOptions | undefined;
   private _state: DataServiceState = DISCONNECTED;
+  private _closed = false;
   private _disconnecting: Promise<void> | undefined;
   private readonly _emitter = new EventEmitter();
   private readonly _reauthenticationHandlers =
@@ -59,7 +65,12 @@ class DataServiceRenderer implements DataService {
     this._client = RpcClient.create<
       DataServiceRpcMethods,
       DataServiceRpcEvents
-    >(port);
+    >(port, () => {
+      this._closed = true;
+      this._state = DISCONNECTED;
+      this._reauthenticationHandlers.clear();
+      this._emitter.emit('close');
+    });
     this._client.on('stateChanged', (state) => {
       this._state = state;
     });
@@ -112,7 +123,7 @@ class DataServiceRenderer implements DataService {
     // keeps the session until the port closes
     using closeOnFailure = new DisposableStack();
     closeOnFailure.use(this._client);
-    this._state = await this._client.call(
+    const state = await this._client.call(
       'connect',
       {
         connectionOptions: this._connectionOptions.oidc
@@ -125,6 +136,10 @@ class DataServiceRenderer implements DataService {
       },
       signal
     );
+    if (this._closed) {
+      throw new Error('Connection process closed');
+    }
+    this._state = state;
     closeOnFailure.move();
   }
 
@@ -137,11 +152,11 @@ class DataServiceRenderer implements DataService {
 
   private async _disconnect(): Promise<void> {
     try {
-      await this._client.call('disconnect');
+      if (!this._closed) {
+        await this._client.call('disconnect');
+      }
     } finally {
-      this._state = DISCONNECTED;
       this._client.dispose();
-      this._emitter.emit('close');
     }
   }
 
@@ -223,25 +238,27 @@ class DataServiceRenderer implements DataService {
   aggregateCursor(
     ...args: Parameters<DataService['aggregateCursor']>
   ): ReturnType<DataService['aggregateCursor']> {
-    return this._client.iterate('aggregateCursorBatches', ...args);
+    return unpackBatches(
+      this._client.iterate('aggregateCursorBatches', ...args)
+    );
   }
 
   findCursor(
     ...args: Parameters<DataService['findCursor']>
   ): ReturnType<DataService['findCursor']> {
-    return this._client.iterate('findCursorBatches', ...args);
+    return unpackBatches(this._client.iterate('findCursorBatches', ...args));
   }
 
   sampleCursor(
     ...args: Parameters<DataService['sampleCursor']>
   ): ReturnType<DataService['sampleCursor']> {
-    return this._client.iterate('sampleCursorBatches', ...args);
+    return unpackBatches(this._client.iterate('sampleCursorBatches', ...args));
   }
 
   async aggregate(
     ...args: Parameters<DataService['aggregate']>
   ): ReturnType<DataService['aggregate']> {
-    return await this._client.call('aggregate', ...args);
+    return unpackDocuments(await this._client.call('aggregate', ...args));
   }
 
   async bulkWrite(
@@ -296,6 +313,10 @@ class DataServiceRenderer implements DataService {
     ...args: Parameters<DataService['createView']>
   ): ReturnType<DataService['createView']> {
     return await this._client.call('createView', ...args);
+  }
+
+  async checkPerformanceTabSupport(): Promise<void> {
+    await this._client.call('checkPerformanceTabSupport');
   }
 
   async currentOp(
@@ -379,7 +400,7 @@ class DataServiceRenderer implements DataService {
   async find(
     ...args: Parameters<DataService['find']>
   ): ReturnType<DataService['find']> {
-    return await this._client.call('find', ...args);
+    return unpackDocuments(await this._client.call('find', ...args));
   }
 
   async findOneAndReplace(
@@ -493,7 +514,7 @@ class DataServiceRenderer implements DataService {
   async sample(
     ...args: Parameters<DataService['sample']>
   ): ReturnType<DataService['sample']> {
-    return await this._client.call('sample', ...args);
+    return unpackDocuments(await this._client.call('sample', ...args));
   }
 
   async serverStatus(
@@ -518,6 +539,10 @@ class DataServiceRenderer implements DataService {
     ...args: Parameters<DataService['top']>
   ): ReturnType<DataService['top']> {
     return await this._client.call('top', ...args);
+  }
+
+  async topForCharts(): ReturnType<NonNullable<DataService['topForCharts']>> {
+    return await this._client.call('topForCharts');
   }
 
   async updateCollection(
@@ -565,4 +590,9 @@ async function connectInUtility({
   return dataService;
 }
 
-export { DataServiceRenderer, connectInUtility };
+/** Makes the next `connectInUtility` faster, for when the user is about to connect. */
+function prepareToConnect(): void {
+  prestartUtility('data-service');
+}
+
+export { DataServiceRenderer, connectInUtility, prepareToConnect };

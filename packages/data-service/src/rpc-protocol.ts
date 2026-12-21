@@ -1,6 +1,7 @@
 import type { DevtoolsProxyOptions } from '@mongodb-js/devtools-proxy-support';
 import type { Document } from 'mongodb';
 import type { ConnectionOptions } from './connection-options';
+import type { DocumentBatch, PackedDocuments } from './packed-documents';
 import type {
   CSFLEMode,
   DataService,
@@ -105,21 +106,38 @@ export type DataServiceConnectParams = {
   productDocsLink?: string;
 };
 
-export type DataServiceRpcMethods = Pick<
-  DataService & DataServiceCursorBatches,
-  (typeof FORWARDED_METHODS)[number]
-> & {
-  /** Creates this port's `DataService`, connects it and returns its state */
-  connect(
-    params: DataServiceConnectParams,
-    signal?: AbortSignal
-  ): Promise<DataServiceState>;
-  /**
-   * Settles the `reauthenticationRequested` with this id: the renderer's
-   * handlers ran, and threw `error` if it is set
-   */
-  finishReauthentication(id: number, error?: unknown): void;
+/** The methods whose result can be any number of the user's documents */
+type DocumentMethods = {
+  [K in 'aggregate' | 'find' | 'sample']: (
+    ...args: Parameters<DataService[K]>
+  ) => Promise<Document[] | PackedDocuments>;
+} & {
+  [K in keyof DataServiceCursorBatches]: (
+    ...args: Parameters<DataServiceCursorBatches[K]>
+  ) => AsyncGenerator<DocumentBatch[]>;
 };
+
+export type DataServiceRpcMethods = Omit<
+  Pick<
+    DataService & DataServiceCursorBatches,
+    (typeof FORWARDED_METHODS)[number]
+  >,
+  keyof DocumentMethods
+> &
+  DocumentMethods & {
+    checkPerformanceTabSupport(): Promise<void>;
+    topForCharts: NonNullable<DataService['topForCharts']>;
+    /** Creates this port's `DataService`, connects it and returns its state */
+    connect(
+      params: DataServiceConnectParams,
+      signal?: AbortSignal
+    ): Promise<DataServiceState>;
+    /**
+     * Settles the `reauthenticationRequested` with this id: the renderer's
+     * handlers ran, and threw `error` if it is set
+     */
+    finishReauthentication(id: number, error?: unknown): void;
+  };
 
 /**
  * The `DataService` events the utility forwards. `close` is left out: the

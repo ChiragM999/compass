@@ -7,6 +7,7 @@ import { DataServiceImpl } from './data-service-impl';
 import type { DataServiceRpcMethods } from './utility';
 import type { UnboundDataServiceImplLogger } from './logger';
 import { mongoLogId } from './logger';
+import { unpackBatches, unpackDocuments } from './packed-documents';
 
 const noopLogger: UnboundDataServiceImplLogger = {
   debug() {},
@@ -80,7 +81,7 @@ describe('serveDataService', function () {
     await connect();
     await client.call('insertMany', ns, [{ a: 1 }, { a: 2 }], {});
     const docs = await client.call('find', ns, {}, { projection: { _id: 0 } });
-    expect(docs).to.deep.equal([{ a: 1 }, { a: 2 }]);
+    expect(unpackDocuments(docs)).to.deep.equal([{ a: 1 }, { a: 2 }]);
   });
 
   it('streams cursor documents through the batch generator', async function () {
@@ -92,11 +93,13 @@ describe('serveDataService', function () {
       {}
     );
     const docs = await Array.fromAsync(
-      client.iterate(
-        'findCursorBatches',
-        ns,
-        {},
-        { batchSize: 2, projection: { _id: 0 } }
+      unpackBatches(
+        client.iterate(
+          'findCursorBatches',
+          ns,
+          {},
+          { batchSize: 2, projection: { _id: 0 } }
+        )
       )
     );
     expect(docs).to.deep.equal([0, 1, 2, 3, 4].map((a) => ({ a })));

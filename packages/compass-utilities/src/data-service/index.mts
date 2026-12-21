@@ -27,8 +27,18 @@ export function main(parentPort: UtilityParentPort): Disposable {
     for (const dataService of served) dataService[Symbol.dispose]();
   });
 
+  // Node only saves compiled code on a regular exit, and the host kills this
+  // process. Late enough to include what the first connection compiles
+  let saveCodeTimer: ReturnType<typeof setTimeout> | undefined;
+  ds.defer(() => clearTimeout(saveCodeTimer));
+
   ds.use(
     onPort(parentPort, (port) => {
+      // Web workers have no such module
+      saveCodeTimer ??= setTimeout(
+        () => process.getBuiltinModule?.('node:module').flushCompileCache(),
+        3000
+      );
       const dataService = serveDataService(port, logger.log.unbound);
       served.add(dataService);
       listen(
