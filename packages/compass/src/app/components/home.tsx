@@ -11,7 +11,6 @@ import {
 } from '@mongodb-js/compass-components';
 import CompassConnections from '@mongodb-js/compass-connections';
 import { CompassFindInPagePlugin } from '@mongodb-js/compass-find-in-page';
-import { CompassSettingsPlugin } from '@mongodb-js/compass-settings';
 import { WelcomeModal } from '@mongodb-js/compass-welcome';
 import {
   type ConnectionStorage,
@@ -33,8 +32,8 @@ import {
   CompassAssistantProvider,
   APP_NAMES_FOR_PROMPT,
 } from '@mongodb-js/compass-assistant';
-import { getExtraConnectionData } from '../utils/telemetry';
 import Workspace from './workspace';
+import { CompassSettingsPlugin } from './lazy-plugins';
 
 resetGlobalCSS();
 
@@ -98,18 +97,40 @@ function Home({ appName }: HomeProps): React.ReactElement | null {
 type HomeWithConnectionsProps = HomeProps &
   Pick<
     React.ComponentProps<typeof CompassConnections>,
-    'onAutoconnectInfoRequest'
+    | 'onAutoconnectInfoRequest'
+    | 'preloadStorageConnectionInfos'
+    | 'preloadFolderOrganization'
   > & {
     connectionStorage: ConnectionStorage;
     folderStorage: FolderStorage;
     createFileInputBackend: () => FileInputBackend;
   };
 
+type RequestExtraConnectionData = NonNullable<
+  React.ComponentProps<
+    typeof CompassConnections
+  >['onExtraConnectionDataRequest']
+>;
+
+const skipExtraConnectionData: RequestExtraConnectionData = async () => [
+  {},
+  null,
+];
+
+const loadExtraConnectionData: RequestExtraConnectionData = async (
+  connectionInfo
+) => {
+  const { getExtraConnectionData } = await import('../utils/telemetry.ts');
+  return getExtraConnectionData(connectionInfo);
+};
+
 function HomeWithConnections({
   onAutoconnectInfoRequest,
   connectionStorage,
   folderStorage,
   createFileInputBackend,
+  preloadStorageConnectionInfos,
+  preloadFolderOrganization,
   ...props
 }: HomeWithConnectionsProps) {
   return (
@@ -126,9 +147,15 @@ function HomeWithConnections({
               >
                 <CompassConnections
                   appName={props.appName}
-                  onExtraConnectionDataRequest={getExtraConnectionData}
+                  onExtraConnectionDataRequest={
+                    process.env.COMPASS_DISABLE_TELEMETRY === '1'
+                      ? skipExtraConnectionData
+                      : loadExtraConnectionData
+                  }
                   onAutoconnectInfoRequest={onAutoconnectInfoRequest}
                   doNotReconnectDisconnectedAutoconnectInfo
+                  preloadStorageConnectionInfos={preloadStorageConnectionInfos}
+                  preloadFolderOrganization={preloadFolderOrganization}
                 >
                   <Home {...props}></Home>
                 </CompassConnections>

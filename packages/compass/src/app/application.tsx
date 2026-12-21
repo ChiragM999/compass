@@ -22,6 +22,8 @@ import { createIpcTrack } from '@mongodb-js/compass-telemetry';
 import {
   CompassRendererConnectionStorage,
   CompassRendererFolderStorage,
+  type ConnectionInfo,
+  type FolderOrganization,
 } from '@mongodb-js/connection-storage/renderer';
 
 import {
@@ -38,14 +40,35 @@ import {
   onAutoupdateStarted,
   onAutoupdateSuccess,
 } from './components/update-toasts';
+import { restCaretWithoutInput } from './utils/rest-caret';
 
 import 'source-code-pro/source-code-pro.css';
 import './index.less';
+
+/** Answers that startup/fast-loader.js asked for, empty if it could not */
+type StartAnswers = {
+  connections: Promise<ConnectionInfo[] | undefined>;
+  folderOrganization: Promise<FolderOrganization | undefined>;
+  autoConnectPreferences: Promise<AutoConnectPreferences | undefined>;
+  isSecretStorageAvailable: Promise<boolean | undefined>;
+};
+
+declare global {
+  interface Window {
+    compassStartAnswers?: StartAnswers;
+  }
+}
+
+type SavedConnections = Pick<
+  React.ComponentProps<typeof CompassElectron>,
+  'preloadStorageConnectionInfos' | 'preloadFolderOrganization'
+>;
 
 const { log, mongoLogId } = createLogger('COMPASS-APP');
 const track = createIpcTrack();
 
 const DEFAULT_APP_VERSION = '0.0.0';
+const MAX_WAIT_FOR_CONNECTIONS = 20;
 
 class Application {
   private static instance: Application | null = null;
@@ -142,11 +165,11 @@ class Application {
    * start showing status indicators as
    * quickly as possible.
    */
-  private async render() {
-    await defaultPreferencesInstance.refreshPreferences();
-    const initialAutoConnectPreferences =
-      await this.getWindowAutoConnectPreferences();
-    const isSecretStorageAvailable = await this.checkSecretStorageIsAvailable();
+  private render(
+    initialAutoConnectPreferences: AutoConnectPreferences,
+    isSecretStorageAvailable: boolean,
+    savedConnections: SavedConnections
+  ) {
     const connectionStorage = new CompassRendererConnectionStorage(ipcRenderer);
     const folderStorage = new CompassRendererFolderStorage(ipcRenderer);
     log.info(
@@ -190,6 +213,7 @@ class Application {
             )}
             connectionStorage={connectionStorage}
             folderStorage={folderStorage}
+            {...savedConnections}
             onAutoconnectInfoRequest={
               initialAutoConnectPreferences.shouldAutoConnect
                 ? () => {
@@ -219,6 +243,9 @@ class Application {
   private setupDataRefreshListener() {
     ipcRenderer?.on('app:refresh-data', () =>
       globalAppRegistry.emit('refresh-data')
+    );
+    ipcRenderer?.on('window:show-settings', () =>
+      globalAppRegistry.emit('open-compass-settings')
     );
   }
 
@@ -254,6 +281,15 @@ class Application {
 
   private setupIpcListeners() {
     this.setupDataRefreshListener();
+    ipcRenderer?.on('window:go-to', () => {
+      window.dispatchEvent(new Event('compass:go-to'));
+    });
+    ipcRenderer?.on('window:command-palette', () => {
+      window.dispatchEvent(new Event('compass:command-palette'));
+    });
+    ipcRenderer?.on('window:toggle-sidebar', () => {
+      window.dispatchEvent(new Event('compass:toggle-sidebar'));
+    });
     this.setupDownloadStatusListeners();
   }
 
@@ -447,13 +483,39 @@ class Application {
   }
 
   private async getWindowAutoConnectPreferences(): Promise<AutoConnectPreferences> {
-    return await ipcRenderer?.call(
-      'compass:get-window-auto-connect-preferences'
+    return (
+      (await window.compassStartAnswers?.autoConnectPreferences) ??
+      (await ipcRenderer?.invoke('compass:get-window-auto-connect-preferences'))
     );
   }
 
   private async checkSecretStorageIsAvailable(): Promise<boolean> {
-    return await ipcRenderer?.call('compass:check-secret-storage-is-available');
+    return (
+      (await window.compassStartAnswers?.isSecretStorageAvailable) ??
+      (await ipcRenderer?.invoke('compass:check-secret-storage-is-available'))
+    );
+  }
+
+  /**
+   * Saved connections, if they are here already. The first screen does not wait
+   * for them: the connections plugin loads what is missing.
+   */
+  private async getSavedConnections(): Promise<SavedConnections> {
+    const answers = window.compassStartAnswers;
+    if (!answers) {
+      return {};
+    }
+    return await Promise.race([
+      Promise.all([answers.connections, answers.folderOrganization]).then(
+        ([preloadStorageConnectionInfos, preloadFolderOrganization]) => ({
+          preloadStorageConnectionInfos,
+          preloadFolderOrganization,
+        })
+      ),
+      new Promise<SavedConnections>((resolve) => {
+        setTimeout(resolve, MAX_WAIT_FOR_CONNECTIONS, {});
+      }),
+    ]);
   }
 
   async init() {
@@ -468,8 +530,19 @@ class Application {
     this.patchNODE4281();
     this.setupWebVitals();
 
-    // Initialize preferences and version
-    await this.initializePreferencesAndVersion();
+    // Every answer from the main process takes a while, so ask for all at once
+    const [
+      initialAutoConnectPreferences,
+      isSecretStorageAvailable,
+      savedConnections,
+    ] = await Promise.all([
+      this.getWindowAutoConnectPreferences(),
+      this.checkSecretStorageIsAvailable(),
+      this.getSavedConnections(),
+      this.initializePreferencesAndVersion(),
+    ]);
+    // Holds the passwords of the saved connections
+    delete window.compassStartAnswers;
 
     void this.setupIntercomAndLogError();
 
@@ -479,9 +552,14 @@ class Application {
     this.setupConnectInNewWindowListeners();
     this.setupZoomControls();
     this.preventDefaultBrowserBehaviorForDragAndDrop();
+    restCaretWithoutInput();
 
     // Render the application
-    await this.render();
+    this.render(
+      initialAutoConnectPreferences,
+      isSecretStorageAvailable,
+      savedConnections
+    );
 
     // Throws a synthetic exception for e2e tests so we can test the handling
     // of uncaught exceptions.
@@ -507,10 +585,15 @@ class Application {
         highestInstalledVersion || DEFAULT_APP_VERSION,
         this.version,
       ])?.[1] ?? this.version;
-    await defaultPreferencesInstance.savePreferences({
-      lastKnownVersion: this.version,
-      highestInstalledVersion: this.highestInstalledVersion,
-    });
+    if (
+      lastKnownVersion !== this.version ||
+      highestInstalledVersion !== this.highestInstalledVersion
+    ) {
+      await defaultPreferencesInstance.savePreferences({
+        lastKnownVersion: this.version,
+        highestInstalledVersion: this.highestInstalledVersion,
+      });
+    }
   }
 }
 
