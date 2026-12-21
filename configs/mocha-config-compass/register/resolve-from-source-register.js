@@ -77,3 +77,21 @@ Module._resolveFilename = function (request, ...args) {
     ...args
   );
 };
+
+const origCompile = Module.prototype._compile;
+
+// `import('./file')` of our own source ends up in the ES module loader, which
+// knows neither the extensions that the bundler resolves nor ts-node
+Module.prototype._compile = function (content, filename, ...args) {
+  return origCompile.call(
+    this,
+    filename.startsWith(workspacesDirPath) && !filename.includes('node_modules')
+      ? content.replace(
+          /\bimport\((?=\s*['"]\.)/g,
+          '(async (file) => require(file.replace(/\\.js$/, "")))('
+        )
+      : content,
+    filename,
+    ...args
+  );
+};
