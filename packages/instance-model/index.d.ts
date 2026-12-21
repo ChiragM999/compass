@@ -117,6 +117,11 @@ declare class MongoDBInstance extends MongoDBInstanceProps {
     dataService: DataService;
     force?: boolean;
   }): Promise<void>;
+  fetchCollectionsOfDatabases(opts: {
+    dataService: DataService;
+    filter: (database: Database) => boolean;
+    force?: boolean;
+  }): Promise<void>;
   refresh(opts: {
     dataService: DataService;
     fetchDatabases?: boolean;

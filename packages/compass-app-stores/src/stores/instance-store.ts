@@ -51,11 +51,10 @@ export function createInstancesStore(
         return;
       }
       await instance.fetchDatabases({ dataService });
-      await Promise.all(
-        instance.databases
-          .filter((db) => db.collectionsStatus === 'initial')
-          .map((db) => db.fetchCollections({ dataService }))
-      );
+      await instance.fetchCollectionsOfDatabases({
+        dataService,
+        filter: (db) => db.collectionsStatus === 'initial',
+      });
     } catch (error) {
       log.warn(
         mongoLogId(1_001_000_324),
@@ -80,11 +79,14 @@ export function createInstancesStore(
         return;
       }
     }
-    await Promise.allSettled(
-      instance.databases
-        .filter((db) => db.collectionsStatus === 'error')
-        .map((db) => db.fetchCollections({ dataService }))
-    );
+    try {
+      await instance.fetchCollectionsOfDatabases({
+        dataService,
+        filter: (db) => db.collectionsStatus === 'error',
+      });
+    } catch {
+      // Every database keeps its own error status
+    }
   }
 
   const refreshInstance = async (
@@ -152,11 +154,15 @@ export function createInstancesStore(
         instancesManager.getMongoDBInstanceForConnection(connectionId);
       const dataService = connections.getDataServiceForConnection(connectionId);
       await instance.fetchDatabases({ dataService, force: true });
-      await Promise.allSettled(
-        instance.databases
-          .filter((db) => db.collectionsStatus !== 'initial')
-          .map((db) => db.fetchCollections({ dataService, force: true }))
-      );
+      try {
+        await instance.fetchCollectionsOfDatabases({
+          dataService,
+          filter: (db) => db.collectionsStatus !== 'initial',
+          force: true,
+        });
+      } catch {
+        // Every database keeps its own error status
+      }
     } catch (err: any) {
       log.warn(
         mongoLogId(1_001_000_296),

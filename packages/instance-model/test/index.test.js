@@ -57,6 +57,74 @@ describe('mongodb-instance-model', function () {
     });
   });
 
+  it('skips a database that is dropped while it waits for its turn', async function () {
+    const names = Array.from({ length: 12 }, (_, i) => `db${i}`);
+    const listed = [];
+    let release;
+    const gate = new Promise((resolve) => {
+      release = resolve;
+    });
+    const dataService = {
+      listDatabases: () =>
+        Promise.resolve(names.map((name) => ({ _id: name, name }))),
+      async listCollections(name) {
+        listed.push(name);
+        await gate;
+        return [];
+      },
+    };
+    const instance = new MongoDBInstance({ _id: 'abc', preferences });
+    await instance.fetchDatabases({ dataService });
+    const done = instance.fetchCollectionsOfDatabases({
+      dataService,
+      filter: () => true,
+    });
+    // Sorted by name, so this one comes last
+    instance.databases.remove(instance.databases.get('db9'));
+    release();
+    await done;
+    expect(listed).to.have.members(names.filter((name) => name !== 'db9'));
+  });
+
+  it('lists the collections of a few databases at a time and tries all of them', async function () {
+    const instance = new MongoDBInstance({ _id: 'abc', preferences });
+    const names = Array.from({ length: 20 }, (_, i) => `db${i}`);
+    let active = 0;
+    let peak = 0;
+    const listed = [];
+    const dataService = {
+      listDatabases: () =>
+        Promise.resolve(names.map((name) => ({ _id: name, name }))),
+      async listCollections(name) {
+        peak = Math.max(peak, ++active);
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        active--;
+        listed.push(name);
+        if (name === 'db3') throw new Error('not allowed');
+        return [];
+      },
+    };
+    await instance.fetchDatabases({ dataService });
+
+    const error = await instance
+      .fetchCollectionsOfDatabases({ dataService, filter: () => true })
+      .then(
+        () => undefined,
+        (err) => err
+      );
+    expect(error).to.have.property('message', 'not allowed');
+    expect(peak).to.equal(6);
+    expect(listed).to.have.members(names);
+    expect(instance.databases.get('db3')).to.have.property(
+      'collectionsStatus',
+      'error'
+    );
+    expect(instance.databases.get('db4')).to.have.property(
+      'collectionsStatus',
+      'ready'
+    );
+  });
+
   context('with topologyDescription', function () {
     it('contains derived properties', function () {
       const getTopologyDescription = (override) => {

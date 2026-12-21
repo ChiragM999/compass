@@ -40,22 +40,27 @@ function debounceActions(actions) {
 }
 
 // More at once would open more connections, which then stay open
-const MAX_STATS_REQUESTS = 6;
+const MAX_BACKGROUND_REQUESTS = 6;
 
-/** Like `Promise.allSettled`, but only starts `limit` requests at a time */
+/**
+ * Like `Promise.allSettled`, but only starts `limit` requests at a time.
+ * Returns the errors.
+ */
 async function settleWithLimit(requests, limit) {
+  const errors = [];
   const waiting = requests.values();
   await Promise.all(
     Array.from({ length: limit }, async () => {
       for (const request of waiting) {
         try {
           await request();
-        } catch {
-          // Only means that some numbers are missing in the interface
+        } catch (err) {
+          errors.push(err);
         }
       }
     })
   );
+  return errors;
 }
 
 const VisitedModels = new WeakSet();
@@ -323,6 +328,27 @@ const InstanceModel = AmpersandModel.extend(
       return this.isSearchIndexesSupported;
     },
 
+    /**
+     * Lists the collections of many databases, a few at a time. A database that
+     * the user opens in the meantime doesn't have to wait for its turn, because
+     * that calls `db.fetchCollections` directly.
+     */
+    async fetchCollectionsOfDatabases({ dataService, filter, force = false }) {
+      const errors = await settleWithLimit(
+        this.databases.filter(filter).map((db) => async () => {
+          // It can be dropped while it waits for its turn
+          if (this.databases.get(db.getId()) !== db) {
+            return;
+          }
+          await db.fetchCollections({ dataService, force });
+        }),
+        MAX_BACKGROUND_REQUESTS
+      );
+      if (errors.length > 0) {
+        throw errors[0];
+      }
+    },
+
     async refresh({
       dataService,
       fetchDatabases = false,
@@ -356,16 +382,11 @@ const InstanceModel = AmpersandModel.extend(
 
         // Then collection list for every database, namespace is the main thing
         // needed to be able to interact with any collection related tab
-        await Promise.all(
-          this.databases.map((db) => {
-            if (shouldRefresh(db.collectionsStatus, fetchCollections)) {
-              return db.fetchCollections({
-                dataService,
-                force: true,
-              });
-            }
-          })
-        );
+        await this.fetchCollectionsOfDatabases({
+          dataService,
+          force: true,
+          filter: (db) => shouldRefresh(db.collectionsStatus, fetchCollections),
+        });
 
         // Then all the stats. They are super low prio and we generally don't
         // really care if any of those requests failed. We don't care if this
@@ -389,7 +410,7 @@ const InstanceModel = AmpersandModel.extend(
               ),
           ])
           .flat();
-        await settleWithLimit(stats, MAX_STATS_REQUESTS);
+        await settleWithLimit(stats, MAX_BACKGROUND_REQUESTS);
 
         this.set({ refreshingStatus: 'ready', refreshingStatusError: null });
       } catch (err) {
