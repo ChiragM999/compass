@@ -6,11 +6,12 @@ import type { ColumnPinning } from './table-contract';
 type Key = string | number;
 const rootDefault: readonly Key[] = ['_id'];
 const nestedDefault: readonly Key[] = [];
+const emptyPins: Record<string, Key[]> = {};
 
 export function usePinnedColumns(path: readonly Key[]) {
   const [pins, setPins] = useTabState<Record<string, Key[]>>(
     'pinnedColumns',
-    {}
+    emptyPins
   );
   const pathId = JSON.stringify(path);
   const onPinnedColumnsChange = useCallback(
@@ -19,7 +20,7 @@ export function usePinnedColumns(path: readonly Key[]) {
     },
     [pathId, setPins]
   );
-  return { pinnedColumns: pins[pathId], onPinnedColumnsChange };
+  return { pinnedColumns: (pins ?? emptyPins)[pathId], onPinnedColumnsChange };
 }
 
 export function useColumnPinning({

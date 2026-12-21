@@ -318,6 +318,8 @@ function revealOffset(
 }
 
 const EMPTY_ORDER: string[] = [];
+const EMPTY_PATH_ORDERS: Record<string, string[]> = {};
+const EMPTY_COLUMN_WIDTHS: Record<string, number> = {};
 
 type CellMap = Map<string, HTMLDivElement>;
 function cellKey({ uuid, columnId }: Address) {
@@ -575,10 +577,7 @@ function DocumentTableView(props: DocumentTableViewProps) {
     table: { path, types },
   } = props;
   const pathId = JSON.stringify(path);
-  const [orders, setOrders] = useTabState<Record<string, string[]>>(
-    'columnOrder',
-    {}
-  );
+  const [orders, setOrders] = useTabState('columnOrder', EMPTY_PATH_ORDERS);
   const [localPins, setLocalPins] = useState<
     Record<string, (string | number)[]>
   >({});
@@ -615,15 +614,16 @@ function DocumentTableView(props: DocumentTableViewProps) {
       })),
     [fields]
   );
+  const persistedWidths = columnWidths ?? EMPTY_COLUMN_WIDTHS;
   const sizing = useMemo(() => {
     const result: ColumnSizingState = {};
     for (const field of fields) {
-      const value = columnWidths[String(field.key)];
+      const value = persistedWidths[String(field.key)];
       if (field.kind === 'field' && typeof value === 'number')
         result[field.id] = Math.max(MIN_WIDTH, value);
     }
     return result;
-  }, [fields, columnWidths]);
+  }, [fields, persistedWidths]);
   const byId = useMemo(() => new Map(fields.map((f) => [f.id, f])), [fields]);
   const pins = useMemo(() => {
     const left: string[] = [];
@@ -660,7 +660,7 @@ function DocumentTableView(props: DocumentTableViewProps) {
     state: {
       columnPinning: pins,
       columnSizing: sizing,
-      columnOrder: orders[pathId] ?? EMPTY_ORDER,
+      columnOrder: (orders ?? EMPTY_PATH_ORDERS)[pathId] ?? EMPTY_ORDER,
     },
     onColumnOrderChange: (updater) =>
       setOrders((current) => ({

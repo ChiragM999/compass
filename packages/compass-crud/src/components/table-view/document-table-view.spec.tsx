@@ -2,6 +2,7 @@ import React from 'react';
 import HadronDocument from '@mongodb-js/hadron-document';
 import { expect } from 'chai';
 import sinon from 'sinon';
+import { useTabState } from '@mongodb-js/compass-workspaces/provider';
 import {
   act,
   fireEvent,
@@ -637,6 +638,61 @@ describe('<DocumentTableView />', function () {
       expect(fireEvent.keyDown(last, { key: 'Tab' })).to.equal(true);
       expect(document.activeElement).to.equal(last);
     });
+  });
+
+  it('keeps rendering the table while workspace tab state is removed', function () {
+    type TabStateTestApi = {
+      cleanupTabState(tabId: string): void;
+      WorkspaceTabStateProvider: React.ComponentType<{
+        id: string;
+        children: React.ReactElement;
+      }>;
+    };
+    function isTabStateTestApi(value: unknown): value is TabStateTestApi {
+      return (
+        typeof value === 'object' &&
+        value !== null &&
+        'cleanupTabState' in value &&
+        typeof value.cleanupTabState === 'function' &&
+        'WorkspaceTabStateProvider' in value &&
+        typeof value.WorkspaceTabStateProvider === 'function'
+      );
+    }
+    // Load the runtime store used by the hook without compiling sibling source
+    // into the CRUD package's TypeScript project.
+    const provider: unknown = require('../../../../compass-workspaces/src/components/workspace-tab-state-provider');
+    if (!isTabStateTestApi(provider)) {
+      throw new Error('Workspace tab state test helpers are unavailable');
+    }
+    const { cleanupTabState, WorkspaceTabStateProvider } = provider;
+    const tabId = 'table-closing-tab';
+    const { props } = tableProps(documents(2));
+
+    function ClosingTabTable() {
+      const [columnWidths] = useTabState<Record<string, number>>(
+        'columnWidths',
+        {}
+      );
+      const pins = usePinnedColumns(props.table.path);
+      return (
+        <DocumentTableView {...props} {...pins} columnWidths={columnWidths} />
+      );
+    }
+
+    render(
+      <WorkspaceTabStateProvider id={tabId}>
+        <ClosingTabTable />
+      </WorkspaceTabStateProvider>
+    );
+    expect(header('_id').style.position).to.equal('sticky');
+    expect(header('f0').style.width).to.equal('200px');
+    expectField(0, 0);
+
+    act(() => cleanupTabState(tabId));
+
+    expect(header('_id').style.position).to.equal('sticky');
+    expect(header('f0').style.width).to.equal('200px');
+    expectField(0, 0);
   });
 
   describe('focus and updates', function () {
