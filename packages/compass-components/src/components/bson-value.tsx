@@ -126,6 +126,13 @@ class Inspectable {
     strings: TemplateStringsArray,
     ...values: (string | Inspectable)[]
   ): Inspectable {
+    return Inspectable.fromParts(strings, ...values);
+  }
+
+  static fromParts(
+    strings: readonly string[],
+    ...values: (string | Inspectable)[]
+  ): Inspectable {
     let title = '';
     const children: React.ReactNode[] = [];
     for (const [index, literal] of strings.entries()) {
@@ -441,15 +448,23 @@ const BinaryValue: React.FunctionComponent<PropsByValueType<'Binary'>> = ({
   );
 };
 
+function formatCodeValue(
+  valueCode: PropsByValueType<'Code'>['value']['code'],
+  valueScope: PropsByValueType<'Code'>['value']['scope']
+) {
+  const scope = valueScope
+    ? Inspectable.text`, ${JSON.stringify(valueScope)}`
+    : '';
+  return Inspectable.text`Code('${String(valueCode)}'${scope})`;
+}
+
 const CodeValue: React.FunctionComponent<PropsByValueType<'Code'>> = ({
   value,
 }) => {
-  const display = useMemo(() => {
-    const scope = value.scope
-      ? Inspectable.text`, ${JSON.stringify(value.scope)}`
-      : '';
-    return Inspectable.text`Code('${String(value.code)}'${scope})`;
-  }, [value.code, value.scope]);
+  const display = useMemo(
+    () => formatCodeValue(value.code, value.scope),
+    [value.code, value.scope]
+  );
 
   return <InspectableValue type="Code" value={display} />;
 };
@@ -490,22 +505,33 @@ const NumberValue: React.FunctionComponent<
   );
 };
 
+function formatBSONString(value: string) {
+  return Inspectable.fromParts(
+    ['"', '"'],
+    truncateLines(truncate(value, 1000))
+  );
+}
+
 const StringValue: React.FunctionComponent<PropsByValueType<'String'>> = ({
   value,
 }) => {
-  const display = useMemo(() => {
-    return Inspectable.text`"${truncateLines(truncate(value, 1000))}"`;
-  }, [value]);
+  const display = useMemo(() => formatBSONString(value), [value]);
 
   return <InspectableValue type="String" value={display} />;
 };
 
+function formatRegExpValue(pattern: string, options: string) {
+  return Inspectable.text`/${pattern}/${options}`;
+}
+
 const RegExpValue: React.FunctionComponent<PropsByValueType<'BSONRegExp'>> = ({
   value,
 }) => {
-  const display = useMemo(() => {
-    return Inspectable.text`/${value.pattern}/${value.options}`;
-  }, [value.pattern, value.options]);
+  const { pattern, options } = value;
+  const display = useMemo(
+    () => formatRegExpValue(pattern, options),
+    [pattern, options]
+  );
 
   return <InspectableValue type="BSONRegExp" value={display} />;
 };
@@ -564,31 +590,35 @@ function dbRefArg(value: unknown): Inspectable {
     : Inspectable.text`${stringifyValue(value)}`;
 }
 
+function formatDBRefValue(value: PropsByValueType<'DBRef'>['value']) {
+  const args = [dbRefArg(value.collection), dbRefArg(value.oid)];
+  const hasFields = Object.keys(value.fields ?? {}).length > 0;
+  if (value.db || hasFields) {
+    args.push(dbRefArg(value.db));
+  }
+  if (hasFields) {
+    args.push(dbRefArg(value.fields));
+  }
+  const joined = args.reduce((acc, arg) => Inspectable.text`${acc}, ${arg}`);
+  return Inspectable.text`DBRef(${joined})`;
+}
+
 const DBRefValue: React.FunctionComponent<PropsByValueType<'DBRef'>> = ({
   value,
 }) => {
-  const display = useMemo(() => {
-    const args = [dbRefArg(value.collection), dbRefArg(value.oid)];
-    const hasFields = Object.keys(value.fields ?? {}).length > 0;
-    if (value.db || hasFields) {
-      args.push(dbRefArg(value.db));
-    }
-    if (hasFields) {
-      args.push(dbRefArg(value.fields));
-    }
-    const joined = args.reduce((acc, arg) => Inspectable.text`${acc}, ${arg}`);
-    return Inspectable.text`DBRef(${joined})`;
-  }, [value]);
+  const display = useMemo(() => formatDBRefValue(value), [value]);
 
   return <InspectableValue type="DBRef" value={display} />;
 };
 
+function formatSymbolValue(value: PropsByValueType<'BSONSymbol'>['value']) {
+  return Inspectable.text`Symbol('${String(value)}')`;
+}
+
 const SymbolValue: React.FunctionComponent<PropsByValueType<'BSONSymbol'>> = ({
   value,
 }) => {
-  const display = useMemo(() => {
-    return Inspectable.text`Symbol('${String(value)}')`;
-  }, [value]);
+  const display = useMemo(() => formatSymbolValue(value), [value]);
 
   return <InspectableValue type="BSONSymbol" value={display} />;
 };
@@ -608,12 +638,11 @@ const UnknownValue: React.FunctionComponent<{
   );
 };
 
-const ArrayValue: React.FunctionComponent<PropsByValueType<'Array'>> = ({
-  value,
-}) => {
-  const lengthString = useMemo(() => {
-    return `(${value.length > 0 ? value.length : 'empty'})`;
-  }, [value.length]);
+const ArrayValue: React.FunctionComponent<
+  PropsByValueType<'Array'> & { childCount?: number }
+> = ({ value, childCount: suppliedCount }) => {
+  const childCount = suppliedCount === undefined ? value.length : suppliedCount;
+  const lengthString = `(${childCount > 0 ? childCount : 'empty'})`;
 
   return (
     <BSONValueContainer title={`Array ${lengthString}`}>
@@ -622,13 +651,14 @@ const ArrayValue: React.FunctionComponent<PropsByValueType<'Array'>> = ({
   );
 };
 
-const ObjectValue: React.FunctionComponent<PropsByValueType<'Object'>> = ({
-  value,
-}) => {
-  const lengthString = useMemo(() => {
-    const keys = Object.keys(value ?? {});
-    return `(${keys.length === 0 ? 'empty' : keys.length})`;
-  }, [value]);
+const ObjectValue: React.FunctionComponent<
+  PropsByValueType<'Object'> & { childCount?: number }
+> = ({ value, childCount: suppliedCount }) => {
+  const childCount =
+    suppliedCount === undefined
+      ? Object.keys(value ?? {}).length
+      : suppliedCount;
+  const lengthString = `(${childCount > 0 ? childCount : 'empty'})`;
 
   return (
     <BSONValueContainer title={`Object ${lengthString}`}>
@@ -637,7 +667,13 @@ const ObjectValue: React.FunctionComponent<PropsByValueType<'Object'>> = ({
   );
 };
 
-function BSONValue<T extends ValueTypes>(genericProps: ValueProps<T>) {
+function BSONValue<T extends ValueTypes>({
+  childCount,
+  ...genericProps
+}: ValueProps<T> & {
+  /** Number of items or fields, for values that were not created yet */
+  childCount?: number;
+}) {
   const props = genericProps as DiscriminatedValueProps;
   switch (props.type) {
     case 'ObjectId':
@@ -682,14 +718,67 @@ function BSONValue<T extends ValueTypes>(genericProps: ValueProps<T>) {
     case 'BSONSymbol':
       return <SymbolValue value={props.value}></SymbolValue>;
     case 'Array':
-      return <ArrayValue value={props.value}></ArrayValue>;
+      return (
+        <ArrayValue value={props.value} childCount={childCount}></ArrayValue>
+      );
     case 'Object':
-      return <ObjectValue value={props.value}></ObjectValue>;
+      return (
+        <ObjectValue value={props.value} childCount={childCount}></ObjectValue>
+      );
     default:
       return (
         <UnknownValue type={props.type} value={props.value}></UnknownValue>
       );
   }
+}
+
+// Table cells can enter and leave the viewport in one frame. Avoid a
+// component and memo cache per scalar until the cell is interactive.
+export function formatBSONCellText<T extends ValueTypes>(
+  type: T,
+  value: ValueTypeMap[T]
+): { title: string; children: React.ReactNode } | undefined {
+  if (type === 'String' && typeof value === 'string') {
+    const display = formatBSONString(value);
+    return {
+      title: display.title,
+      children: React.Children.toArray(display.children),
+    };
+  }
+  switch (type) {
+    case 'ObjectId':
+    case 'Int32':
+    case 'Double':
+    case 'Int64':
+    case 'Decimal128':
+    case 'Boolean':
+    case 'Null':
+    case 'Undefined':
+    case 'MinKey':
+    case 'MaxKey': {
+      const raw = String(value);
+      const text =
+        type === 'MinKey' || type === 'MaxKey'
+          ? `${type}()`
+          : wrapValueWithBsonLabel(type, raw);
+      return { title: type === 'ObjectId' ? raw : text, children: text };
+    }
+    default:
+      return undefined;
+  }
+}
+
+export function renderBSONCellValue<T extends ValueTypes>(
+  type: T,
+  value: ValueTypeMap[T]
+) {
+  const text = formatBSONCellText(type, value);
+  if (!text) return <BSONValue type={type} value={value} />;
+  return (
+    <BSONValueContainer type={type} title={text.title}>
+      {text.children}
+    </BSONValueContainer>
+  );
 }
 
 export default BSONValue;

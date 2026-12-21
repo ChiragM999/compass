@@ -12,11 +12,14 @@ import {
 import { useSyncStateOnPropChange } from '../../hooks/use-sync-state-on-prop-change';
 import { AutoFocusContext } from './auto-focus-context';
 import { useForceUpdate } from './use-force-update';
-import { calculateShowMoreToggleOffset, HadronElement } from './element';
+import { calculateShowMoreToggleOffset, useCompactFields } from './element';
 import VisibleFieldsToggle from './visible-field-toggle';
 import { documentTypography } from './typography';
 
 function useHadronDocument(doc: HadronDocumentType) {
+  'use no memo';
+
+  // Document events can change its elements without changing its identity.
   const forceUpdate = useForceUpdate();
 
   const onVisibleElementsChanged = useCallback(
@@ -61,6 +64,8 @@ function useHadronDocument(doc: HadronDocumentType) {
   }, [doc, onDocumentFieldsAddedOrRemoved, onVisibleElementsChanged]);
 
   return {
+    id: doc.uuid,
+    limit: doc.maxVisibleElementsCount,
     elements: [...doc.elements],
     visibleElements: doc.getVisibleElements(),
   };
@@ -84,7 +89,7 @@ const HadronDocument: React.FunctionComponent<{
   onEditStart?: () => void;
   extraGutterWidth?: number;
   onUpdateQuery?: (field: string, value: unknown) => void;
-  query?: Record<string, unknown>;
+  query?: Record<string, unknown> | (() => Record<string, unknown> | undefined);
   className?: string;
 }> = ({
   value: document,
@@ -96,11 +101,35 @@ const HadronDocument: React.FunctionComponent<{
   query,
   className = '',
 }) => {
-  const { elements, visibleElements } = useHadronDocument(document);
+  const { id, limit, elements, visibleElements } = useHadronDocument(document);
   const [autoFocus, setAutoFocus] = useState<{
     id: string;
     type: 'key' | 'value' | 'type';
   } | null>(null);
+
+  const startEdit = useCallback(
+    (id: string, type: 'key' | 'value' | 'type') => {
+      setAutoFocus({ id, type });
+      onEditStart?.();
+    },
+    [onEditStart]
+  );
+  const addElement = useCallback((el: HadronElementType) => {
+    setAutoFocus({
+      id: el.uuid,
+      type: el.parent?.currentType === 'Array' ? 'value' : 'key',
+    });
+  }, []);
+  const renderField = useCompactFields(document, {
+    editable,
+    editingEnabled: editing,
+    onEditStart: editable ? startEdit : undefined,
+    lineNumberSize: visibleElements.length,
+    onAddElement: addElement,
+    extraGutterWidth,
+    onUpdateQuery,
+    query,
+  });
 
   const handleVisibleFieldsChanged = useCallback(
     (totalVisibleFields: number) => {
@@ -138,7 +167,7 @@ const HadronDocument: React.FunctionComponent<{
       <div
         className={hadronDocument}
         data-testid="hadron-document"
-        data-id={document.uuid}
+        data-id={id}
       >
         {!editable && elements.length === 0 && (
           <div
@@ -149,34 +178,7 @@ const HadronDocument: React.FunctionComponent<{
           </div>
         )}
         <AutoFocusContext.Provider value={editing ? autoFocus : null}>
-          {visibleElements.map((el, idx) => {
-            return (
-              <HadronElement
-                key={idx}
-                value={el}
-                editable={editable}
-                editingEnabled={editing}
-                onEditStart={
-                  editable
-                    ? (id, type) => {
-                        setAutoFocus({ id, type });
-                        onEditStart?.();
-                      }
-                    : undefined
-                }
-                lineNumberSize={visibleElements.length}
-                onAddElement={(el) => {
-                  setAutoFocus({
-                    id: el.uuid,
-                    type: el.parent?.currentType === 'Array' ? 'value' : 'key',
-                  });
-                }}
-                extraGutterWidth={extraGutterWidth}
-                onUpdateQuery={onUpdateQuery}
-                query={query}
-              ></HadronElement>
-            );
-          })}
+          {visibleElements.map(renderField)}
         </AutoFocusContext.Provider>
       </div>
       <VisibleFieldsToggle
@@ -185,7 +187,7 @@ const HadronDocument: React.FunctionComponent<{
         // that are changed but then hidden
         // https://jira.mongodb.org/browse/COMPASS-5587
         showHideButton={!editing}
-        currentSize={document.maxVisibleElementsCount}
+        currentSize={limit}
         totalSize={elements.length}
         minSize={DEFAULT_VISIBLE_DOCUMENT_ELEMENTS}
         // In the editing mode we allow to show / hide less fields because

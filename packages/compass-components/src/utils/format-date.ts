@@ -5,13 +5,9 @@ const DAY = HOUR * 24;
 const WEEK = DAY * 7;
 const MONTH = WEEK * 4;
 
-const relativeDateFormatter = new Intl.RelativeTimeFormat('en', {
-  numeric: 'auto',
-});
-
-const absoluteDateFormatter = new Intl.DateTimeFormat('en', {
-  dateStyle: 'long',
-});
+// The first use of Intl takes about 10 ms, so these are not created while starting
+let relativeDateFormatter: Intl.RelativeTimeFormat | undefined;
+let absoluteDateFormatter: Intl.DateTimeFormat | undefined;
 
 const formatScale = {
   second: SECOND,
@@ -36,9 +32,15 @@ export function formatDate(date: number): string {
   } else if (timeDiff < MONTH) {
     formatType = 'week';
   } else {
+    absoluteDateFormatter ??= new Intl.DateTimeFormat('en', {
+      dateStyle: 'long',
+    });
     return absoluteDateFormatter.format(date);
   }
 
+  relativeDateFormatter ??= new Intl.RelativeTimeFormat('en', {
+    numeric: 'auto',
+  });
   return relativeDateFormatter.format(
     -Math.round(timeDiff / formatScale[formatType]),
     formatType

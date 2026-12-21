@@ -138,6 +138,10 @@ const DocumentActionsGroup: React.FunctionComponent<
   const isHovered = useElementParentHoverState(conatinerRef);
   const [showCopyButtonTooltip, setShowCopyButtonTooltip] = useState(false);
   const isActive = isHovered || signalOpened;
+  // While idle the buttons are `display: none`: not visible, not focusable and
+  // not exposed to assistive technology. They are created when first shown, so
+  // that a list of documents does not carry four buttons with tooltips each.
+  const showButtons = !onlyShowOnHover || isActive || showCopyButtonTooltip;
 
   useEffect(() => {
     if (showCopyButtonTooltip === true) {
@@ -158,7 +162,7 @@ const DocumentActionsGroup: React.FunctionComponent<
         onlyShowOnHover && (isActive ? actionsGroupHovered : actionsGroupIdle)
       )}
     >
-      {onExpand && (
+      {showButtons && onExpand && (
         <ActionButton
           size="xsmall"
           tooltipEnabled={isActive}
@@ -177,18 +181,7 @@ const DocumentActionsGroup: React.FunctionComponent<
         />
       )}
       <span className={actionsGroupItemSeparator}></span>
-      {insights && (
-        <div
-          className={cx(actionsGroupItem, actionsGroupSignalPopover)}
-          data-action-item
-        >
-          <SignalPopover
-            signals={insights}
-            onPopoverOpenChange={setSignalOpened}
-          ></SignalPopover>
-        </div>
-      )}
-      {onEdit && (
+      {showButtons && onEdit && (
         <ActionButton
           tooltipEnabled={isActive}
           size="xsmall"
@@ -200,7 +193,7 @@ const DocumentActionsGroup: React.FunctionComponent<
           tooltipText="Edit document"
         />
       )}
-      {onCopy && (
+      {showButtons && onCopy && (
         <Tooltip
           open={showCopyButtonTooltip}
           trigger={
@@ -225,7 +218,7 @@ const DocumentActionsGroup: React.FunctionComponent<
           Copied!
         </Tooltip>
       )}
-      {onClone && (
+      {showButtons && onClone && (
         <ActionButton
           size="xsmall"
           tooltipEnabled={isActive}
@@ -237,7 +230,7 @@ const DocumentActionsGroup: React.FunctionComponent<
           tooltipText="Clone document"
         />
       )}
-      {onRemove && (
+      {showButtons && onRemove && (
         <ActionButton
           size="xsmall"
           tooltipEnabled={isActive}
@@ -248,6 +241,20 @@ const DocumentActionsGroup: React.FunctionComponent<
           className={actionsGroupItem}
           tooltipText="Remove document"
         />
+      )}
+      {/* Stays last so that it doesn't move when the buttons appear. Its tooltip */}
+      {/* counts as part of the document: if it moved along, hovering it would   */}
+      {/* show and hide the buttons on every frame                               */}
+      {insights && process.env.COMPASS_DISABLE_INSIGHTS !== '1' && (
+        <div
+          className={cx(actionsGroupItem, actionsGroupSignalPopover)}
+          data-action-item
+        >
+          <SignalPopover
+            signals={insights}
+            onPopoverOpenChange={setSignalOpened}
+          ></SignalPopover>
+        </div>
       )}
     </div>
   );

@@ -1,13 +1,6 @@
-import React, {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import type HadronDocument from '@mongodb-js/hadron-document';
 import { DocumentEvents, ElementEvents } from '@mongodb-js/hadron-document';
-import type { Element } from '@mongodb-js/hadron-document';
 import { css } from '@leafygreen-ui/emotion';
 import { palette } from '@leafygreen-ui/palette';
 import { spacing } from '@leafygreen-ui/tokens';
@@ -82,19 +75,17 @@ function useHadronDocumentStatus(
   initialError: Error | null = null
 ) {
   const [status, setStatus] = useState<Status>(() => {
-    return editing
-      ? doc.isModified()
-        ? 'Modified'
-        : 'Editing'
-      : deleting
-        ? 'Deleting'
-        : 'Initial';
+    if (doc.writePending) return deleting ? 'DeleteStart' : 'UpdateStart';
+    if (deleting) return 'Deleting';
+    if (!editing) return 'Initial';
+    if (doc.getInvalidElements().size) return 'ContainsErrors';
+    if (doc.updateBlockedReason) return 'UpdateBlocked';
+    return doc.isModified() ? 'Modified' : 'Editing';
   });
   const [error, setError] = useState<{
     message: string;
     details?: Record<string, unknown>;
   } | null>(null);
-  const invalidElementsRef = useRef(new Set());
 
   const updateStatus = useCallback(
     (
@@ -117,21 +108,15 @@ function useHadronDocumentStatus(
 
   useEffect(() => {
     const onUpdate = () => {
+      if (doc.writePending) return;
+      doc.updateBlockedReason = undefined;
       updateStatus(
-        invalidElementsRef.current.size === 0
-          ? doc.isModified()
+        doc.getInvalidElements().size
+          ? 'ContainsErrors'
+          : doc.isModified()
             ? 'Modified'
             : 'Editing'
-          : 'ContainsErrors'
       );
-    };
-    const onElementValid = (el: Element) => {
-      invalidElementsRef.current.delete(el);
-      onUpdate();
-    };
-    const onElementInvalid = (el: Element) => {
-      invalidElementsRef.current.add(el);
-      onUpdate();
     };
     const onUpdateStart = () => {
       updateStatus('UpdateStart');
@@ -169,8 +154,8 @@ function useHadronDocumentStatus(
     doc.on(ElementEvents.Edited, onUpdate);
     doc.on(ElementEvents.Removed, onUpdate);
     doc.on(ElementEvents.Reverted, onUpdate);
-    doc.on(ElementEvents.Invalid, onElementInvalid);
-    doc.on(ElementEvents.Valid, onElementValid);
+    doc.on(ElementEvents.Invalid, onUpdate);
+    doc.on(ElementEvents.Valid, onUpdate);
     doc.on(DocumentEvents.UpdateStarted, onUpdateStart);
     doc.on(DocumentEvents.UpdateBlocked, onUpdateBlocked);
     doc.on(DocumentEvents.UpdateSuccess, onUpdateSuccess);
@@ -185,8 +170,8 @@ function useHadronDocumentStatus(
       doc.off(ElementEvents.Edited, onUpdate);
       doc.off(ElementEvents.Removed, onUpdate);
       doc.off(ElementEvents.Reverted, onUpdate);
-      doc.off(ElementEvents.Invalid, onElementInvalid);
-      doc.off(ElementEvents.Valid, onElementValid);
+      doc.off(ElementEvents.Invalid, onUpdate);
+      doc.off(ElementEvents.Valid, onUpdate);
       doc.off(DocumentEvents.UpdateStarted, onUpdateStart);
       doc.off(DocumentEvents.UpdateBlocked, onUpdateBlocked);
       doc.off(DocumentEvents.UpdateSuccess, onUpdateSuccess);
@@ -214,13 +199,15 @@ function useHadronDocumentStatus(
       return status;
     }
     if (editing) {
-      return 'Editing';
+      if (doc.getInvalidElements().size) return 'ContainsErrors';
+      if (doc.updateBlockedReason) return 'UpdateBlocked';
+      return doc.isModified() ? 'Modified' : 'Editing';
     }
     if (deleting) {
       return 'Deleting';
     }
     return status;
-  }, [status, editing, deleting]);
+  }, [status, editing, deleting, doc]);
 
   const derivedError = useMemo(() => {
     if (error) {
@@ -298,13 +285,15 @@ function getColorStyles(
   }
 }
 
+const renderPlainStatusMessage = (message: string) => message;
+
 const EditActionsFooter: React.FunctionComponent<{
   doc: HadronDocument;
   editing: boolean;
   deleting: boolean;
   modified?: boolean;
   validationError?: Error | null;
-  alwaysForceUpdate?: boolean;
+  isReplacement?: boolean;
   renderStatusMessage?(message: string): React.ReactNode;
   onUpdate(force: boolean): void;
   onDelete(): void;
@@ -315,8 +304,8 @@ const EditActionsFooter: React.FunctionComponent<{
   deleting,
   modified = false,
   validationError: initialError = null,
-  alwaysForceUpdate = false,
-  renderStatusMessage = (message: string) => message,
+  isReplacement = false,
+  renderStatusMessage = renderPlainStatusMessage,
   onUpdate,
   onDelete,
   onCancel,
@@ -333,11 +322,16 @@ const EditActionsFooter: React.FunctionComponent<{
   // changes of the HadronDocument)
   const status = initialError
     ? 'ContainsErrors'
-    : modified
+    : modified && _status === 'Editing'
       ? 'Modified'
       : _status;
 
-  const statusMessage = StatusMessages[status];
+  const guardUnavailable =
+    status === 'UpdateBlocked' &&
+    doc.updateBlockedReason === 'guard-unavailable';
+  const statusMessage = guardUnavailable
+    ? 'Compass cannot check for concurrent changes to this document. Replacing it may overwrite newer changes.'
+    : StatusMessages[status];
 
   if (status === 'Initial') {
     return null;
@@ -376,11 +370,12 @@ const EditActionsFooter: React.FunctionComponent<{
             className={button}
             data-testid="cancel-button"
             onClick={() => {
+              if (doc.writePending) return;
               doc.cancel();
               onCancel?.();
               updateStatus('Initial');
             }}
-            disabled={isCancelDisabled(status)}
+            disabled={doc.writePending || isCancelDisabled(status)}
           >
             Cancel
           </Button>
@@ -390,19 +385,24 @@ const EditActionsFooter: React.FunctionComponent<{
             className={button}
             data-testid={isDeleting(status) ? 'delete-button' : 'update-button'}
             onClick={() => {
+              if (doc.writePending) return;
               if (isDeleting(status)) {
                 onDelete();
+              } else if (doc.getInvalidElements().size) {
+                updateStatus('ContainsErrors');
               } else {
-                onUpdate(alwaysForceUpdate || status === 'UpdateBlocked');
+                onUpdate(status === 'UpdateBlocked');
               }
             }}
-            disabled={isPrimaryActionDisabled(status)}
+            disabled={doc.writePending || isPrimaryActionDisabled(status)}
           >
             {isDeleting(status)
               ? 'Delete'
-              : alwaysForceUpdate || status === 'UpdateBlocked'
-                ? 'Replace'
-                : 'Update'}
+              : guardUnavailable
+                ? 'Replace without conflict check'
+                : isReplacement || status === 'UpdateBlocked'
+                  ? 'Replace'
+                  : 'Update'}
           </Button>
         </div>
       )}

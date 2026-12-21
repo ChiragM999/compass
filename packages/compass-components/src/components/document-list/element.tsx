@@ -10,11 +10,17 @@ import {
   getEditorByType,
   getDisplayType,
 } from '@mongodb-js/hadron-document';
+import TypeChecker from '@mongodb-js/hadron-type-checker';
 import { spacing } from '@leafygreen-ui/tokens';
 import { css, cx } from '@leafygreen-ui/emotion';
 import { palette } from '@leafygreen-ui/palette';
 import { hasDistinctValue } from '@mongodb-js/mongodb-query-util';
-import BSONValue from '../bson-value';
+import {
+  createContextMenuRef,
+  type ContextMenuItemGroup,
+  type ContextMenuItem,
+} from '@mongodb-js/compass-context-menu';
+import BSONValue, { renderBSONCellValue } from '../bson-value';
 import { Icon } from '../leafygreen';
 import { useDarkMode } from '../../hooks/use-theme';
 import { useContextMenuGroups } from '../context-menu';
@@ -38,7 +44,9 @@ function useElementEditor(
   }, [el, displayType]);
 }
 
-function useHadronElement(el: HadronElementType) {
+function useHadronElement(el: HadronElementType, editing: boolean) {
+  'use no memo';
+  // Element events trigger a render without replacing the model object.
   const forceUpdate = useForceUpdate();
   const { legacyUUIDDisplayEncoding } = useBSONDisplayOptions();
   const displayType = getDisplayType(el, legacyUUIDDisplayEncoding);
@@ -46,9 +54,8 @@ function useHadronElement(el: HadronElementType) {
   // NB: Duplicate key state is kept local to the component and not derived on
   // every change so that only the changed key is highlighed as duplicate
   const [isDuplicateKey, setIsDuplicateKey] = useState(() => {
-    return el.isDuplicateKey(el.currentKey);
+    return editing && el.isDuplicateKey(el.currentKey);
   });
-
   const onElementChanged = useCallback(
     (changedElement: HadronElementType) => {
       if (el.uuid === changedElement.uuid) {
@@ -60,10 +67,10 @@ function useHadronElement(el: HadronElementType) {
 
   const onElementAddedOrRemoved = useCallback(
     (
-      _el: HadronElementType,
+      child: HadronElementType,
       parentEl: HadronElementType | HadronDocumentType | null
     ) => {
-      if (el === parentEl) {
+      if (el === (parentEl ?? child.parent)) {
         forceUpdate();
       }
     },
@@ -74,16 +81,17 @@ function useHadronElement(el: HadronElementType) {
     (changedElement: HadronElementType) => {
       if (el.uuid === changedElement.uuid) {
         // When an element is reverted we check again if the key is a duplicate.
-        setIsDuplicateKey(el.isDuplicateKey(el.key));
+        setIsDuplicateKey(editing && el.isDuplicateKey(el.key));
         forceUpdate();
       }
     },
-    [el, forceUpdate]
+    [el, editing, forceUpdate]
   );
 
   useSyncStateOnPropChange(() => {
+    setIsDuplicateKey(editing && el.isDuplicateKey(el.currentKey));
     forceUpdate();
-  }, [el]);
+  }, [el, editing]);
 
   useEffect(() => {
     el.on(ElementEvents.Converted, onElementChanged);
@@ -101,6 +109,7 @@ function useHadronElement(el: HadronElementType) {
       el.off(ElementEvents.Converted, onElementChanged);
       el.off(ElementEvents.Edited, onElementChanged);
       el.off(ElementEvents.Reverted, onElementReverted);
+      el.off(ElementEvents.Invalid, onElementChanged);
       el.off(ElementEvents.Valid, onElementChanged);
       el.off(ElementEvents.Added, onElementAddedOrRemoved);
       el.off(ElementEvents.Removed, onElementAddedOrRemoved);
@@ -111,18 +120,6 @@ function useHadronElement(el: HadronElementType) {
   }, [el, onElementChanged, onElementAddedOrRemoved, onElementReverted]);
 
   const isValid = el.isCurrentTypeValid();
-
-  const originalValue =
-    el.currentType === 'Array'
-      ? [...(el.elements || [])]
-      : el.currentType === 'Object'
-        ? Object.fromEntries(
-            Array.from(el.elements || []).map((e) => [
-              e.currentKey,
-              e.currentValue,
-            ])
-          )
-        : el.currentValue;
 
   return {
     id: el.uuid,
@@ -143,7 +140,7 @@ function useHadronElement(el: HadronElementType) {
     },
     value: {
       value: editor.value(),
-      originalValue,
+      originalValue: el.currentValue,
       change(newVal: string) {
         editor.edit(newVal);
       },
@@ -166,7 +163,13 @@ function useHadronElement(el: HadronElementType) {
     revert: el.isRevertable() ? el.revert.bind(el) : null,
     remove: el.isNotActionable() ? null : el.remove.bind(el),
     expandable: Boolean(el.elements),
-    children: el.elements ? [...el.elements] : [],
+    // Only counts them, a collapsed field does not have to create its children
+    childCount:
+      (el.currentType === 'Object'
+        ? el.elements?.keyCount
+        : el.elements?.size) ?? 0,
+    limit: el.maxVisibleElementsCount,
+    totalChildren: el.elements?.size ?? 0,
     visibleChildren: el.getVisibleElements(),
     level: el.level,
     parentType: el.parent?.currentType,
@@ -241,6 +244,7 @@ const elementRemovedDarkMode = css({
 const elementModifiedDarkMode = elementInvalidDarkMode;
 
 const elementActions = css({
+  display: 'block',
   flex: 'none',
   width: spacing[300],
   position: 'relative',
@@ -381,6 +385,10 @@ const elementContentInline = css({
   [bsonValueDisplayVar]: 'inline',
 });
 
+const elementContentBeforeType = css({
+  marginRight: spacing[100],
+});
+
 const elementType = css({
   flex: 'none',
   marginLeft: spacing[100],
@@ -492,7 +500,7 @@ export const getNestedKeyPathForElement = (
   return keyPath.join('.');
 };
 
-export const HadronElement: React.FunctionComponent<{
+type FieldProps = {
   value: HadronElementType;
   editable: boolean;
   editingEnabled: boolean;
@@ -501,8 +509,310 @@ export const HadronElement: React.FunctionComponent<{
   onAddElement(el: HadronElementType): void;
   extraGutterWidth?: number;
   onUpdateQuery?: (field: string, value: unknown) => void;
-  query?: Record<string, unknown>;
-}> = ({
+  query?: Record<string, unknown> | (() => Record<string, unknown> | undefined);
+};
+type FieldOptions = Omit<FieldProps, 'value'>;
+
+function fieldMenu(
+  element: HadronElementType,
+  querySource: FieldProps['query'],
+  onUpdateQuery: FieldProps['onUpdateQuery']
+): ContextMenuItemGroup[] {
+  const items: ContextMenuItem[] = [];
+  if (onUpdateQuery) {
+    const field = getNestedKeyPathForElement(element);
+    const query =
+      typeof querySource === 'function' ? querySource() : querySource;
+    // Generating a nested value materializes every descendant, even when collapsed.
+    const inQuery =
+      query?.[field] !== undefined &&
+      hasDistinctValue(query[field], element.generateObject());
+    items.push({
+      label: inQuery ? 'Remove from query' : 'Add to query',
+      onAction: () =>
+        onUpdateQuery(
+          getNestedKeyPathForElement(element),
+          element.generateObject()
+        ),
+    });
+  }
+  items.push(
+    {
+      label: 'Copy value',
+      onAction: () => {
+        void navigator.clipboard.writeText(element.toShellSyntax());
+      },
+    },
+    {
+      label: 'Copy field & value',
+      onAction: () => {
+        void navigator.clipboard.writeText(fieldText(element));
+      },
+    }
+  );
+  const url = element.currentValue;
+  if (
+    element.currentType === 'String' &&
+    typeof url === 'string' &&
+    isValidUrl(url)
+  ) {
+    items.push({
+      label: 'Open URL in browser',
+      onAction: () => {
+        window.open(url, '_blank', 'noopener');
+      },
+    });
+  }
+  return [{ telemetryLabel: 'Element Field', items }];
+}
+
+function fieldText(element: HadronElementType) {
+  return `${element.currentKey}: ${element.toShellSyntax()}`;
+}
+
+function dragField(
+  element: HadronElementType,
+  evt: React.DragEvent<HTMLElement>
+) {
+  evt.stopPropagation();
+  evt.dataTransfer.effectAllowed = 'copy';
+  evt.dataTransfer.setData('text/plain', fieldText(element));
+  setDraggedDocumentField(evt.dataTransfer, {
+    field: getNestedKeyPathForElement(element),
+    value: element.generateObject(),
+  });
+}
+
+const childEvents = [
+  ElementEvents.Converted,
+  ElementEvents.Edited,
+  ElementEvents.Reverted,
+  ElementEvents.Invalid,
+  ElementEvents.Valid,
+];
+
+type FieldOwner = {
+  [method in 'on' | 'off']: (
+    event: (typeof childEvents)[number],
+    listener: (child: HadronElementType) => void
+  ) => void;
+};
+
+const scalarTypes = new Set<HadronElementType['type']>(
+  TypeChecker.castableTypes(true).filter(
+    (type) => type !== 'Array' && type !== 'Object'
+  )
+);
+
+export function useCompactFields(
+  parent: FieldOwner | null,
+  options: FieldOptions
+) {
+  'use no memo';
+  const forceUpdate = useForceUpdate();
+  const darkMode = useDarkMode();
+  const { legacyUUIDDisplayEncoding } = useBSONDisplayOptions();
+  const {
+    editingEnabled,
+    editable,
+    extraGutterWidth,
+    onEditStart,
+    query,
+    onUpdateQuery,
+  } = options;
+  useEffect(() => {
+    if (!parent || editingEnabled) return;
+    function refresh(child: HadronElementType) {
+      if (child.parent === parent) forceUpdate();
+    }
+    for (const event of childEvents) parent.on(event, refresh);
+    return () => {
+      for (const event of childEvents) parent.off(event, refresh);
+    };
+  }, [parent, editingEnabled, forceUpdate]);
+
+  return (element: HadronElementType, index: number) => {
+    if (
+      editingEnabled ||
+      element.elements ||
+      !scalarTypes.has(element.currentType) ||
+      element.isRemoved() ||
+      element.isValueDecrypted() ||
+      !element.isCurrentTypeValid()
+    ) {
+      return <HadronElement key={index} value={element} {...options} />;
+    }
+    const type = getDisplayType(element, legacyUUIDDisplayEncoding);
+    return renderFieldRow({
+      index,
+      element,
+      id: element.uuid,
+      name: String(element.currentKey),
+      keyEditable:
+        element.isKeyEditable() && element.parent?.currentType !== 'Array',
+      valueEditable: element.isValueEditable(),
+      internal: element.isInternalField(),
+      modified: element.isModified(),
+      darkMode,
+      editable,
+      onEditStart,
+      valueNode: renderBSONCellValue(type, element.currentValue),
+      ref: createContextMenuRef(() => fieldMenu(element, query, onUpdateQuery)),
+      gutterStyle: {
+        marginLeft: calculateShowMoreToggleOffset({
+          editable,
+          level: element.level,
+          alignWithNestedExpandIcon: true,
+          extraGutterWidth,
+        }),
+      },
+    });
+  };
+}
+
+function renderFieldRow({
+  index,
+  element,
+  id,
+  name,
+  keyEditable,
+  valueEditable,
+  internal,
+  modified,
+  darkMode,
+  editable,
+  onEditStart,
+  valueNode,
+  ref,
+  gutterStyle,
+  toggleExpanded,
+  editingEnabled = false,
+  removed = false,
+  invalid = false,
+  decrypted = false,
+  gutter,
+  keyEditor,
+  typeEditor,
+}: Pick<FieldProps, 'editable' | 'onEditStart'> & {
+  index?: number;
+  element: HadronElementType;
+  id: string;
+  name: string;
+  keyEditable: boolean;
+  valueEditable: boolean;
+  internal: boolean;
+  modified: boolean;
+  darkMode: boolean | undefined;
+  valueNode: React.ReactNode;
+  ref: React.RefCallback<HTMLElement>;
+  gutterStyle?: React.CSSProperties;
+  toggleExpanded?: () => void;
+  editingEnabled?: boolean;
+  removed?: boolean;
+  invalid?: boolean;
+  decrypted?: boolean;
+  gutter?: React.ReactNode;
+  keyEditor?: React.ReactNode;
+  typeEditor?: React.ReactNode;
+}) {
+  const clickable = !editingEnabled && (valueEditable || editable);
+  return (
+    <div
+      key={index}
+      data-document-element="true"
+      data-testid="hadron-document-element"
+      data-field={name}
+      data-id={id}
+      ref={ref}
+      className={cx(
+        hadronElement,
+        darkMode ? hadronElementDarkMode : hadronElementLightMode,
+        modified &&
+          (darkMode ? elementModifiedDarkMode : elementModifiedLightMode),
+        removed
+          ? darkMode
+            ? elementRemovedDarkMode
+            : elementRemovedLightMode
+          : invalid &&
+              (darkMode ? elementInvalidDarkMode : elementInvalidLightMode)
+      )}
+      onClick={toggleExpanded}
+    >
+      {gutter}
+      <span
+        className={cx(
+          editingEnabled ? elementContent : elementContentInline,
+          !editingEnabled && !removed && editable && elementContentBeforeType
+        )}
+        style={gutterStyle}
+      >
+        <span
+          className={cx(
+            elementKey,
+            !editingEnabled && elementKeyInline,
+            internal && elementKeyInternal,
+            darkMode && elementKeyDarkMode,
+            !editingEnabled && elementKeyDraggable
+          )}
+          data-testid="hadron-document-element-key"
+          draggable={!editingEnabled}
+          onDragStart={
+            editingEnabled ? undefined : (event) => dragField(element, event)
+          }
+        >
+          {keyEditor ??
+            (keyEditable && !editingEnabled ? (
+              <span
+                data-testid="hadron-document-clickable-key"
+                className={bidiIsolate}
+                onDoubleClick={() => onEditStart?.(id, 'key')}
+              >
+                {name}
+              </span>
+            ) : (
+              <span className={bidiIsolate}>{name}</span>
+            ))}
+        </span>
+        <span className={elementDivider} role="presentation">
+          :&nbsp;
+        </span>
+        {decrypted && (
+          <span
+            className={elementDecryptedIcon}
+            data-testid="hadron-document-element-decrypted-icon"
+            title="Encrypted Field"
+          >
+            <Icon glyph="Key" size="small" />
+          </span>
+        )}
+        <span
+          className={elementValue}
+          data-testid="hadron-document-element-value"
+        >
+          {editingEnabled && valueEditable ? (
+            valueNode
+          ) : (
+            <span
+              data-testid={
+                clickable ? 'hadron-document-clickable-value' : undefined
+              }
+              onDoubleClick={
+                clickable
+                  ? () => onEditStart?.(id, valueEditable ? 'value' : 'type')
+                  : undefined
+              }
+            >
+              {valueNode}
+            </span>
+          )}
+        </span>
+      </span>
+      {typeEditor}
+    </div>
+  );
+}
+
+export const HadronElement: React.FunctionComponent<FieldProps> = ({
   value: element,
   editable,
   editingEnabled,
@@ -511,7 +821,7 @@ export const HadronElement: React.FunctionComponent<{
   onAddElement,
   extraGutterWidth = 0,
   onUpdateQuery,
-  query,
+  query: querySource,
 }) => {
   const darkMode = useDarkMode();
   const autoFocus = useAutoFocusContext();
@@ -524,7 +834,9 @@ export const HadronElement: React.FunctionComponent<{
     revert,
     remove,
     expandable,
-    children,
+    childCount,
+    limit,
+    totalChildren,
     visibleChildren,
     level,
     parentType,
@@ -534,93 +846,23 @@ export const HadronElement: React.FunctionComponent<{
     expanded,
     expand,
     collapse,
-  } = useHadronElement(element);
+  } = useHadronElement(element, editingEnabled);
 
-  // Function to check if a field is in the query
-  // TODO: COMPASS-9541 Improve the functionality when checking for nested objects.
-  const isFieldInQuery = useCallback(
-    (field: string, fieldValue: unknown): boolean => {
-      return hasDistinctValue(
-        query?.[field] as Record<string, unknown>,
-        fieldValue
-      );
-    },
-    [query]
+  const fieldContextMenuRef = useContextMenuGroups(() =>
+    fieldMenu(element, querySource, onUpdateQuery)
   );
-
-  // Add context menu hook for the field
-  const fieldContextMenuRef = useContextMenuGroups(
-    () => [
-      {
-        telemetryLabel: 'Element Field',
-        items: [
-          onUpdateQuery
-            ? {
-                label: isFieldInQuery(
-                  getNestedKeyPathForElement(element),
-                  element.generateObject()
-                )
-                  ? 'Remove from query'
-                  : 'Add to query',
-                onAction: () => {
-                  onUpdateQuery(
-                    getNestedKeyPathForElement(element),
-                    element.generateObject()
-                  );
-                },
-              }
-            : undefined,
-          {
-            label: 'Copy value',
-            onAction: () => {
-              void navigator.clipboard.writeText(element.toShellSyntax());
-            },
-          },
-          {
-            label: 'Copy field & value',
-            onAction: () => {
-              void navigator.clipboard.writeText(
-                `${key.value}: ${element.toShellSyntax()}`
-              );
-            },
-          },
-          type.value === 'String' && isValidUrl(value.value)
-            ? {
-                label: 'Open URL in browser',
-                onAction: () => {
-                  window.open(value.value, '_blank', 'noopener');
-                },
-              }
-            : undefined,
-        ],
-      },
-    ],
-    [element, key.value, value.value, type.value, onUpdateQuery, isFieldInQuery]
-  );
-
-  // Dragging a field name puts "field: value" on the drag data, so it can be
-  // dropped into an aggregation stage or any editor outside Compass. The
-  // text/plain payload is deliberately identical to the "Copy field & value"
-  // context menu action, which remains the keyboard accessible way to do this.
-  //
-  // The same field also goes on the event in structured form, so that drop
-  // targets inside Compass (the query bar) can use the BSON value rather than
-  // parsing the display string back.
-  const onKeyDragStart = useCallback(
-    (evt: React.DragEvent<HTMLDivElement>) => {
-      // The row toggles expansion on click; dragging a field is not that.
-      evt.stopPropagation();
-      evt.dataTransfer.effectAllowed = 'copy';
-      evt.dataTransfer.setData(
-        'text/plain',
-        `${key.value}: ${element.toShellSyntax()}`
-      );
-      setDraggedDocumentField(evt.dataTransfer, {
-        field: getNestedKeyPathForElement(element),
-        value: element.generateObject(),
-      });
-    },
-    [element, key.value]
+  const renderChild = useCompactFields(
+    expandable && expanded ? element : null,
+    {
+      editable,
+      editingEnabled,
+      onEditStart,
+      lineNumberSize,
+      onAddElement,
+      extraGutterWidth,
+      onUpdateQuery,
+      query: querySource,
+    }
   );
 
   const toggleExpanded = () => {
@@ -665,42 +907,24 @@ export const HadronElement: React.FunctionComponent<{
     [editable, level, extraGutterWidth]
   );
 
+  // Outside of editing the gutter and the type are empty. Their space is added
+  // to the elements next to them, because a list has thousands of rows and
+  // styling every element is what limits how fast it scrolls.
+  const isCompact = !editingEnabled && !removed;
+  const compactGutterStyle = useMemo(
+    () => ({
+      marginLeft: calculateShowMoreToggleOffset({
+        editable,
+        level,
+        alignWithNestedExpandIcon: !expandable,
+        extraGutterWidth,
+      }),
+    }),
+    [editable, level, expandable, extraGutterWidth]
+  );
+
   const isValid = key.valid && value.valid;
   const shouldShowActions = editingEnabled;
-
-  const elementRemoved: string = darkMode
-    ? elementRemovedDarkMode
-    : elementRemovedLightMode;
-  const elementInvalid: string = darkMode
-    ? elementInvalidDarkMode
-    : elementInvalidLightMode;
-
-  const elementProps = {
-    ref: fieldContextMenuRef,
-    className: cx(
-      hadronElement,
-      darkMode ? hadronElementDarkMode : hadronElementLightMode,
-      modified &&
-        !expanded &&
-        (darkMode ? elementModifiedDarkMode : elementModifiedLightMode),
-      removed ? elementRemoved : editingEnabled && !isValid && elementInvalid
-    ),
-    onClick: toggleExpanded,
-  };
-
-  // While editing, the key is a text input and dragging it would fight with
-  // selecting the text inside it.
-  const keyDraggable = !editingEnabled;
-
-  const keyProps = {
-    className: cx(
-      elementKey,
-      !editingEnabled && elementKeyInline,
-      internal && elementKeyInternal,
-      darkMode && elementKeyDarkMode,
-      keyDraggable && elementKeyDraggable
-    ),
-  };
 
   const lineNumberRemoved = darkMode
     ? lineNumberRemovedDarkMode
@@ -718,242 +942,217 @@ export const HadronElement: React.FunctionComponent<{
 
   return (
     <>
-      <div
-        data-document-element="true"
-        data-testid="hadron-document-element"
-        data-field={key.value}
-        data-id={element.uuid}
-        {...elementProps}
-      >
-        {editable && (
-          <div className={elementActions}>
-            <div className={cx(actions, shouldShowActions && actionsVisible)}>
-              <EditActions
-                onRevert={revert}
-                onRemove={remove}
-                editing={editingEnabled}
-              ></EditActions>
-            </div>
-          </div>
-        )}
-        {editable && (
-          <div
-            className={cx(
-              elementLineNumber,
-              editingEnabled && lineNumberCount,
-              shouldShowActions && lineNumberCountHidden,
-              removed
-                ? lineNumberRemoved
-                : editingEnabled && !isValid && lineNumberInvalid
+      {renderFieldRow({
+        element,
+        id,
+        name: key.value,
+        keyEditable: key.editable,
+        valueEditable: value.editable,
+        internal,
+        modified: modified && !expanded,
+        removed,
+        invalid: editingEnabled && !isValid,
+        darkMode,
+        editable,
+        onEditStart,
+        editingEnabled,
+        decrypted: value.decrypted,
+        ref: fieldContextMenuRef,
+        toggleExpanded,
+        gutterStyle: isCompact && !expandable ? compactGutterStyle : undefined,
+        gutter: (
+          <>
+            {editable && !isCompact && (
+              <div className={elementActions}>
+                <div
+                  className={cx(actions, shouldShowActions && actionsVisible)}
+                >
+                  <EditActions
+                    onRevert={revert}
+                    onRemove={remove}
+                    editing={editingEnabled}
+                  ></EditActions>
+                </div>
+              </div>
             )}
-            style={lineNumberMinWidthStyle}
-          >
-            <div
-              className={cx(
-                actions,
-                addFieldActionsContainer,
-                shouldShowActions && actionsVisible
-              )}
-            >
-              <AddFieldActions
-                editing={editingEnabled}
-                type={type.value}
-                parentType={
-                  parentType && parentType === 'Document'
-                    ? 'Object'
-                    : parentType
-                }
-                keyName={key.value}
-                onAddFieldAfterElement={() => {
-                  const el = element.insertSiblingPlaceholder();
-                  onAddElement(el);
-                }}
-                onAddFieldToElement={
-                  type.value === 'Object' || type.value === 'Array'
-                    ? () => {
-                        const el = element.insertPlaceholder();
-                        onAddElement(el);
-                        expand();
-                      }
-                    : undefined
-                }
-              ></AddFieldActions>
-            </div>
-          </div>
-        )}
-        <div className={elementSpacer} style={elementSpacerWidthStyle}>
-          {/* spacer for nested documents */}
-        </div>
-        <div className={elementExpand}>
-          {expandable && (
-            <button
-              type="button"
-              className={expandButton}
-              aria-pressed={expanded}
-              aria-label={
-                expanded ? 'Collapse field items' : 'Expand field items'
-              }
-              onClick={(evt) => {
-                evt.stopPropagation();
-                toggleExpanded();
-              }}
-            >
-              <Icon
-                size="xsmall"
-                glyph={expanded ? 'CaretDown' : 'CaretRight'}
-              ></Icon>
-            </button>
-          )}
-        </div>
-        <div className={editingEnabled ? elementContent : elementContentInline}>
-          <div
-            {...keyProps}
-            data-testid="hadron-document-element-key"
-            draggable={keyDraggable}
-            onDragStart={keyDraggable ? onKeyDragStart : undefined}
-          >
-            {key.editable ? (
-              <KeyEditor
-                value={key.value}
-                valid={key.valid}
-                validationMessage={key.validationMessage}
-                onChange={(newVal) => {
-                  key.change(newVal);
-                }}
-                // This autofocus will only trigger after user deliberately
-                // double-clicked on a field and so auto focusing the input is
-                // expected in this case
-                // eslint-disable-next-line jsx-a11y/no-autofocus
-                autoFocus={autoFocus?.id === id && autoFocus?.type === 'key'}
-                editing={editingEnabled}
-                onEditStart={() => {
-                  onEditStart?.(element.uuid, 'key');
-                }}
-              ></KeyEditor>
-            ) : (
-              <span className={bidiIsolate}>{key.value}</span>
-            )}
-          </div>
-          <div className={elementDivider} role="presentation">
-            :&nbsp;
-          </div>
-          {value.decrypted && (
-            <span
-              className={elementDecryptedIcon}
-              data-testid="hadron-document-element-decrypted-icon"
-              title="Encrypted Field"
-            >
-              <Icon glyph="Key" size="small" />
-            </span>
-          )}
-          <div
-            className={elementValue}
-            data-testid="hadron-document-element-value"
-          >
-            {value.editable ? (
-              <ValueEditor
-                type={type.value}
-                originalValue={value.originalValue}
-                value={value.value}
-                valid={value.valid}
-                validationMessage={value.validationMessage}
-                onChange={(newVal) => {
-                  value.change(newVal);
-                }}
-                // See above
-                // eslint-disable-next-line jsx-a11y/no-autofocus
-                autoFocus={autoFocus?.id === id && autoFocus?.type === 'value'}
-                editing={editingEnabled}
-                onEditStart={() => {
-                  onEditStart?.(element.uuid, 'value');
-                }}
-                onFocus={() => {
-                  value.startEdit();
-                }}
-                onBlur={() => {
-                  value.completeEdit();
-                }}
-              ></ValueEditor>
-            ) : (
-              <span
-                data-testid={
-                  editable && !editingEnabled
-                    ? 'hadron-document-clickable-value'
-                    : undefined
-                }
-                onDoubleClick={() => {
-                  if (editable && !editingEnabled) {
-                    onEditStart?.(element.uuid, 'type');
-                  }
-                }}
+            {editable && !isCompact && (
+              <div
+                className={cx(
+                  elementLineNumber,
+                  editingEnabled && lineNumberCount,
+                  shouldShowActions && lineNumberCountHidden,
+                  removed
+                    ? lineNumberRemoved
+                    : editingEnabled && !isValid && lineNumberInvalid
+                )}
+                style={lineNumberMinWidthStyle}
               >
-                <BSONValue
-                  type={type.value}
-                  value={value.originalValue}
-                ></BSONValue>
+                <div
+                  className={cx(
+                    actions,
+                    addFieldActionsContainer,
+                    shouldShowActions && actionsVisible
+                  )}
+                >
+                  <AddFieldActions
+                    editing={editingEnabled}
+                    type={type.value}
+                    parentType={
+                      parentType && parentType === 'Document'
+                        ? 'Object'
+                        : parentType
+                    }
+                    keyName={key.value}
+                    onAddFieldAfterElement={() => {
+                      const el = element.insertSiblingPlaceholder();
+                      onAddElement(el);
+                    }}
+                    onAddFieldToElement={
+                      type.value === 'Object' || type.value === 'Array'
+                        ? () => {
+                            const el = element.insertPlaceholder();
+                            onAddElement(el);
+                            expand();
+                          }
+                        : undefined
+                    }
+                  ></AddFieldActions>
+                </div>
+              </div>
+            )}
+            {!isCompact && (
+              <div className={elementSpacer} style={elementSpacerWidthStyle}>
+                {/* spacer for nested documents */}
+              </div>
+            )}
+            {(expandable || !isCompact) && (
+              <span
+                className={elementExpand}
+                style={isCompact ? compactGutterStyle : undefined}
+              >
+                {expandable && (
+                  <button
+                    type="button"
+                    className={expandButton}
+                    aria-pressed={expanded}
+                    aria-label={
+                      expanded ? 'Collapse field items' : 'Expand field items'
+                    }
+                    onClick={(evt) => {
+                      evt.stopPropagation();
+                      toggleExpanded();
+                    }}
+                  >
+                    <Icon
+                      size="xsmall"
+                      glyph={expanded ? 'CaretDown' : 'CaretRight'}
+                    ></Icon>
+                  </button>
+                )}
               </span>
             )}
-          </div>
-        </div>
-        {editable && (
-          <div
-            className={elementType}
-            data-testid="hadron-document-element-type"
-          >
-            <TypeEditor
+          </>
+        ),
+        keyEditor:
+          editingEnabled && key.editable ? (
+            <KeyEditor
+              value={key.value}
+              valid={key.valid}
+              validationMessage={key.validationMessage}
+              onChange={(newVal) => {
+                key.change(newVal);
+              }}
+              // This autofocus will only trigger after user deliberately
+              // double-clicked on a field and so auto focusing the input is
+              // expected in this case
+              // eslint-disable-next-line jsx-a11y/no-autofocus
+              autoFocus={autoFocus?.id === id && autoFocus?.type === 'key'}
               editing={editingEnabled}
+              onEditStart={() => {
+                onEditStart?.(id, 'key');
+              }}
+            ></KeyEditor>
+          ) : undefined,
+        valueNode:
+          editingEnabled && value.editable ? (
+            <ValueEditor
               type={type.value}
+              originalValue={value.originalValue}
+              value={value.value}
+              valid={value.valid}
+              validationMessage={value.validationMessage}
+              onChange={(newVal) => {
+                value.change(newVal);
+              }}
               // See above
               // eslint-disable-next-line jsx-a11y/no-autofocus
-              autoFocus={autoFocus?.id === id && autoFocus?.type === 'type'}
-              onChange={(newType) => {
-                type.change(newType);
-
-                // When we change the type to an object or array we auto
-                // expand them to make seeding data a bit quicker.
-                if (newType === 'Array' || newType === 'Object') {
-                  expand();
-                }
+              autoFocus={autoFocus?.id === id && autoFocus?.type === 'value'}
+              editing={editingEnabled}
+              onEditStart={() => {
+                onEditStart?.(id, 'value');
               }}
-            ></TypeEditor>
-          </div>
-        )}
-      </div>
+              onFocus={() => {
+                value.startEdit();
+              }}
+              onBlur={() => {
+                value.completeEdit();
+              }}
+            ></ValueEditor>
+          ) : (
+            <BSONValue
+              type={type.value}
+              value={value.originalValue}
+              childCount={childCount}
+            />
+          ),
+        typeEditor:
+          editable && !isCompact ? (
+            <div
+              className={elementType}
+              data-testid="hadron-document-element-type"
+            >
+              <TypeEditor
+                editing={editingEnabled}
+                type={type.value}
+                // See above
+                // eslint-disable-next-line jsx-a11y/no-autofocus
+                autoFocus={autoFocus?.id === id && autoFocus?.type === 'type'}
+                onChange={(newType) => {
+                  type.change(newType);
+
+                  // When we change the type to an object or array we auto
+                  // expand them to make seeding data a bit quicker.
+                  if (newType === 'Array' || newType === 'Object') {
+                    expand();
+                  }
+                }}
+              ></TypeEditor>
+            </div>
+          ) : undefined,
+      })}
       {expandable && expanded && (
         <>
-          {visibleChildren.map((el: HadronElementType, idx: React.Key) => {
-            return (
-              <HadronElement
-                key={idx}
-                value={el}
-                editable={editable}
-                editingEnabled={editingEnabled}
-                onEditStart={onEditStart}
-                lineNumberSize={lineNumberSize}
-                onAddElement={onAddElement}
-                extraGutterWidth={extraGutterWidth}
-                onUpdateQuery={onUpdateQuery}
-                query={query}
-              ></HadronElement>
-            );
-          })}
-          <VisibleFieldsToggle
-            parentFieldName={key.value}
-            // TODO: (Same as that for Document) "Hide items" button will only
-            // be shown when document is not edited because it's not decided how
-            // to handle changes to the fields that are changed but then hidden
-            // https://jira.mongodb.org/browse/COMPASS-5587
-            showHideButton={!editingEnabled}
-            currentSize={element.maxVisibleElementsCount}
-            totalSize={children.length}
-            minSize={DEFAULT_VISIBLE_ELEMENTS}
-            // Same as that for Document renderer, in the editing mode we allow
-            // to show / hide less fields because historically Compass was doing
-            // this for "performance" reasons
-            step={editingEnabled ? DEFAULT_VISIBLE_ELEMENTS : 1000}
-            onSizeChange={handleVisibleElementsChanged}
-            style={nestedElementsVisibilityToggleOffsetStyle}
-          ></VisibleFieldsToggle>
+          {visibleChildren.map(renderChild)}
+          {(totalChildren > limit ||
+            (!editingEnabled && limit > DEFAULT_VISIBLE_ELEMENTS)) && (
+            <VisibleFieldsToggle
+              parentFieldName={key.value}
+              // TODO: (Same as that for Document) "Hide items" button will only
+              // be shown when document is not edited because it's not decided how
+              // to handle changes to the fields that are changed but then hidden
+              // https://jira.mongodb.org/browse/COMPASS-5587
+              showHideButton={!editingEnabled}
+              currentSize={limit}
+              totalSize={totalChildren}
+              minSize={DEFAULT_VISIBLE_ELEMENTS}
+              // Same as that for Document renderer, in the editing mode we allow
+              // to show / hide less fields because historically Compass was doing
+              // this for "performance" reasons
+              step={editingEnabled ? DEFAULT_VISIBLE_ELEMENTS : 1000}
+              onSizeChange={handleVisibleElementsChanged}
+              style={nestedElementsVisibilityToggleOffsetStyle}
+            ></VisibleFieldsToggle>
+          )}
         </>
       )}
     </>

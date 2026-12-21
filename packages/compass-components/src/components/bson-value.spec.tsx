@@ -17,10 +17,30 @@ import {
 } from 'bson';
 import { expect } from 'chai';
 import { render, cleanup, screen } from '@mongodb-js/testing-library-compass';
-import BSONValue from './bson-value';
+import BSONValue, {
+  formatBSONCellText,
+  renderBSONCellValue,
+} from './bson-value';
 import { BSONDisplayOptionsProvider } from './document-list/bson-display-options-context';
 
 describe('BSONValue', function () {
+  it('shares cell labels and titles while leaving rich values to their renderers', function () {
+    const id = new ObjectId();
+    const text = formatBSONCellText('ObjectId', id);
+    expect(text).to.deep.equal({
+      title: id.toHexString(),
+      children: "ObjectId('" + id.toHexString() + "')",
+    });
+    render(renderBSONCellValue('ObjectId', id));
+    expect(screen.getByTitle(id.toHexString()).textContent).to.equal(
+      text?.children
+    );
+    expect(formatBSONCellText('MinKey', new MinKey())?.children).to.equal(
+      'MinKey()'
+    );
+    expect(formatBSONCellText('Date', new Date())).to.be.undefined;
+  });
+
   const valuesToRender = [
     {
       type: 'Binary',

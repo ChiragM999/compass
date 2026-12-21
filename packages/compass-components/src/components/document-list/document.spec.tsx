@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { expect } from 'chai';
 import {
+  act,
   render,
   cleanup,
   screen,
@@ -9,7 +10,7 @@ import {
   userEvent,
   fireEvent,
 } from '@mongodb-js/testing-library-compass';
-import HadronDocument from '@mongodb-js/hadron-document';
+import HadronDocument, { ElementEvents } from '@mongodb-js/hadron-document';
 import Document from './document';
 
 const EditableDoc = ({ doc }: { doc: HadronDocument }) => {
@@ -263,19 +264,79 @@ describe('Document', function () {
     expect(doc.get('null_value')?.currentType).to.eq('String');
   });
 
+  it('refreshes direct edits and conversions, then releases listeners on mode and document changes', function () {
+    const first = new HadronDocument({ text: 'before', other: 2 });
+    const second = new HadronDocument({ text: 'second' });
+    const [text] = first.elements;
+    const { rerender, unmount } = render(<Document value={first} editable />);
+    expect(first.listenerCount(ElementEvents.Edited)).to.equal(1);
+    act(() => text.edit('after'));
+    expect(screen.getByTitle('"after"')).to.exist;
+    act(() => text.edit({ child: 'nested' }));
+    userEvent.click(screen.getByLabelText('Expand field items'));
+    expect(screen.getByTitle('"nested"')).to.exist;
+    act(() => text.revert());
+    expect(screen.getByTitle('"before"')).to.exist;
+    expect(screen.queryByText('child')).not.to.exist;
+    rerender(<Document value={first} editable editing />);
+    expect(first.listenerCount(ElementEvents.Edited)).to.equal(0);
+    rerender(<Document value={second} editable />);
+    expect(first.listenerCount(ElementEvents.Edited)).to.equal(0);
+    expect(screen.getByTitle('"second"')).to.exist;
+    unmount();
+    expect(second.listenerCount(ElementEvents.Edited)).to.equal(0);
+  });
+
+  it('keeps the double-click target after a sibling is inserted before it', function () {
+    const model = new HadronDocument({ a: 'first', b: 'second' });
+    render(<EditableDoc doc={model} />);
+    act(() => {
+      model.insertBeginning('start', 'new');
+    });
+    userEvent.dblClick(screen.getByTitle('"second"'));
+    const input = screen.getByDisplayValue('second');
+    expect(document.activeElement).to.equal(input);
+    userEvent.keyboard('x');
+    expect(String(model.get('b')?.currentValue)).to.include('x');
+    expect(model.get('a')?.currentValue).to.equal('first');
+  });
+
+  it('can hide the last page of nested fields and revert removal of their parent', function () {
+    const model = new HadronDocument({
+      list: Array.from({ length: 26 }, (_, i) => String(i)),
+    });
+    model.expand();
+    const [list] = model.elements;
+    render(<Document value={model} editable />);
+    userEvent.click(screen.getByTestId('show-more-fields-button'));
+    expect(screen.getByTitle('"25"')).to.exist;
+    userEvent.click(screen.getByTestId('hide-fields-button'));
+    expect(screen.queryByTitle('"25"')).not.to.exist;
+    act(() => list.remove());
+    expect(screen.getByTestId('hadron-document-element-type')).to.exist;
+    act(() => list.revert());
+    expect(screen.queryByTestId('hadron-document-element-type')).not.to.exist;
+    expect(screen.getByTitle('"0"')).to.exist;
+  });
+
+  function rowFor(field: string) {
+    const row = document.querySelector<HTMLElement>(
+      `[data-id="${doc.get(field)?.uuid}"]`
+    );
+    if (!row) throw new Error(`Missing row for ${field}`);
+    return row;
+  }
+
   it('should autofocus key editor when double-clicking key', function () {
     render(<EditableDoc doc={doc}></EditableDoc>);
 
-    const el = document.querySelector<HTMLElement>(
-      `[data-id="${doc.get('str')?.uuid}"]`
-    );
-    if (!el) {
-      throw new Error('Could not find element');
-    }
+    const el = rowFor('str');
 
     userEvent.dblClick(within(el).getByTestId('hadron-document-clickable-key'));
 
-    const editor = within(el).getByTestId('hadron-document-key-editor');
+    const editor = within(rowFor('str')).getByTestId(
+      'hadron-document-key-editor'
+    );
 
     expect(editor).to.eq(document.activeElement);
   });
@@ -283,18 +344,15 @@ describe('Document', function () {
   it('should autofocus value editor when double-clicking value', function () {
     render(<EditableDoc doc={doc}></EditableDoc>);
 
-    const el = document.querySelector<HTMLElement>(
-      `[data-id="${doc.get('str')?.uuid}"]`
-    );
-    if (!el) {
-      throw new Error('Could not find element');
-    }
+    const el = rowFor('str');
 
     userEvent.dblClick(
       within(el).getByTestId('hadron-document-clickable-value')
     );
 
-    const editor = within(el).getByTestId('hadron-document-value-editor');
+    const editor = within(rowFor('str')).getByTestId(
+      'hadron-document-value-editor'
+    );
 
     expect(editor).to.eq(document.activeElement);
   });
@@ -302,18 +360,15 @@ describe('Document', function () {
   it('should autofocus type editor when double-clicking a non-editable value', function () {
     render(<EditableDoc doc={doc}></EditableDoc>);
 
-    const el = document.querySelector<HTMLElement>(
-      `[data-id="${doc.get('null_value')?.uuid}"]`
-    );
-    if (!el) {
-      throw new Error('Could not find element');
-    }
+    const el = rowFor('null_value');
 
     userEvent.dblClick(
       within(el).getByTestId('hadron-document-clickable-value')
     );
 
-    const editor = within(el).getByTestId('hadron-document-type-editor');
+    const editor = within(rowFor('null_value')).getByTestId(
+      'hadron-document-type-editor'
+    );
 
     expect(editor).to.eq(document.activeElement);
   });

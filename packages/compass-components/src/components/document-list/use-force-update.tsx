@@ -1,9 +1,6 @@
-import { useCallback, useState } from 'react';
+import { useReducer } from 'react';
 
 export function useForceUpdate(): () => void {
-  const [, setState] = useState({});
-  const forceUpdate = useCallback(() => {
-    setState({});
-  }, []);
+  const [, forceUpdate] = useReducer((revision: number) => revision + 1, 0);
   return forceUpdate;
 }

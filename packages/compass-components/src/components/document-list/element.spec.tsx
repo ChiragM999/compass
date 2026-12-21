@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  act,
   render,
   screen,
   userEvent,
@@ -11,7 +12,10 @@ import HadronDocument from '@mongodb-js/hadron-document';
 import type { Element } from '@mongodb-js/hadron-document';
 import { BSON } from 'bson';
 import { HadronElement, getNestedKeyPathForElement } from './element';
-import { getDraggedDocumentField } from './field-drag';
+import {
+  DOCUMENT_FIELD_DRAG_TYPE,
+  getDraggedDocumentField,
+} from './field-drag';
 
 describe('HadronElement', function () {
   describe('context menu', function () {
@@ -45,8 +49,9 @@ describe('HadronElement', function () {
       // Mock onUpdateQuery callback
       const mockonUpdateQuery = sinon.spy();
 
-      // Start with empty query
-      const { rerender } = render(
+      let filter: Record<string, unknown> = {};
+      const getFilter = sinon.spy(() => filter);
+      render(
         <HadronElement
           value={nestedElement}
           editable={true}
@@ -54,9 +59,10 @@ describe('HadronElement', function () {
           lineNumberSize={1}
           onAddElement={() => {}}
           onUpdateQuery={mockonUpdateQuery}
-          query={{}}
+          query={getFilter}
         />
       );
+      expect(getFilter).not.to.have.been.called;
 
       // Open context menu - should show "Add to query"
       const elementNode = screen.getByTestId('hadron-document-element');
@@ -75,22 +81,9 @@ describe('HadronElement', function () {
       );
 
       // Now simulate that the field is in query
-      const queryWithField = {
+      filter = {
         'user.name': nestedElement.generateObject(),
       };
-
-      // Re-render with updated query state
-      rerender(
-        <HadronElement
-          value={nestedElement}
-          editable={true}
-          editingEnabled={true}
-          lineNumberSize={1}
-          onAddElement={() => {}}
-          onUpdateQuery={mockonUpdateQuery}
-          query={queryWithField}
-        />
-      );
 
       // Open context menu again - should now show "Remove from query"
       userEvent.click(elementNode, { button: 2 });
@@ -561,6 +554,74 @@ describe('HadronElement', function () {
         },
       };
     }
+
+    it('reads nested query and drag values on demand without opening other containers', function () {
+      const model = new HadronDocument({
+        user: { name: 'John', count: 1, details: { city: 'London' } },
+      });
+      const [user] = model.elements;
+      user.expand();
+      const name = user.get('name');
+      const details = user.get('details');
+      if (!name || !details) throw new Error('Missing nested fields');
+      const source = details.elements?.untouchedSource;
+      expect(source).to.exist;
+      let query: Record<string, unknown> = {};
+      const read = sinon.spy(() => query);
+      const update = sinon.spy();
+      render(
+        <HadronElement
+          value={user}
+          editable
+          editingEnabled={false}
+          lineNumberSize={1}
+          onAddElement={() => {}}
+          query={read}
+          onUpdateQuery={update}
+        />
+      );
+      expect(read).not.to.have.been.called;
+      expect(screen.getByTitle('1')).to.exist;
+      act(() => name.edit('Jane'));
+      query = { 'user.name': 'Jane' };
+      userEvent.click(screen.getByTitle('"Jane"'), { button: 2 });
+      userEvent.click(screen.getByText('Remove from query'), undefined, {
+        skipPointerEventsCheck: true,
+      });
+      expect(update).to.have.been.calledOnceWithExactly('user.name', 'Jane');
+      const dataTransfer = fakeDataTransfer();
+      fireEvent.dragStart(screen.getByText('name'), { dataTransfer });
+      expect(dataTransfer.getData('text/plain')).to.equal(
+        `name: ${name.toShellSyntax()}`
+      );
+      expect(
+        JSON.parse(dataTransfer.getData(DOCUMENT_FIELD_DRAG_TYPE))
+      ).to.deep.equal({ field: 'user.name', value: 'Jane' });
+      expect(details.elements?.untouchedSource).to.equal(source);
+    });
+
+    it('clears duplicate highlighting after a nested key is reverted', function () {
+      const model = new HadronDocument({ user: { one: 'a', two: 'b' } });
+      const [user] = model.elements;
+      user.expand();
+      const key = user.get('two');
+      if (!key) throw new Error('Missing key');
+      render(
+        <HadronElement
+          value={user}
+          editable
+          editingEnabled
+          lineNumberSize={1}
+          onAddElement={() => {}}
+        />
+      );
+      const editor = screen.getByDisplayValue('two');
+      const original = editor.className;
+      fireEvent.change(editor, { target: { value: 'one' } });
+      expect(editor.className).not.to.equal(original);
+      act(() => key.revert());
+      expect(screen.getByDisplayValue('two').className).to.equal(original);
+    });
 
     it('makes the field name draggable when not editing', function () {
       const doc = new HadronDocument({ field: 'value' });

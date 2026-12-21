@@ -9,6 +9,7 @@ export {
   type DraggedDocumentField,
 } from './field-drag';
 export {
+  BSONDisplayOptionsContext,
   BSONDisplayOptionsProvider,
   useBSONDisplayOptions,
   type BSONDisplayOptions,
