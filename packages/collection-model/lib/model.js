@@ -1,20 +1,23 @@
 'use strict';
 const AmpersandModel = require('ampersand-model');
 const AmpersandCollection = require('ampersand-collection');
+const removeCatalogModels = require('./remove-catalog-models');
 const toNs = require('@mongodb-js/mongodb-ns');
 const { getProperties } = require('./collection-properties');
 
-const NamespaceCache = new Map();
+const NamespaceCache = new WeakMap();
 
 /**
- * @param {string} ns
+ * @param {{ _id: string }} model
  * @returns {import('@mongodb-js/mongodb-ns')}
  */
-function getNamespaceInfo(ns) {
-  if (!NamespaceCache.has(ns)) {
-    NamespaceCache.set(ns, toNs(ns));
+function getNamespaceInfo(model) {
+  let cached = NamespaceCache.get(model);
+  if (!cached || cached._id !== model._id) {
+    cached = { _id: model._id, info: toNs(model._id) };
+    NamespaceCache.set(model, cached);
   }
-  return NamespaceCache.get(ns);
+  return cached.info;
 }
 
 function mergeInit(...init) {
@@ -164,55 +167,55 @@ const CollectionModel = AmpersandModel.extend(debounceActions(['fetch']), {
     ns: {
       deps: ['_id'],
       fn() {
-        return getNamespaceInfo(this._id).ns;
+        return getNamespaceInfo(this).ns;
       },
     },
     name: {
       deps: ['_id'],
       fn() {
-        return getNamespaceInfo(this._id).collection;
+        return getNamespaceInfo(this).collection;
       },
     },
     database: {
       deps: ['_id'],
       fn() {
-        return getNamespaceInfo(this._id).database;
+        return getNamespaceInfo(this).database;
       },
     },
     system: {
       deps: ['_id'],
       fn() {
-        return getNamespaceInfo(this._id).system;
+        return getNamespaceInfo(this).system;
       },
     },
     oplog: {
       deps: ['_id'],
       fn() {
-        return getNamespaceInfo(this._id).oplog;
+        return getNamespaceInfo(this).oplog;
       },
     },
     command: {
       deps: ['_id'],
       fn() {
-        return getNamespaceInfo(this._id).command;
+        return getNamespaceInfo(this).command;
       },
     },
     special: {
       deps: ['_id'],
       fn() {
-        return getNamespaceInfo(this._id).special;
+        return getNamespaceInfo(this).special;
       },
     },
     specialish: {
       deps: ['_id'],
       fn() {
-        return getNamespaceInfo(this._id).specialish;
+        return getNamespaceInfo(this).specialish;
       },
     },
     normal: {
       deps: ['_id'],
       fn() {
-        return getNamespaceInfo(this._id).normal;
+        return getNamespaceInfo(this).normal;
       },
     },
     isTimeSeries: {
@@ -284,7 +287,18 @@ const CollectionModel = AmpersandModel.extend(debounceActions(['fetch']), {
         shouldFetchDbAndCollStats
           ? dataService.collectionStats(this.database, this.name, this.type)
           : null,
-        fetchInfo ? dataService.collectionInfo(this.database, this.name) : null,
+        fetchInfo
+          ? dataService
+              .collectionInfo(this.database, this.name)
+              .catch((err) => {
+                // The stats are still useful without the privilege to list
+                // collections
+                if (err.code === 13) {
+                  return null;
+                }
+                throw err;
+              })
+          : null,
       ]);
       this.set({
         status: 'ready',
@@ -334,12 +348,15 @@ const CollectionModel = AmpersandModel.extend(debounceActions(['fetch']), {
      * With this setup, when a user opens the first collection, we set this property
      * on the instance model and then from there its value is read avoiding call to server.
      */
+    // Stores also watch the instance for a late result. A failed probe can
+    // be retried on the next open without blocking the Documents tab.
+    if (!this.isView && instance.isSearchIndexesSupported === undefined) {
+      void instance
+        .getIsSearchSupported({ dataService, ns: this.ns })
+        .catch(() => {});
+    }
     const isSearchIndexesSupported =
-      !this.isView &&
-      (await instance.getIsSearchSupported({
-        dataService,
-        ns: this.ns,
-      }));
+      !this.isView && !!instance.isSearchIndexesSupported;
 
     const collectionMetadata = {
       namespace: this.ns,
@@ -379,6 +396,7 @@ const CollectionCollection = AmpersandCollection.extend(
   ),
   {
     modelType: 'CollectionCollection',
+    remove: removeCatalogModels,
     mainIndex: '_id',
     indexes: ['name'],
     comparator: '_id',
@@ -425,10 +443,7 @@ const CollectionCollection = AmpersandCollection.extend(
 
       this.set(
         collections
-          .filter(
-            (coll) =>
-              showHiddenNamespaces || !getNamespaceInfo(coll._id).specialish
-          )
+          .filter((coll) => showHiddenNamespaces || !toNs(coll._id).specialish)
           .map(({ _id, ...rest }) => {
             return {
               _id,

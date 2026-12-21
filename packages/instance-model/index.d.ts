@@ -79,6 +79,7 @@ interface TopologyDescription {
 }
 
 declare class MongoDBInstanceProps {
+  isSearchIndexesSupported?: boolean;
   _id: string;
   hostname: string;
   port: number;

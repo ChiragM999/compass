@@ -39,6 +39,25 @@ function debounceActions(actions) {
   };
 }
 
+// More at once would open more connections, which then stay open
+const MAX_STATS_REQUESTS = 6;
+
+/** Like `Promise.allSettled`, but only starts `limit` requests at a time */
+async function settleWithLimit(requests, limit) {
+  const waiting = requests.values();
+  await Promise.all(
+    Array.from({ length: limit }, async () => {
+      for (const request of waiting) {
+        try {
+          await request();
+        } catch {
+          // Only means that some numbers are missing in the interface
+        }
+      }
+    })
+  );
+}
+
 const VisitedModels = new WeakSet();
 
 function removeListenersRec(model) {
@@ -351,26 +370,26 @@ const InstanceModel = AmpersandModel.extend(
         // Then all the stats. They are super low prio and we generally don't
         // really care if any of those requests failed. We don't care if this
         // fails, it just means less stats in the UI
-        await Promise.allSettled(
-          this.databases
-            .map((db) => {
-              return [
-                shouldRefresh(db.status, fetchDbStats) &&
-                  db.fetch({ dataService, force: true }),
-                ...db.collections.map((coll) => {
-                  if (shouldRefresh(coll.status, fetchCollStats)) {
-                    return coll.fetch({
-                      dataService,
-                      // We already fetched it with fetchCollections
-                      fetchInfo: false,
-                      force: true,
-                    });
-                  }
-                }),
-              ];
-            })
-            .flat()
-        );
+        // Model collections have `map`, but no `flatMap`
+        const stats = this.databases
+          .map((db) => [
+            ...(shouldRefresh(db.status, fetchDbStats)
+              ? [() => db.fetch({ dataService, force: true })]
+              : []),
+            ...db.collections
+              .filter((coll) => shouldRefresh(coll.status, fetchCollStats))
+              .map(
+                (coll) => () =>
+                  coll.fetch({
+                    dataService,
+                    // We already fetched it with fetchCollections
+                    fetchInfo: false,
+                    force: true,
+                  })
+              ),
+          ])
+          .flat();
+        await settleWithLimit(stats, MAX_STATS_REQUESTS);
 
         this.set({ refreshingStatus: 'ready', refreshingStatusError: null });
       } catch (err) {

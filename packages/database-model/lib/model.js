@@ -1,6 +1,7 @@
 'use strict';
 const AmpersandModel = require('ampersand-model');
 const AmpersandCollection = require('ampersand-collection');
+const removeCatalogModels = require('@mongodb-js/mongodb-collection-model/lib/remove-catalog-models');
 const {
   Collection: MongoDbCollectionCollection,
 } = require('@mongodb-js/mongodb-collection-model');
@@ -234,6 +235,7 @@ const DatabaseCollection = AmpersandCollection.extend(
   mergeInit(debounceActions(['fetch']), propagateCollectionEvents('databases')),
   {
     modelType: 'DatabaseCollection',
+    remove: removeCatalogModels,
     mainIndex: '_id',
     indexes: ['name'],
     comparator: '_id',
