@@ -78,32 +78,7 @@ function settingsDialogItem(): MenuItemConstructorOptions {
   };
 }
 
-function updateSubmenu(
-  { updateManagerState }: WindowMenuState,
-  compassApp: typeof CompassApplication
-): MenuItemConstructorOptions {
-  return updateManagerState === 'idle'
-    ? {
-        label: 'Check for updates…',
-        click() {
-          compassApp.emit('check-for-updates');
-        },
-      }
-    : updateManagerState === 'installing updates'
-      ? {
-          label: 'Installing updates…',
-          enabled: false,
-        }
-      : {
-          label: 'Restart to Update',
-          click() {
-            compassApp.emit('menu-request-restart');
-          },
-        };
-}
-
 function darwinCompassSubMenu(
-  windowState: WindowMenuState,
   compassApp: typeof CompassApplication
 ): MenuItemConstructorOptions {
   return {
@@ -113,9 +88,6 @@ function darwinCompassSubMenu(
         label: `About ${electronApp.getName()}`,
         role: 'about',
       },
-      ...(process.env.HADRON_AUTO_UPDATE_ENDPOINT_OVERRIDE
-        ? [updateSubmenu(windowState, compassApp)]
-        : []),
       separator(),
       settingsDialogItem(),
       separator(),
@@ -257,7 +229,7 @@ function sourceCodeLink(): MenuItemConstructorOptions {
   return {
     label: `&View Source Code on GitHub`,
     click() {
-      void shell.openExternal('https://github.com/mongodb-js/compass');
+      void shell.openExternal('https://github.com/ChiragM999/compass');
     },
   };
 }
@@ -266,7 +238,7 @@ function feedbackForumLink(): MenuItemConstructorOptions {
   return {
     label: `&Suggest a Feature`,
     click() {
-      void shell.openExternal('https://feedback.mongodb.com/');
+      void shell.openExternal('https://github.com/ChiragM999/compass/issues/new');
     },
   };
 }
@@ -276,7 +248,7 @@ function bugReportLink(): MenuItemConstructorOptions {
     label: `&Report a Bug`,
     click() {
       void shell.openExternal(
-        'https://jira.mongodb.org/projects/COMPASS/summary'
+        'https://github.com/ChiragM999/compass/issues/new'
       );
     },
   };
@@ -307,10 +279,7 @@ function logFile(app: typeof CompassApplication): MenuItemConstructorOptions {
   };
 }
 
-function helpSubMenu(
-  windowState: WindowMenuState,
-  app: typeof CompassApplication
-): MenuItemConstructorOptions {
+function helpSubMenu(app: typeof CompassApplication): MenuItemConstructorOptions {
   const subMenu = [];
   subMenu.push(helpWindowItem());
 
@@ -324,9 +293,6 @@ function helpSubMenu(
   if (process.platform !== 'darwin') {
     subMenu.push(separator());
     subMenu.push(nonDarwinAboutItem());
-    if (process.env.HADRON_AUTO_UPDATE_ENDPOINT_OVERRIDE) {
-      subMenu.push(updateSubmenu(windowState, app));
-    }
   }
 
   return {
@@ -456,13 +422,13 @@ function darwinMenu(
   app: typeof CompassApplication
 ): MenuItemConstructorOptions[] {
   return menuState.rendererState.translateRoles([
-    darwinCompassSubMenu(menuState, app),
+    darwinCompassSubMenu(app),
     connectSubMenu(false, app),
     editSubMenu(),
     viewSubMenu(app),
     ...menuState.rendererState.menus(),
     windowSubMenu(app),
-    helpSubMenu(menuState, app),
+    helpSubMenu(app),
   ]);
 }
 
@@ -475,7 +441,7 @@ function nonDarwinMenu(
     editSubMenu(),
     viewSubMenu(app),
     ...menuState.rendererState.menus(),
-    helpSubMenu(menuState, app),
+    helpSubMenu(app),
   ]);
 }
 

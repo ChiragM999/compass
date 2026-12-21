@@ -23,7 +23,7 @@ export const E2E_WORKSPACE_PATH = path.dirname(
 // <root>
 export const MONOREPO_ROOT_PATH = path.resolve(E2E_WORKSPACE_PATH, '..', '..');
 export const COMPASS_DESKTOP_PATH = path.dirname(
-  requireResolve('mongodb-compass/package.json')
+  requireResolve('compass-fast/package.json')
 );
 export const COMPASS_WEB_PATH = path.dirname(
   requireResolve('@mongodb-js/compass-web/package.json')

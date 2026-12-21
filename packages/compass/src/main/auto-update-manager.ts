@@ -90,7 +90,7 @@ async function download(url: string): Promise<void> {
 
 function getMacOSDownloadUrl(channel: string, version: string): string {
   version = channel === 'dev' ? 'latest' : version;
-  return `https://compass.mongodb.com/api/v2/download/${version}/compass/${channel}/darwin-${getSystemArch()}`;
+  return `${CompassAutoUpdateManager.autoUpdateOptions.endpoint}/api/v2/download/${version}/compass/${channel}/darwin-${getSystemArch()}`;
 }
 
 type PromptForUpdateResult = 'download' | 'update' | 'cancel';
@@ -965,9 +965,7 @@ class CompassAutoUpdateManager {
     }
 
     this.autoUpdateOptions = {
-      endpoint:
-        process.env.HADRON_AUTO_UPDATE_ENDPOINT_OVERRIDE ??
-        process.env.HADRON_AUTO_UPDATE_ENDPOINT,
+      endpoint: '',
       product: product,
       channel: process.env.HADRON_CHANNEL,
       platform: process.platform,

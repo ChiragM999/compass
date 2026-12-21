@@ -1,21 +1,21 @@
 {
-  "name": "mongodb-compass",
+  "name": "compass-fast",
   "private": true,
-  "productName": "MongoDB Compass",
-  "description": "The MongoDB GUI",
-  "homepage": "https://www.mongodb.com/products/compass",
+  "productName": "Compass Fast",
+  "description": "A performance fork of MongoDB Compass",
+  "homepage": "https://github.com/ChiragM999/compass",
   "version": "1.54.1",
   "apiVersion": "3.0.0",
   "main": "build/main-fast.js",
   "author": {
-    "name": "MongoDB Inc",
-    "email": "compass@mongodb.com"
+    "name": "ChiragM999",
+    "email": "106869092+ChiragM999@users.noreply.github.com"
   },
-  "shortcutFolderName": "MongoDB",
+  "shortcutFolderName": "Compass Fast",
   "license": "SSPL",
   "config": {
     "hadron": {
-      "endpoint": "https://compass.mongodb.com",
+      "endpoint": "",
       "protocols": [
         {
           "name": "MongoDB Protocol",
@@ -32,47 +32,49 @@
       ],
       "distributions": {
         "compass": {
-          "name": "mongodb-compass",
-          "productName": "MongoDB Compass",
-          "bundleId": "com.mongodb.compass",
-          "plugins-directory": ".mongodb/compass/plugins",
-          "upgradeCode": "0152273D-2F9F-4913-B67F-0FCD3557FFD1",
+          "name": "compass-fast",
+          "productName": "Compass Fast",
+          "bundleId": "com.chiragm999.compass-fast",
+          "plugins-directory": ".mongodb/compass-fast/plugins",
+          "upgradeCode": "6445717D-7C6D-48E9-B841-169B8300E143",
           "isolated": true
         },
         "compass-readonly": {
-          "name": "mongodb-compass-readonly",
-          "productName": "MongoDB Compass Readonly",
-          "bundleId": "com.mongodb.compass.readonly",
-          "plugins-directory": ".mongodb/compass-readonly/plugins",
-          "upgradeCode": "2176EC1D-EF71-49D4-B3B4-9E15B289D79A",
-          "readonly": true
+          "name": "compass-fast-readonly",
+          "productName": "Compass Fast Readonly",
+          "bundleId": "com.chiragm999.compass-fast-readonly",
+          "plugins-directory": ".mongodb/compass-fast-readonly/plugins",
+          "upgradeCode": "07C63377-F37C-48B7-8C98-693843DAA208",
+          "readonly": true,
+          "isolated": true
         },
         "compass-isolated": {
-          "name": "mongodb-compass-isolated",
-          "productName": "MongoDB Compass Isolated Edition",
-          "bundleId": "com.mongodb.compass.isolated",
-          "plugins-directory": ".mongodb/compass-isolated/plugins",
-          "upgradeCode": "516F2BE1-4417-4F31-BAA1-364A59404775",
+          "name": "compass-fast-isolated",
+          "productName": "Compass Fast Isolated Edition",
+          "bundleId": "com.chiragm999.compass-fast-isolated",
+          "plugins-directory": ".mongodb/compass-fast-isolated/plugins",
+          "upgradeCode": "9DEC5BF6-2375-472F-9773-22591A07ECD0",
           "isolated": true
         }
       },
       "build": {
         "win32": {
           "icon": {
-            "stable": "app-icons/win32/mongodb-compass-logo-stable.ico",
-            "beta": "app-icons/win32/mongodb-compass-logo-beta.ico",
-            "dev": "app-icons/win32/mongodb-compass-logo-dev.ico"
+            "stable": "app-icons/win32/compass-fast.ico",
+            "beta": "app-icons/win32/compass-fast.ico",
+            "dev": "app-icons/win32/compass-fast.ico"
           },
-          "favicon_url": "https://compass.mongodb.com/favicon.ico",
-          "loading_gif": "app-icons/win32/mongodb-compass-installer-loading.gif",
+          "favicon_url": "https://raw.githubusercontent.com/ChiragM999/compass/main/packages/compass/app-icons/win32/compass-fast.ico",
+          "loading_gif": "app-icons/win32/compass-fast-loading.gif",
           "background": "app-icons/win32/background.jpg",
-          "banner": "app-icons/win32/banner.jpg"
+          "banner": "app-icons/win32/banner.jpg",
+          "setup_icon": "app-icons/win32/compass-fast.ico"
         },
         "darwin": {
           "icon": {
-            "stable": "app-icons/darwin/mongodb-compass-logo-stable.icns",
-            "beta": "app-icons/darwin/mongodb-compass-logo-beta.icns",
-            "dev": "app-icons/darwin/mongodb-compass-logo-dev.icns"
+            "stable": "app-icons/darwin/compass-fast.icns",
+            "beta": "app-icons/darwin/compass-fast.icns",
+            "dev": "app-icons/darwin/compass-fast.icns"
           },
           "dmg_background": "app-icons/darwin/background.png",
           "app_category_type": "public.app-category.productivity",
@@ -80,9 +82,9 @@
         },
         "linux": {
           "icon": {
-            "stable": "app-icons/linux/mongodb-compass-logo-stable.png",
-            "beta": "app-icons/linux/mongodb-compass-logo-beta.png",
-            "dev": "app-icons/linux/mongodb-compass-logo-dev.png"
+            "stable": "app-icons/linux/compass-fast.png",
+            "beta": "app-icons/linux/compass-fast.png",
+            "dev": "app-icons/linux/compass-fast.png"
           },
           "deb_section": "Databases",
           "rpm_categories": [
@@ -176,11 +178,10 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/mongodb-js/compass.git"
+    "url": "https://github.com/ChiragM999/compass.git"
   },
   "bugs": {
-    "url": "https://jira.mongodb.org/projects/COMPASS/issues",
-    "email": "compass@mongodb.com"
+    "url": "https://github.com/ChiragM999/compass/issues"
   },
   "dependencies": {
     "@mongodb-js/connection-string-policy": "^0.2.14",

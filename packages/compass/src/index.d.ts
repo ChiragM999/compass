@@ -24,11 +24,11 @@ declare module 'process' {
         HADRON_DISTRIBUTION:
           'compass' | 'compass-readonly' | 'compass-isolated';
         HADRON_PRODUCT:
-          'mongodb-compass' | 'mongodb-compass-readonly' | 'mongodb-isolated';
+          'compass-fast' | 'compass-fast-readonly' | 'compass-fast-isolated';
         HADRON_PRODUCT_NAME:
-          | 'MongoDB Compass'
-          | 'MongoDB Compass Readonly'
-          | 'MongoDB Compass Isolated Edition';
+          | 'Compass Fast'
+          | 'Compass Fast Readonly'
+          | 'Compass Fast Isolated Edition';
         HADRON_READONLY: 'true' | 'false';
         HADRON_ISOLATED: 'true' | 'false';
         HADRON_CHANNEL: 'stable' | 'beta' | 'dev';

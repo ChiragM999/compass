@@ -45,7 +45,6 @@ export function setupHadronDistribution() {
       HADRON_METRICS_SEGMENT_API_KEY:
         process.env.HADRON_METRICS_SEGMENT_API_KEY,
       HADRON_METRICS_SEGMENT_HOST: process.env.HADRON_METRICS_SEGMENT_HOST,
-      HADRON_AUTO_UPDATE_ENDPOINT: process.env.HADRON_AUTO_UPDATE_ENDPOINT,
     }).filter(([, val]) => !!val)
   );
 

@@ -30,7 +30,6 @@ import { utilityPortChannel } from '@mongodb-js/compass-events';
 import { setupProtocolHandlers } from './protocol-handling';
 import { setupTheme } from './theme';
 import type { AutoUpdateManagerState } from './auto-update-manager';
-import { CompassAutoUpdateManager } from './auto-update-manager';
 import { CompassLogging } from './logging';
 import { CompassTelemetry } from './telemetry';
 import { CompassWindowManager } from './window-manager';
@@ -180,7 +179,6 @@ class CompassApplication {
     this.setupUtilityProcesses();
     this.setupApplicationMenu();
     this.setupWindowManager();
-    this.setupAutoUpdate();
     this.trackApplicationLaunched(globalPreferences);
   }
 
@@ -298,13 +296,6 @@ class CompassApplication {
     if (process.platform === 'linux') {
       // Force GTK 3 on Linux (Workaround for https://github.com/electron/electron/issues/46538)
       app.commandLine.appendSwitch('gtk-version', '3');
-    }
-  }
-
-  private static setupAutoUpdate(): void {
-    // The official server would offer to replace this fork with stock Compass
-    if (process.env.HADRON_AUTO_UPDATE_ENDPOINT_OVERRIDE) {
-      void CompassAutoUpdateManager.init(this);
     }
   }
 

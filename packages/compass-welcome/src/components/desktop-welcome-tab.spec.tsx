@@ -19,7 +19,7 @@ const renderDesktopWelcomeTab = (
 describe('DesktopWelcomeTab', function () {
   it('renders with title', function () {
     renderDesktopWelcomeTab();
-    expect(screen.getByText('Welcome to MongoDB Compass')).to.exist;
+    expect(screen.getByText('Welcome to Compass Fast')).to.exist;
   });
 
   it('does not render create cluster button when enableCreatingNewConnections is false', function () {

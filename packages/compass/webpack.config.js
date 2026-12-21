@@ -248,7 +248,6 @@ module.exports = (_env, args) => {
     HADRON_READONLY: String(target.readonly),
     HADRON_ISOLATED: String(target.isolated),
     HADRON_CHANNEL: target.channel,
-    HADRON_AUTO_UPDATE_ENDPOINT: target.autoUpdateBaseUrl,
     // Optional env variables that will be set only by Evergreen CI for publicly
     // published releases
     HADRON_METRICS_INTERCOM_APP_ID: null,

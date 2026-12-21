@@ -21,16 +21,13 @@ function runUpdateExe(args: string[]): Promise<void> {
 }
 
 function getShortcutName() {
-  return process.env.HADRON_PRODUCT_NAME ?? 'MongoDB Compass';
+  return process.env.HADRON_PRODUCT_NAME ?? 'Compass Fast';
 }
 
 async function renameShortcuts(from: string, to: string) {
   const folders: string[] = [];
 
   if (process.env.APPDATA) {
-    // start menu shortcut
-    // NOTE: This includes the non-ideal "MongoDB Inc" folder name as opposed to
-    // "MongoDB".
     folders.push(
       path.join(
         process.env.APPDATA,
@@ -38,7 +35,7 @@ async function renameShortcuts(from: string, to: string) {
         'Windows',
         'Start Menu',
         'Programs',
-        'MongoDB Inc'
+        'ChiragM999'
       )
     );
   }

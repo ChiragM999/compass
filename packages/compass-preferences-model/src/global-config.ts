@@ -22,11 +22,11 @@ function getGlobalConfigPaths(): string[] {
   switch (process.platform) {
     case 'win32':
       paths.push(
-        path.resolve(process.execPath, '..', '..', 'mongodb-compass.cfg')
+        path.resolve(process.execPath, '..', '..', 'compass-fast.cfg')
       );
       break;
     default:
-      paths.push('/etc/mongodb-compass.conf');
+      paths.push('/etc/compass-fast.conf');
       break;
   }
   return paths;

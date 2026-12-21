@@ -135,7 +135,7 @@ export default function DesktopWelcomeTab() {
     <div className={welcomeTabStyles}>
       {activeConnectionIds.length ? <ConnectionPlug /> : <WelcomeTabImage />}
       <div>
-        <H3>Welcome to MongoDB Compass</H3>
+        <H3>Welcome to Compass Fast</H3>
         {!activeConnectionIds.length && enableCreatingNewConnections ? (
           <>
             <Body>To get started, connect to an existing server or</Body>

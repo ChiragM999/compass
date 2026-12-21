@@ -238,7 +238,7 @@ function spawnTarget(
 
 if (targets.desktop.enabled) {
   subProcesses.push(
-    spawnTarget('start', 'mongodb-compass', targets.desktop.args, 'desktop')
+    spawnTarget('start', 'compass-fast', targets.desktop.args, 'desktop')
   );
 }
 

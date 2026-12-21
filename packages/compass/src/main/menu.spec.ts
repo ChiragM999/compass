@@ -1,5 +1,4 @@
 import EventEmitter from 'node:events';
-import type { MenuItemConstructorOptions } from 'electron';
 import { BrowserWindow, ipcMain, Menu, app, dialog } from 'electron';
 import { expect } from 'chai';
 import sinon from 'sinon';
@@ -127,152 +126,9 @@ describe('CompassMenu', function () {
       }).not.to.throw();
     });
 
-    describe('manual update menu item', function () {
-      const bw = new BrowserWindow({ show: false });
-      beforeEach(() => {
-        App.emit('new-window', bw);
-      });
-      describe('darwin', () => {
-        beforeEach(function () {
-          if (process.platform !== 'darwin') this.skip();
-        });
-        describe('when the auto updater is in an idle state', () => {
-          it('displays `Checking for updates...` in the menu', () => {
-            const idleStates = [
-              AutoUpdateManagerStates.Initial,
-              AutoUpdateManagerStates.Disabled,
-              AutoUpdateManagerStates.UserPromptedManualCheck,
-              AutoUpdateManagerStates.CheckingForUpdatesForManualCheck,
-              AutoUpdateManagerStates.CheckingForUpdatesForAutomaticCheck,
-              AutoUpdateManagerStates.NoUpdateAvailable,
-              AutoUpdateManagerStates.UpdateAvailable,
-              AutoUpdateManagerStates.UpdateDismissed,
-              AutoUpdateManagerStates.DownloadingError,
-              AutoUpdateManagerStates.Restarting,
-              AutoUpdateManagerStates.OutdatedOperatingSystem,
-            ];
-            for (const state of idleStates) {
-              App.emit('auto-updater:new-state', state);
-              const menu = serializable(CompassMenu.getTemplate(bw.id));
-              const updateItem = (
-                menu[0].submenu as any
-              )?.[1] as MenuItemConstructorOptions;
-              expect(updateItem.label).to.equal('Check for updates…');
-            }
-          });
-        });
-
-        describe('when the auto updater is in an downloading an update', () => {
-          it('displays `Installing update...` in the menu', () => {
-            sinon.stub(process, 'platform').value('darwin');
-
-            const idleStates = [
-              AutoUpdateManagerStates.ManualDownload,
-              AutoUpdateManagerStates.DownloadingUpdate,
-            ];
-            for (const state of idleStates) {
-              App.emit('auto-updater:new-state', state);
-              const menu = serializable(CompassMenu.getTemplate(bw.id));
-              const updateItem = (
-                menu[0].submenu as any
-              )?.[1] as MenuItemConstructorOptions;
-              expect(updateItem.label).to.equal('Installing updates…');
-              expect(updateItem.enabled).to.be.false;
-            }
-          });
-        });
-
-        describe('when the auto updater is in ready for restart', () => {
-          it('displays `Restart` in the menu', () => {
-            sinon.stub(process, 'platform').value('darwin');
-
-            const idleStates = [
-              AutoUpdateManagerStates.PromptForRestart,
-              AutoUpdateManagerStates.RestartDismissed,
-            ];
-            for (const state of idleStates) {
-              App.emit('auto-updater:new-state', state);
-              const menu = serializable(CompassMenu.getTemplate(bw.id));
-              const updateItem = (
-                menu[0].submenu as any
-              )?.[1] as MenuItemConstructorOptions;
-              expect(updateItem.label).to.equal('Restart to Update');
-            }
-          });
-        });
-      });
-
-      for (const platform of ['linux', 'win32']) {
-        describe(platform, () => {
-          beforeEach(function () {
-            if (process.platform !== platform) this.skip();
-          });
-          describe('when the auto updater is in an idle state', () => {
-            it('displays `Checking for updates...` in the menu', () => {
-              const idleStates = [
-                AutoUpdateManagerStates.Initial,
-                AutoUpdateManagerStates.Disabled,
-                AutoUpdateManagerStates.UserPromptedManualCheck,
-                AutoUpdateManagerStates.CheckingForUpdatesForManualCheck,
-                AutoUpdateManagerStates.CheckingForUpdatesForAutomaticCheck,
-                AutoUpdateManagerStates.NoUpdateAvailable,
-                AutoUpdateManagerStates.UpdateAvailable,
-                AutoUpdateManagerStates.UpdateDismissed,
-                AutoUpdateManagerStates.DownloadingError,
-                AutoUpdateManagerStates.Restarting,
-                AutoUpdateManagerStates.OutdatedOperatingSystem,
-              ];
-              for (const state of idleStates) {
-                App.emit('auto-updater:new-state', state);
-                const menu = serializable(CompassMenu.getTemplate(bw.id));
-                const updateItem = (
-                  menu[3].submenu as any
-                )?.[8] as MenuItemConstructorOptions;
-                expect(updateItem.label).to.equal('Check for updates…');
-              }
-            });
-          });
-        });
-
-        describe('when the auto updater is in an downloading an update', () => {
-          it('displays `Installing update...` in the menu', () => {
-            sinon.stub(process, 'platform').value(platform);
-
-            const idleStates = [
-              AutoUpdateManagerStates.ManualDownload,
-              AutoUpdateManagerStates.DownloadingUpdate,
-            ];
-            for (const state of idleStates) {
-              App.emit('auto-updater:new-state', state);
-              const menu = serializable(CompassMenu.getTemplate(bw.id));
-              const updateItem = (
-                menu[3].submenu as any
-              )?.[8] as MenuItemConstructorOptions;
-              expect(updateItem.label).to.equal('Installing updates…');
-              expect(updateItem.enabled).to.be.false;
-            }
-          });
-        });
-
-        describe('when the auto updater is in ready for restart', () => {
-          it('displays `Restart` in the menu', () => {
-            sinon.stub(process, 'platform').value(platform);
-
-            const idleStates = [
-              AutoUpdateManagerStates.PromptForRestart,
-              AutoUpdateManagerStates.RestartDismissed,
-            ];
-            for (const state of idleStates) {
-              App.emit('auto-updater:new-state', state);
-              const menu = serializable(CompassMenu.getTemplate(bw.id));
-              const updateItem = (
-                menu[3].submenu as any
-              )?.[8] as MenuItemConstructorOptions;
-              expect(updateItem.label).to.equal('Restart to Update');
-            }
-          });
-        });
-      }
+    it('omits updates even with an endpoint override', function () {
+      const menu = JSON.stringify(serializable(CompassMenu.getTemplate(0)));
+      expect(menu).not.to.include('Check for updates');
     });
 
     it('should generate a menu template for darwin', function () {
@@ -282,7 +138,6 @@ describe('CompassMenu', function () {
           label: app.getName(),
           submenu: [
             { label: `About ${app.getName()}`, role: 'about' },
-            { label: 'Check for updates…' },
             { type: 'separator' },
             { label: '&Settings', accelerator: 'CmdOrCtrl+,' },
             { type: 'separator' },
