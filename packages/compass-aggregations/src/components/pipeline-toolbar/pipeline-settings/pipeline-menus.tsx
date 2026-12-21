@@ -1,3 +1,4 @@
+import { isCollationReady } from '../../../modules/collation-string';
 import React, { useMemo } from 'react';
 import { connect } from 'react-redux';
 import semver from 'semver';
@@ -83,10 +84,9 @@ const VIEWS_MIN_SERVER_VERSION = '3.4.0';
 const mapSaveMenuState = (state: RootState) => {
   return {
     pipelineName: state.name,
-    isCreateViewEnabled: semver.gte(
-      state.serverVersion,
-      VIEWS_MIN_SERVER_VERSION
-    ),
+    isCreateViewEnabled:
+      isCollationReady(state.collationString) &&
+      semver.gte(state.serverVersion, VIEWS_MIN_SERVER_VERSION),
   };
 };
 

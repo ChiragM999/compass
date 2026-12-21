@@ -1,9 +1,14 @@
 import React from 'react';
 import { connect } from 'react-redux';
 import { Resizable } from 're-resizable';
-import { css, spacing } from '@mongodb-js/compass-components';
+import {
+  css,
+  cx,
+  palette,
+  spacing,
+  useDarkMode,
+} from '@mongodb-js/compass-components';
 
-import { useSyncAssistantGlobalState } from '@mongodb-js/compass-assistant';
 import ResizeHandle from '../../resize-handle';
 import type { RootState } from '../../../modules';
 import {
@@ -16,7 +21,6 @@ import PipelineBuilderInputDocuments from '../../pipeline-builder-input-document
 import AddStage from '../../add-stage';
 import UseCaseDroppableArea from '../../use-case-droppable-area';
 import type { StageIdAndType } from '../../../modules/pipeline-builder/stage-editor';
-import { prettify } from '../../../modules/pipeline-builder/pipeline-parser/utils';
 import PipelineBuilderDndWrapper from './dnd-wrapper';
 import { SortableList } from './sortable-list';
 
@@ -26,6 +30,18 @@ const pipelineWorkspaceContainerStyles = css({
   paddingBottom: spacing[400],
   width: '100%',
   overflow: 'auto',
+});
+
+// The same colour as the workspace behind it. Only a scroll area with an opaque
+// background is scrolled by the compositor on screens that use subpixel text.
+// Without one, every scroll step repaints the area and sorts all painted
+// content into layers again
+const pipelineWorkspaceContainerLightStyles = css({
+  backgroundColor: palette.white,
+});
+
+const pipelineWorkspaceContainerDarkStyles = css({
+  backgroundColor: palette.black,
 });
 
 const pipelineWorkspaceStyles = css({
@@ -38,7 +54,6 @@ const pipelineWorkspaceStyles = css({
 
 export type PipelineBuilderUIWorkspaceProps = {
   stagesIdAndType: StageIdAndType[];
-  pipelineText: string;
   isSidePanelOpen: boolean;
   onStageMoveEnd: (from: number, to: number) => void;
   onStageAddAfterEnd: (after?: number) => void;
@@ -53,14 +68,12 @@ export const PipelineBuilderUIWorkspace: React.FunctionComponent<
   PipelineBuilderUIWorkspaceProps
 > = ({
   stagesIdAndType,
-  pipelineText,
   isSidePanelOpen,
   onStageMoveEnd,
   onStageAddAfterEnd,
   onUseCaseDropped,
 }) => {
-  useSyncAssistantGlobalState('currentPipeline', pipelineText);
-
+  const darkMode = useDarkMode();
   return (
     <PipelineBuilderDndWrapper
       stagesIdAndType={stagesIdAndType}
@@ -69,7 +82,12 @@ export const PipelineBuilderUIWorkspace: React.FunctionComponent<
     >
       <div
         data-testid="pipeline-builder-ui-workspace"
-        className={pipelineWorkspaceContainerStyles}
+        className={cx(
+          pipelineWorkspaceContainerStyles,
+          darkMode
+            ? pipelineWorkspaceContainerDarkStyles
+            : pipelineWorkspaceContainerLightStyles
+        )}
       >
         <div className={pipelineWorkspaceStyles}>
           <PipelineBuilderInputDocuments />
@@ -105,36 +123,9 @@ export const PipelineBuilderUIWorkspace: React.FunctionComponent<
   );
 };
 
-type Stage = {
-  disabled?: boolean;
-  syntaxError: Error | null;
-  stageOperator: string | null;
-  value: string | null;
-};
-
-// Exported for tests
-export function getPipelineTextFromStages(stages: Stage[]): string {
-  const nonEmptyStages = stages.filter(
-    (stage) =>
-      stage.stageOperator !== null && stage.value !== null && !stage.disabled
-  );
-  const code = `[${nonEmptyStages
-    .map((stage) => `{ ${stage.stageOperator}: ${stage.value} }`)
-    .join(',\n')}\n]`;
-
-  if (nonEmptyStages.some((stage) => stage.syntaxError)) {
-    return code;
-  }
-
-  return prettify(code);
-}
-
 const mapState = (state: RootState) => {
   return {
     stagesIdAndType: state.pipelineBuilder.stageEditor.stagesIdAndType,
-    pipelineText: getPipelineTextFromStages(
-      state.pipelineBuilder.stageEditor.stages
-    ),
     isSidePanelOpen: state.sidePanel.isPanelOpen,
   };
 };

@@ -1,3 +1,4 @@
+import { isCollationReady } from '../../modules/collation-string';
 import React from 'react';
 import { connect } from 'react-redux';
 import {
@@ -84,11 +85,14 @@ export default connect(
     const isMergeOrOutPipeline = isOutputStage(lastStage);
     const hasSyntaxErrors = getIsPipelineInvalidFromBuilderState(state, false);
     const isAIFetching = state.pipelineBuilder.aiPipeline.status === 'fetching';
+    const canExport =
+      !hasSyntaxErrors &&
+      !isAIFetching &&
+      isCollationReady(state.collationString);
     return {
-      isExportToLanguageEnabled: !hasSyntaxErrors && !isAIFetching,
+      isExportToLanguageEnabled: canExport,
       isMergeOrOutPipeline: isMergeOrOutPipeline,
-      isExportDataEnabled:
-        !isMergeOrOutPipeline && !hasSyntaxErrors && !isAIFetching,
+      isExportDataEnabled: !isMergeOrOutPipeline && canExport,
     };
   },
   {

@@ -137,12 +137,9 @@ function useGrabFocus<E extends HTMLElement>() {
   }, []);
 
   const returnFocus = useCallback(() => {
-    if (
-      returnElementRef.current &&
-      'focus' in returnElementRef &&
-      typeof returnElementRef.focus === 'function'
-    ) {
-      (returnElementRef.current as HTMLElement).focus();
+    const element = returnElementRef.current;
+    if (element && 'focus' in element && typeof element.focus === 'function') {
+      element.focus();
     }
   }, []);
 

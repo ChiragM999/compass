@@ -1,3 +1,4 @@
+import { isCollationReady } from '../../modules/collation-string';
 import React from 'react';
 import { connect } from 'react-redux';
 import {
@@ -18,6 +19,7 @@ import { countDocuments } from '../../modules/count-documents';
 type PipelinePaginationCountProps = {
   loading: boolean;
   count?: number;
+  disabled?: boolean;
   onCount: () => void;
   onRefresh: () => void;
 };
@@ -62,7 +64,7 @@ const StyledSpinner = ({ title }: { title: string }) => (
 
 export const PipelinePaginationCount: React.FunctionComponent<
   PipelinePaginationCountProps
-> = ({ loading, count, onCount, onRefresh }) => {
+> = ({ loading, count, disabled, onCount, onRefresh }) => {
   // User has clicked on the count results button. Show the count loader.
   if (loading && count === undefined) {
     return (
@@ -84,6 +86,7 @@ export const PipelinePaginationCount: React.FunctionComponent<
             aria-label="Refresh document count"
             title="Refresh document count"
             data-testid="pipeline-pagination-refresh-count-action"
+            disabled={disabled}
             onClick={onRefresh}
           >
             <Icon glyph="Refresh" />
@@ -104,7 +107,10 @@ export const PipelinePaginationCount: React.FunctionComponent<
             data-testid="pipeline-pagination-count-action"
             hideExternalIcon={true}
             className={countButtonStyles}
-            onClick={() => onCount()}
+            aria-disabled={disabled}
+            onClick={() => {
+              if (!disabled) onCount();
+            }}
           >
             count results
           </Link>
@@ -116,7 +122,11 @@ export const PipelinePaginationCount: React.FunctionComponent<
   );
 };
 
-const mapState = ({ countDocuments: { loading, count } }: RootState) => ({
+const mapState = ({
+  countDocuments: { loading, count },
+  collationString,
+}: RootState) => ({
+  disabled: !isCollationReady(collationString),
   loading,
   count,
 });

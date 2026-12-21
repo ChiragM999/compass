@@ -14,6 +14,7 @@ import {
   Icon,
 } from '@mongodb-js/compass-components';
 import { Document } from '@mongodb-js/compass-crud';
+import { VISIBLE_DOCUMENTS } from './stage-preview';
 
 import {
   refreshInputDocuments,
@@ -129,7 +130,11 @@ function PipelineBuilderInputDocuments({
             {documents.map((doc, i) => {
               return (
                 <KeylineCard key={i} className={documentContainerStyles}>
-                  <Document doc={doc} editable={false} />
+                  <Document
+                    doc={doc}
+                    editable={false}
+                    lazy={i >= VISIBLE_DOCUMENTS}
+                  />
                 </KeylineCard>
               );
             })}

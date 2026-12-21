@@ -190,7 +190,8 @@ const mapState = ({ collationString, maxTimeMS }: RootState) => ({
 });
 
 const mapDispatch = {
-  collationStringChanged,
+  collationStringChanged: (value: string) =>
+    collationStringChanged(value, { updatePreview: true }),
   maxTimeMSChanged,
 };
 const connector = connect(mapState, mapDispatch);

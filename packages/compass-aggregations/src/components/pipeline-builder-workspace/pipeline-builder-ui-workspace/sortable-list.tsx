@@ -29,9 +29,17 @@ type SortableItemProps = {
   id: number;
   index: number;
   type: StageIdAndType['type'];
+  isLast: boolean;
+  isListRenderedRef: React.RefObject<boolean>;
 };
 
-const SortableItem = ({ id, index, type }: SortableItemProps) => {
+const SortableItem = ({
+  id,
+  index,
+  type,
+  isLast,
+  isListRenderedRef,
+}: SortableItemProps) => {
   const { setNodeRef, transform, transition, listeners, isDragging } =
     useSortable({
       id: id + 1,
@@ -39,21 +47,20 @@ const SortableItem = ({ id, index, type }: SortableItemProps) => {
 
   const containerRef = useRef<HTMLDivElement | null>(null);
 
-  // When the list is initially rendered, it ideally should scroll to the last
-  // stage/wizard. There is a bug in Chromium preventing this from happening
-  // (with smooth behavior). One potential workaround is to change the behavior
-  // to 'auto' or remove it altogether, which resolves the issue but sacrifices
-  // the smooth animation. Despite this, we have decided to keep the current
-  // configuration as the previous behavior remains unchanged.
-  // https://stackoverflow.com/a/63563437
+  // A stage that is added scrolls into view. When the whole list is rendered,
+  // it only jumps to the last one: scrolling there would render every stage on
+  // the way
+  const shouldJumpRef = useRef(isLast);
   useEffect(() => {
-    if (containerRef.current) {
-      containerRef.current.scrollIntoView({
+    if (isListRenderedRef.current) {
+      containerRef.current?.scrollIntoView({
         behavior: 'smooth',
         block: 'center',
       });
+    } else if (shouldJumpRef.current) {
+      containerRef.current?.scrollIntoView({ block: 'center' });
     }
-  }, []);
+  }, [isListRenderedRef]);
 
   const style = {
     transform: cssDndKit.Transform.toString(transform),
@@ -94,6 +101,12 @@ export const SortableList = ({
   // be sorted in the same order in which the items are rendered.
   const items = stagesIdAndType.map(({ id }) => id + 1);
 
+  // Effects of the items run before this one
+  const isListRenderedRef = useRef(false);
+  useEffect(() => {
+    isListRenderedRef.current = true;
+  }, []);
+
   return (
     <SortableContext items={items} strategy={verticalListSortingStrategy}>
       {stagesIdAndType.map(({ id, type }, index) => (
@@ -105,7 +118,13 @@ export const SortableList = ({
               onAddStage={() => onStageAddAfterEnd(index - 1)}
             />
           </UseCaseDroppableArea>
-          <SortableItem id={id} index={index} type={type} />
+          <SortableItem
+            id={id}
+            index={index}
+            type={type}
+            isLast={index === stagesIdAndType.length - 1}
+            isListRenderedRef={isListRenderedRef}
+          />
         </React.Fragment>
       ))}
     </SortableContext>

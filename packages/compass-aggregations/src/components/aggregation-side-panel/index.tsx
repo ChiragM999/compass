@@ -84,8 +84,12 @@ export const AggregationSidePanel = ({
   const darkMode = useDarkMode();
 
   const filteredUseCases = useMemo(() => {
+    const search = searchText.toLowerCase();
     return STAGE_WIZARD_USE_CASES.filter(({ title, stageOperator }) => {
-      return title.includes(searchText) || stageOperator.includes(searchText);
+      return (
+        title.toLowerCase().includes(search) ||
+        stageOperator.toLowerCase().includes(search)
+      );
     }).map(({ id, title, stageOperator }) => ({ id, title, stageOperator }));
   }, [searchText]);
 

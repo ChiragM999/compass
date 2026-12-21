@@ -33,7 +33,7 @@ import LoadingOverlay from '../loading-overlay';
 import type { StoreStage } from '../../modules/pipeline-builder/stage-editor';
 import {
   getIndexOfFirstStageWithServerError,
-  getPipelineStringForStage,
+  getStagePipelineForAnalysis,
 } from '../../modules/pipeline-builder/stage-editor';
 import type { StagePreviewMetadata } from '../../utils/search-score-injection';
 
@@ -116,6 +116,10 @@ const previewBodyStyles = css({
   height: '100%',
 });
 
+// Fit side by side in most windows. These are part of the preview right away,
+// the others are rendered when they are scrolled to
+export const VISIBLE_DOCUMENTS = 3;
+
 const documentsStyles = css({
   gap: spacing[200],
   display: 'flex',
@@ -159,7 +163,8 @@ type StagePreviewProps = {
   shouldRenderStage: boolean;
   searchIndexes: SearchIndex[];
   serverErrorStageIdx: number | null;
-  pipeline: string | null;
+  pipeline?: string | null;
+  getPipelineForAnalysis?: (index: number) => string;
 };
 
 function StagePreviewBody({
@@ -174,6 +179,7 @@ function StagePreviewBody({
   searchIndexes,
   serverErrorStageIdx,
   pipeline,
+  getPipelineForAnalysis,
 }: StagePreviewProps) {
   const searchIndexName = useSearchIndexNameFromStage(
     stageOperator,
@@ -196,11 +202,18 @@ function StagePreviewBody({
       stageMetadata
     );
     interpretAnalyzeOutput({
-      pipeline: pipeline ?? '',
+      pipeline: getPipelineForAnalysis?.(index) ?? pipeline ?? '',
       output,
       documentCount,
     });
-  }, [interpretAnalyzeOutput, documents, stageMetadata, pipeline]);
+  }, [
+    interpretAnalyzeOutput,
+    documents,
+    stageMetadata,
+    index,
+    pipeline,
+    getPipelineForAnalysis,
+  ]);
 
   const handleDiagnoseSearchStage = useCallback(() => {
     diagnoseSearchStage?.({
@@ -297,7 +310,11 @@ function StagePreviewBody({
             />
           )}
           <div className={documentStyles}>
-            <Document doc={doc} editable={false} />
+            <Document
+              doc={doc}
+              editable={false}
+              lazy={i >= VISIBLE_DOCUMENTS}
+            />
           </div>
         </KeylineCard>
       );
@@ -366,39 +383,36 @@ export function StagePreview(props: StagePreviewProps) {
   );
 }
 
-export default connect((state: RootState, ownProps: { index: number }) => {
-  const stage = state.pipelineBuilder.stageEditor.stages[
-    ownProps.index
-  ] as StoreStage;
-  const isMissingAtlasOnlyStageSupport = isMissingAtlasStageSupport(
-    state.env,
-    stage.stageOperator,
-    stage.serverError
-  );
-
-  const shouldRenderStage = Boolean(
-    !stage.disabled && !stage.syntaxError && !stage.syntaxError && stage.value
-  );
-
-  const pipeline = getPipelineStringForStage(
-    state.pipelineBuilder.stageEditor.stages,
-    ownProps.index
-  );
-
-  return {
-    isLoading: stage.loading,
-    isDisabled: stage.disabled,
-    stageOperator: stage.stageOperator,
-    stageValue: stage.value,
-    shouldRenderStage,
-    documents: stage.previewDocs,
-    stageMetadata: stage.stageMetadata,
-    isMissingAtlasOnlyStageSupport: !!isMissingAtlasOnlyStageSupport,
-    searchIndexes: state.searchIndexes.indexes,
-    serverErrorStageIdx: getIndexOfFirstStageWithServerError(
-      state.pipelineBuilder.stageEditor.stages,
+export default connect(
+  (state: RootState, ownProps: { index: number }) => {
+    const stage = state.pipelineBuilder.stageEditor.stages[
       ownProps.index
-    ),
-    pipeline,
-  };
-})(StagePreview);
+    ] as StoreStage;
+    const isMissingAtlasOnlyStageSupport = isMissingAtlasStageSupport(
+      state.env,
+      stage.stageOperator,
+      stage.serverError
+    );
+
+    const shouldRenderStage = Boolean(
+      !stage.disabled && !stage.syntaxError && !stage.syntaxError && stage.value
+    );
+
+    return {
+      isLoading: stage.loading,
+      isDisabled: stage.disabled,
+      stageOperator: stage.stageOperator,
+      stageValue: stage.value,
+      shouldRenderStage,
+      documents: stage.previewDocs,
+      stageMetadata: stage.stageMetadata,
+      isMissingAtlasOnlyStageSupport: !!isMissingAtlasOnlyStageSupport,
+      searchIndexes: state.searchIndexes.indexes,
+      serverErrorStageIdx: getIndexOfFirstStageWithServerError(
+        state.pipelineBuilder.stageEditor.stages,
+        ownProps.index
+      ),
+    };
+  },
+  { getPipelineForAnalysis: getStagePipelineForAnalysis }
+)(StagePreview);

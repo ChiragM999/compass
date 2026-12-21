@@ -1,3 +1,4 @@
+import { isCollationReady } from '../../../modules/collation-string';
 import React, { useCallback, useMemo } from 'react';
 import { connect } from 'react-redux';
 import {
@@ -96,23 +97,28 @@ export const PipelineActions: React.FunctionComponent<PipelineActionsProps> = ({
 
   const explainActions = useMemo(
     (): MenuAction<ExplainMode>[] => [
-      {
-        action: 'interpret',
-        label: 'Interpret',
-        icon: isInterpretLoading ? (
-          <SpinLoader title="Loading interpret" />
-        ) : (
-          'Sparkle'
-        ),
-        isDisabled: !isAssistantEnabled || hasSearchStage || isInterpretLoading,
-        disabledDescription: isInterpretLoading
-          ? 'Interpret in progress'
-          : hasSearchStage
-            ? 'Not supported for this query'
-            : !isAssistantEnabled
-              ? 'Assistant is not available'
-              : undefined,
-      },
+      ...(process.env.COMPASS_DISABLE_AI === '1'
+        ? []
+        : ([
+            {
+              action: 'interpret',
+              label: 'Interpret',
+              icon: isInterpretLoading ? (
+                <SpinLoader title="Loading interpret" />
+              ) : (
+                'Sparkle'
+              ),
+              isDisabled:
+                !isAssistantEnabled || hasSearchStage || isInterpretLoading,
+              disabledDescription: isInterpretLoading
+                ? 'Interpret in progress'
+                : hasSearchStage
+                  ? 'Not supported for this query'
+                  : !isAssistantEnabled
+                    ? 'Assistant is not available'
+                    : undefined,
+            },
+          ] satisfies MenuAction<ExplainMode>[])),
       {
         action: 'visual-tree',
         label: 'Visual tree',
@@ -250,9 +256,11 @@ const mapState = (state: RootState) => {
   const isBuilderView = state.workspace === 'builder';
   const isAIFetching = state.pipelineBuilder.aiPipeline.status === 'fetching';
 
+  const cannotExecute =
+    hasSyntaxErrors || isAIFetching || !isCollationReady(state.collationString);
   return {
-    isRunButtonDisabled: hasSyntaxErrors || isAIFetching,
-    isExplainButtonDisabled: hasSyntaxErrors || isAIFetching,
+    isRunButtonDisabled: cannotExecute,
+    isExplainButtonDisabled: cannotExecute,
     showAIEntry:
       !state.pipelineBuilder.aiPipeline.isInputVisible &&
       resultPipeline.length > 0 &&

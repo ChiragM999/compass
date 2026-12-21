@@ -30,7 +30,7 @@ import {
 import {
   collapsePreviewDocsForStage,
   expandPreviewDocsForStage,
-  getPipelineStringForStage,
+  getStagePipelineForAnalysis,
 } from '../../modules/pipeline-builder/stage-editor';
 import type { StoreStage } from '../../modules/pipeline-builder/stage-editor';
 import { disableFocusMode } from '../../modules/focus-mode';
@@ -111,6 +111,7 @@ type FocusModePreviewProps = {
   stageValue?: string | null;
   stageMetadata?: StagePreviewMetadata | null;
   pipeline?: string | null;
+  getPipelineForAnalysis?: (index: number) => string;
   isMissingAtlasOnlyStageSupport?: boolean;
   showSearchIndexStaleResultsBanner?: boolean;
   searchIndexName?: string | null;
@@ -283,6 +284,8 @@ export const OutputPreview = (props: Omit<FocusModePreviewProps, 'title'>) => {
     stageValue,
     stageMetadata = null,
     pipeline = null,
+    getPipelineForAnalysis,
+    stageIndex,
     documents,
   } = props;
   const searchIndexBannerProps = useSearchIndexBannerProps(props);
@@ -318,9 +321,13 @@ export const OutputPreview = (props: Omit<FocusModePreviewProps, 'title'>) => {
       documents ?? [],
       stageMetadata
     );
+    const pipelineSource =
+      stageIndex === undefined
+        ? pipeline
+        : (getPipelineForAnalysis?.(stageIndex) ?? pipeline);
     onCloseFocusMode?.();
     interpretAnalyzeOutput({
-      pipeline: pipeline ?? '',
+      pipeline: pipelineSource ?? '',
       output,
       documentCount,
     });
@@ -329,6 +336,8 @@ export const OutputPreview = (props: Omit<FocusModePreviewProps, 'title'>) => {
     documents,
     stageMetadata,
     pipeline,
+    stageIndex,
+    getPipelineForAnalysis,
     onCloseFocusMode,
   ]);
 
@@ -440,8 +449,6 @@ export const FocusModeStageOutput = connect(
       stage.serverError
     );
 
-    const pipeline = getPipelineStringForStage(stages, stageIndex);
-
     return {
       isLoading: stage.loading,
       documents: stage.previewDocs,
@@ -449,7 +456,6 @@ export const FocusModeStageOutput = connect(
       stageOperator: stage.stageOperator,
       stageValue: stage.value,
       stageMetadata: stage.stageMetadata,
-      pipeline,
       isMissingAtlasOnlyStageSupport,
       searchIndexes: searchIndexes.indexes,
     };
@@ -458,5 +464,6 @@ export const FocusModeStageOutput = connect(
     onExpand: expandPreviewDocsForStage,
     onCollapse: collapsePreviewDocsForStage,
     onCloseFocusMode: disableFocusMode,
+    getPipelineForAnalysis: getStagePipelineForAnalysis,
   }
 )(OutputPreview);

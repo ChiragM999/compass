@@ -157,17 +157,24 @@ const formContainerStyles = css({
   maxWidth: '1000px',
 });
 
+function notifyMatchChange(
+  changedGroup: MatchGroup,
+  onChange: WizardComponentProps['onChange']
+) {
+  try {
+    const matchStage = mapMatchFormStateToMatchStage(changedGroup);
+    onChange(toJSString(matchStage) || '', null);
+  } catch (error) {
+    onChange('{}', error as Error);
+  }
+}
+
 const MatchForm = ({ fields, onChange }: WizardComponentProps) => {
   const [matchGroup, setMatchGroup] = useState<MatchGroup>(createGroup());
 
   const handleGroupChange = (changedGroup: MatchGroup) => {
     setMatchGroup(changedGroup);
-    try {
-      const matchStage = mapMatchFormStateToMatchStage(changedGroup);
-      onChange(toJSString(matchStage) || '', null);
-    } catch (error) {
-      onChange('{}', error as Error);
-    }
+    notifyMatchChange(changedGroup, onChange);
   };
 
   return (

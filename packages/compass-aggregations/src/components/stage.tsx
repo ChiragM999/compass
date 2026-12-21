@@ -1,4 +1,4 @@
-import React, { useCallback, useRef } from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import { connect } from 'react-redux';
 import { Resizable } from 're-resizable';
 
@@ -9,6 +9,7 @@ import {
   spacing,
   palette,
   rafraf,
+  RenderInView,
 } from '@mongodb-js/compass-components';
 
 import type { EditorRef } from '@mongodb-js/compass-editor';
@@ -30,6 +31,9 @@ const stageStyles = css({
   flexDirection: 'column',
   alignItems: 'stretch',
   overflow: 'hidden', // this is so that the top left red border corner does not get cut off when there's a server error
+  // For every box it paints, the browser looks for a layer to join among all
+  // earlier ones. A group of its own ends that search at the edge of the card
+  willChange: 'opacity',
 });
 
 const stageWarningStyles = css({
@@ -130,6 +134,9 @@ function ResizableEditor({
 
 const DEFAULT_OPACITY = 0.6;
 
+// Height of a stage with a short value, taller ones are measured once rendered
+const ESTIMATED_CONTENT_HEIGHT = 246;
+
 export type StageProps = SortableProps & {
   index: number;
   isEnabled: boolean;
@@ -152,6 +159,13 @@ function Stage({
 }: StageProps) {
   const editorRef = useRef<EditorRef>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+
+  // The undo history, the selection and the width only exist in the rendered
+  // editor, so a stage that was used once is never unmounted by scrolling
+  const [wasUsed, setWasUsed] = useState(false);
+  const onUse = useCallback(() => {
+    setWasUsed(true);
+  }, []);
 
   const opacity = isEnabled ? 1 : DEFAULT_OPACITY;
 
@@ -194,18 +208,30 @@ function Stage({
         {isExpanded && (
           <div style={{ opacity }} className={stageContentWithBannerStyles}>
             {showRerankFirstStageBanner && <RerankFirstStageBanner />}
-            <div className={stageContentStyles}>
-              <ResizableEditor
-                index={index}
-                isAutoPreviewing={isAutoPreviewing}
-                editorRef={editorRef}
-              />
-              {isAutoPreviewing && (
-                <div className={stagePreviewContainerStyles}>
-                  <StagePreview index={index} />
+            <RenderInView
+              estimatedHeight={ESTIMATED_CONTENT_HEIGHT}
+              keepRendered={wasUsed}
+              renderAhead
+            >
+              {() => (
+                <div
+                  className={stageContentStyles}
+                  onFocusCapture={onUse}
+                  onMouseDownCapture={onUse}
+                >
+                  <ResizableEditor
+                    index={index}
+                    isAutoPreviewing={isAutoPreviewing}
+                    editorRef={editorRef}
+                  />
+                  {isAutoPreviewing && (
+                    <div className={stagePreviewContainerStyles}>
+                      <StagePreview index={index} />
+                    </div>
+                  )}
                 </div>
               )}
-            </div>
+            </RenderInView>
           </div>
         )}
       </KeylineCard>

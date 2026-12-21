@@ -172,7 +172,7 @@ export const PipelineEditor: React.FunctionComponent<PipelineEditorProps> = ({
   const annotations: Annotation[] = useMemo(() => {
     return syntaxErrors
       .map((error) => {
-        if (!error.loc || !error.loc.index) {
+        if (error.loc?.index === undefined) {
           return null;
         }
         return {

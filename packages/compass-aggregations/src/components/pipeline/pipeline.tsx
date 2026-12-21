@@ -5,6 +5,7 @@ import {
   css,
 } from '@mongodb-js/compass-components';
 import { usePreference } from '@mongodb-js/compass-preferences-model/provider';
+import { useIsVisibleWorkspaceTab } from '@mongodb-js/compass-workspaces/provider';
 
 import { VIEW_PIPELINE_UTILS } from '@mongodb-js/mongodb-constants';
 import Settings from '../settings';
@@ -111,9 +112,11 @@ const Pipeline: React.FC<PipelineProps> = ({
     ? isViewVersionSearchCompatible
     : isSearchIndexesSupported;
 
+  const isVisible = useIsVisibleWorkspaceTab();
+
   // Manage search indexes polling based on pipeline content
   useEffect(() => {
-    if (!enableAtlasSearchIndexes || !isSearchIndexesReadable) {
+    if (!enableAtlasSearchIndexes || !isSearchIndexesReadable || !isVisible) {
       return;
     }
 
@@ -128,6 +131,7 @@ const Pipeline: React.FC<PipelineProps> = ({
     enableAtlasSearchIndexes,
     hasSearchStage,
     isSearchIndexesReadable,
+    isVisible,
     startPollingSearchIndexes,
     stopPollingSearchIndexes,
   ]);
