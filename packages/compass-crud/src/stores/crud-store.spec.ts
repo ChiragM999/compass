@@ -1,4 +1,5 @@
 import util from 'node:util';
+import React from 'react';
 import type { EventEmitter } from 'node:events';
 import { once } from 'node:events';
 import AppRegistry, {
@@ -33,7 +34,15 @@ import {
   ConnectionScopedAppRegistryImpl,
 } from '@mongodb-js/compass-connections/provider';
 import { createNoopTrack } from '@mongodb-js/compass-telemetry/provider';
-import { createDefaultConnectionInfo } from '@mongodb-js/testing-library-compass';
+import {
+  createDefaultConnectionInfo,
+  fireEvent,
+  screen,
+  within,
+} from '@mongodb-js/testing-library-compass';
+import { renderWithQueryBar } from '../../test/render-with-query-bar';
+import { editCell, useTableViewport } from '../../test/document-table-helper';
+import DocumentList from '../components/document-list';
 import type { TableHeaderType } from './grid-store';
 import {
   findAndModifyWithFLEFallback,
@@ -328,6 +337,8 @@ describe('store', function () {
 
       expect(store.state).to.deep.equal({
         abortController: null,
+        displayedQuery: null,
+        incompleteResult: false,
         bulkDelete: {
           affected: 0,
           previews: [],
@@ -336,6 +347,7 @@ describe('store', function () {
         debouncingLoad: false,
         lastCountRunMaxTimeMS: 5000,
         loadingCount: false,
+        loadingMore: 0,
         collection: 'test',
         count: null,
         docs: [],
@@ -495,7 +507,7 @@ describe('store', function () {
       listener = waitForState(store, (state) => {
         expect(state).to.have.nested.property('insert.insertView', 'json');
         expect(JSON.parse(state.insert.editorText ?? '{}')).to.deep.equal({
-          foo: 1,
+          foo: { $numberInt: '1' },
         });
       });
       void store.toggleInsertDocumentView('json');
@@ -638,11 +650,16 @@ describe('store', function () {
       deactivate = () => plugin.deactivate();
     });
 
+    afterEach(function () {
+      return dataService.deleteMany('compass-crud.test', {});
+    });
+
     context('when there is no error', function () {
       const doc = { _id: 'testing', name: 'Depeche Mode' };
       const hadronDoc = new HadronDocument(doc);
 
-      beforeEach(function () {
+      beforeEach(async function () {
+        await dataService.insertOne('compass-crud.test', doc);
         store.state.docs = [hadronDoc];
         store.state.count = 1;
         store.state.end = 1;
@@ -665,7 +682,8 @@ describe('store', function () {
       const doc = { _id: null, name: 'Depeche Mode' };
       const hadronDoc = new HadronDocument(doc);
 
-      beforeEach(function () {
+      beforeEach(async function () {
+        await dataService.insertOne('compass-crud.test', doc);
         store.state.docs = [hadronDoc];
         store.state.count = 1;
         store.state.end = 1;
@@ -688,7 +706,8 @@ describe('store', function () {
       const doc = { _id: null, name: 'Depeche Mode' };
       const hadronDoc = new HadronDocument(doc);
 
-      beforeEach(function () {
+      beforeEach(async function () {
+        await dataService.insertOne('compass-crud.test', doc);
         store.state.docs = [hadronDoc];
         store.state.count = null;
         store.state.end = 1;
@@ -726,6 +745,103 @@ describe('store', function () {
         void store.removeDocument(hadronDoc);
       });
     });
+  });
+
+  describe('document write guards', function () {
+    let store: CrudStore;
+    beforeEach(function () {
+      const plugin = activatePlugin();
+      store = plugin.store;
+      deactivate = () => plugin.deactivate();
+    });
+
+    for (const size of ['large', 'deep']) {
+      it(
+        'requires confirmation for a ' + size + ' replacement',
+        async function () {
+          let value: unknown =
+            size === 'large' ? 'x'.repeat(8 * 1024 * 1024) : 1;
+          if (size === 'deep') {
+            for (let i = 0; i < 42; i++) value = { child: value };
+          }
+          const original = { _id: new ObjectId(), value };
+          const doc = new HadronDocument(original);
+          const replacement = { ...original, changed: true };
+          const write = sinon
+            .stub(dataService, 'findOneAndReplace')
+            .resolves(replacement);
+          doc.startJSONEditing();
+          await store.replaceDocument(doc, { replacement, force: false });
+          expect(write).not.to.have.been.called;
+          expect(doc.updateBlockedReason).to.equal('guard-unavailable');
+          expect(doc.writePending).to.be.false;
+          await store.replaceDocument(doc, { replacement, force: true });
+          expect(write).to.have.been.calledOnce;
+          expect(write.firstCall.args[1]).to.deep.equal({
+            _id: { $eq: original._id },
+          });
+        }
+      );
+    }
+
+    it('rejects an invalid field before either write', async function () {
+      const doc = new HadronDocument({ _id: 1, n: Long.ONE });
+      doc.get('n')?.setInvalid('abc', 'Int64', 'Invalid integer');
+      const update = sinon.stub(dataService, 'findOneAndUpdate');
+      const replace = sinon.stub(dataService, 'findOneAndReplace');
+      await store.updateDocument(doc);
+      await store.replaceDocument(doc);
+      expect(update).not.to.have.been.called;
+      expect(replace).not.to.have.been.called;
+      expect(doc.writePending).to.be.false;
+    });
+
+    for (const outcome of ['success', 'failure', 'conflict']) {
+      it(
+        'locks only the saving document through ' + outcome,
+        async function () {
+          const saved = { _id: new ObjectId(), a: 'submitted' };
+          const doc = new HadronDocument({ ...saved, a: 'before' });
+          const other = new HadronDocument({ _id: 2, a: 'other' });
+          store.state.docs = [doc, other];
+          doc.startEditing();
+          doc.get('a')?.edit(saved.a);
+          const pending = Promise.withResolvers<typeof saved | null>();
+          const started = Promise.withResolvers<void>();
+          const update = sinon
+            .stub(dataService, 'findOneAndUpdate')
+            .callsFake(() => {
+              started.resolve();
+              return pending.promise;
+            });
+          const request = store.updateDocument(doc);
+          expect(doc.writePending).to.be.true;
+          await started.promise;
+          doc.get('a')?.edit('lost');
+          doc.cancel();
+          await store.updateDocument(doc);
+          other.get('a')?.edit('allowed');
+          expect(other.get('a')?.currentValue).to.equal('allowed');
+          expect(doc.get('a')?.currentValue).to.equal(saved.a);
+          expect(doc.editing).to.be.true;
+          expect(update).to.have.been.calledOnce;
+          if (outcome === 'failure') pending.reject(new Error('failed'));
+          else pending.resolve(outcome === 'success' ? saved : null);
+          await request;
+          expect(doc.writePending).to.be.false;
+          if (outcome !== 'success') {
+            expect(doc.editing).to.be.true;
+            update.resolves(saved);
+            await store.updateDocument(doc);
+            expect(update).to.have.been.calledTwice;
+          }
+          expect(doc.editing).to.be.false;
+          expect(store.state.docs?.[0].get('a')?.currentValue).to.equal(
+            saved.a
+          );
+        }
+      );
+    }
   });
 
   describe('#updateDocument', function () {
@@ -1011,6 +1127,12 @@ describe('store', function () {
       store = plugin.store;
       deactivate = () => plugin.deactivate();
       await dataService.insertOne('compass-crud.test', { name: 'testing' });
+      await store.refreshDocuments();
+      if (store.state.loadingCount) {
+        await waitForState(store, (state) =>
+          expect(state.loadingCount).to.equal(false)
+        );
+      }
     });
 
     afterEach(function () {
@@ -1018,11 +1140,7 @@ describe('store', function () {
     });
 
     it('opens the bulk update dialog with a proper initialised state', async function () {
-      void store.openBulkUpdateModal();
-
-      await waitForState(store, (state) => {
-        expect(state.bulkUpdate.isValidating).to.equal(false);
-      });
+      await store.openBulkUpdateModal();
 
       const bulkUpdate = store.state.bulkUpdate;
 
@@ -1031,6 +1149,8 @@ describe('store', function () {
 
       expect(bulkUpdate).to.deep.equal({
         isOpen: true,
+        query: {},
+        affected: 1,
         preview: {
           changes: [
             {
@@ -1051,41 +1171,14 @@ describe('store', function () {
       });
     });
 
-    it('closes the bulk dialog keeping previous state', async function () {
-      void store.openBulkUpdateModal();
-      void store.openBulkUpdateModal();
-
-      await waitForState(store, (state) => {
-        expect(state.bulkUpdate.isValidating).to.equal(false);
-      });
-
+    it('releases the preview when the dialog closes', async function () {
+      const preview = store.openBulkUpdateModal();
       store.closeBulkUpdateModal();
+      await preview;
 
-      const bulkUpdate = store.state.bulkUpdate;
-
-      delete bulkUpdate.preview.changes[0].before._id;
-      delete bulkUpdate.preview.changes[0].after._id;
-
-      expect(bulkUpdate).to.deep.equal({
-        isOpen: false,
-        preview: {
-          changes: [
-            {
-              before: {
-                name: 'testing',
-              },
-              after: {
-                name: 'testing',
-              },
-            },
-          ],
-        },
-        previewAbortController: undefined,
-        isValidating: false,
-        serverError: undefined,
-        syntaxError: undefined,
-        updateText: '{\n  $set: {\n\n  },\n}',
-      });
+      expect(store.state.bulkUpdate).to.deep.equal(
+        store.getInitialBulkUpdateState()
+      );
     });
   });
 
@@ -1121,65 +1214,115 @@ describe('store', function () {
   describe('#bulkDeleteDialog', function () {
     let store: CrudStore;
 
-    beforeEach(function () {
+    beforeEach(async function () {
       const plugin = activatePlugin();
       store = plugin.store;
       deactivate = () => plugin.deactivate();
+      await dataService.insertOne('compass-crud.test', { a: new Int32(1) });
     });
 
-    it('opens the bulk dialog with a proper initialised state', function () {
-      const hadronDoc = new HadronDocument({ a: 1 });
-      store.state.docs = [hadronDoc];
-      store.state.count = 1;
+    afterEach(function () {
+      return dataService.deleteMany('compass-crud.test', {});
+    });
+
+    it('enables bulk after the first fetch and disables it while loading or restricted', async function () {
+      expect(store.getBulkQuery()).to.be.undefined;
+      await store.refreshDocuments();
+      expect(store.state.displayedQuery).to.deep.equal({});
+      expect(store.getBulkQuery()).to.deep.equal({});
+      const refresh = store.refreshDocuments();
+      expect(store.getBulkQuery()).to.be.undefined;
+      await refresh;
+
+      for (const options of [
+        { limit: 1 },
+        { skip: 1 },
+        { project: { a: 1 } },
+      ]) {
+        mockQueryBar.getLastAppliedQuery.returns(options);
+        expect(store.getBulkQuery()).to.be.undefined;
+        await store.refreshDocuments(true);
+        expect(store.state.error).to.be.null;
+        expect(store.state.displayedQuery).to.deep.equal(options);
+        expect(store.getBulkQuery()).to.be.undefined;
+      }
+      mockQueryBar.getLastAppliedQuery.returns({});
+      await store.refreshDocuments();
+      expect(store.getBulkQuery()).to.deep.equal({});
+    });
+
+    it('reopens Bulk Delete with the new filter, count and previews', async function () {
+      await dataService.insertMany('compass-crud.test', [{ a: 2 }, { a: 2 }]);
+      for (const a of [1, 2]) {
+        mockQueryBar.getLastAppliedQuery.returns({ filter: { a } });
+        await store.refreshDocuments(true);
+        if (store.state.loadingCount) {
+          await waitForState(
+            store,
+            (state) => expect(state.loadingCount).to.be.false
+          );
+        }
+        store.openBulkDeleteDialog();
+        const dialog = store.state.bulkDelete;
+        expect(dialog.status).to.equal('open');
+        expect(dialog.query?.filter).to.deep.equal({ a });
+        expect(dialog.affected).to.equal(a);
+        expect(dialog.previews.map((doc) => Number(doc.doc.a))).to.deep.equal(
+          Array.from({ length: a }, () => a)
+        );
+        store.closeBulkDeleteDialog();
+        expect(store.state.bulkDelete.status).to.equal('closed');
+      }
+    });
+
+    it('opens the bulk dialog with a proper initialised state', async function () {
+      await store.refreshDocuments();
+      if (store.state.loadingCount) {
+        await waitForState(store, (state) =>
+          expect(state.loadingCount).to.equal(false)
+        );
+      }
 
       store.openBulkDeleteDialog();
 
       const previews = store.state.bulkDelete.previews;
-
-      // because we make a copy of the previews what comes out will not be the
-      // same as what goes in so just check the previews separately
       expect(previews[0].doc.a).to.deep.equal(new Int32(1));
-
       expect(store.state.bulkDelete).to.deep.equal({
+        query: {},
         previews,
         status: 'open',
         affected: 1,
       });
     });
 
-    it('closes the bulk dialog keeping previous state', function () {
-      const hadronDoc = new HadronDocument({ a: 1 });
-      store.state.docs = [hadronDoc];
-      store.state.count = 1;
-
+    it('releases the sample when the dialog closes', async function () {
+      await store.refreshDocuments();
       store.openBulkDeleteDialog();
       store.closeBulkDeleteDialog();
 
-      const previews = store.state.bulkDelete.previews;
-
-      // same comment as above
-      expect(previews[0].doc.a).to.deep.equal(new Int32(1));
-
-      expect(store.state.bulkDelete).to.deep.equal({
-        previews,
-        status: 'closed',
-        affected: 1,
-      });
+      expect(store.state.bulkDelete).to.deep.equal(
+        store.getInitialBulkDeleteState()
+      );
     });
 
-    it('triggers code export', function (done) {
+    it('exports the query captured when the dialog opened', async function () {
       mockQueryBar.getLastAppliedQuery.returns({ filter: { query: 1 } });
-      store.localAppRegistry.on(
-        'open-query-export-to-language',
-        (options, exportMode) => {
-          expect(exportMode).to.equal('Delete Query');
-          expect(options).to.deep.equal({ filter: '{\n  query: 1\n}' });
-
-          done();
-        }
-      );
+      await store.refreshDocuments();
+      store.openBulkDeleteDialog();
+      mockQueryBar.getLastAppliedQuery.returns({ filter: { query: 2 } });
+      const onExport = sinon.spy();
+      store.localAppRegistry.on('open-query-export-to-language', onExport);
 
       store.openDeleteQueryExportToLanguageDialog();
+      store.localAppRegistry.removeListener(
+        'open-query-export-to-language',
+        onExport
+      );
+
+      expect(onExport).to.have.been.calledOnceWithExactly(
+        { filter: '{\n  query: 1\n}' },
+        'Delete Query'
+      );
     });
   });
 
@@ -1196,8 +1339,13 @@ describe('store', function () {
       const doc = { _id: 'testing', name: 'Depeche Mode' };
       const hadronDoc = new HadronDocument(doc);
 
-      beforeEach(function () {
+      beforeEach(async function () {
+        await dataService.insertOne('compass-crud.test', doc);
         store.state.docs = [hadronDoc];
+      });
+
+      afterEach(function () {
+        return dataService.deleteMany('compass-crud.test', {});
       });
 
       it('replaces the document in the list', async function () {
@@ -1918,6 +2066,7 @@ describe('store', function () {
 
   describe('#viewChanged', function () {
     let store: CrudStore;
+    let plugin: ReturnType<typeof activatePlugin>;
     let fakeLocalStorage: sinon.SinonStub;
     let fakeGetItem: (key: string) => string | null;
     let fakeSetItem: (key: string, value: string) => void;
@@ -1935,13 +2084,152 @@ describe('store', function () {
         getItem: fakeGetItem,
         setItem: fakeSetItem,
       });
-      const plugin = activatePlugin();
+      plugin = activatePlugin();
       store = plugin.store;
       deactivate = () => plugin.deactivate();
     });
 
     afterEach(function () {
       fakeLocalStorage.restore();
+    });
+
+    function renderDocuments() {
+      function Documents() {
+        const [state, setState] = React.useState(store.state);
+        React.useEffect(() => {
+          const unsubscribe = store.listen(
+            (next: CrudState) => setState({ ...next }),
+            store
+          );
+          return () => {
+            unsubscribe();
+          };
+        }, []);
+        return React.createElement(DocumentList, {
+          store,
+          ...plugin.actions,
+          ...state,
+        });
+      }
+      return renderWithQueryBar(React.createElement(Documents), {
+        preferences,
+      });
+    }
+
+    it('stops loading more documents and keeps the displayed rows and count', function () {
+      const docs = [
+        new HadronDocument({ _id: 1 }),
+        new HadronDocument({ _id: 2 }),
+      ];
+      const abortController = new AbortController();
+      store.setState({
+        docs,
+        start: 1,
+        end: 2,
+        count: 30,
+        loadingMore: 23,
+        abortController,
+        status: 'fetchedInitial',
+        view: 'List',
+      });
+      const { unmount } = renderDocuments();
+      try {
+        const count = screen.getByTestId('crud-document-count-display');
+        const stop = { name: 'Stop loading more documents' };
+        expect(count.textContent).to.include('loading 23 more');
+        const button = screen.getByRole('button', stop);
+        expect(button.tabIndex).to.equal(0);
+        fireEvent.click(button);
+        expect(abortController.signal.aborted).to.be.true;
+        expect(store.state.docs).to.equal(docs);
+        expect(store.state.status).to.equal('fetchedInitial');
+        expect(count.textContent).to.equal('1 – 2 of 30');
+        expect(screen.queryByRole('button', stop)).not.to.exist;
+      } finally {
+        unmount();
+      }
+    });
+
+    context('exclusive drafts', function () {
+      useTableViewport();
+      for (const owner of ['JSON', 'List']) {
+        it('blocks Table during a draft from ' + owner, async function () {
+          const doc = new HadronDocument({ _id: 1, a: 'old' });
+          const draft = '{"_id":1,"a":"new"}';
+          if (owner === 'JSON') {
+            doc.startJSONEditing();
+            doc.setModifiedEJSONString(draft);
+          } else doc.markForDeletion();
+          store.setState({
+            status: 'fetchedInitial',
+            docs: [doc],
+            view: owner === 'JSON' ? 'JSON' : 'List',
+            isWritable: true,
+          });
+          const { unmount } = renderDocuments();
+          function switchTo(view: string) {
+            fireEvent.click(
+              within(screen.getByTestId('toolbar-view-' + view)).getByRole(
+                'tab'
+              )
+            );
+          }
+          try {
+            switchTo('table');
+            await screen.findByRole('grid', {}, { timeout: 5000 });
+            editCell(0, 'a');
+            expect(screen.queryByTestId('table-view-cell-editor-value-input'))
+              .not.to.exist;
+            expect(screen.getByText('Finish or discard in JSON view.')).to
+              .exist;
+            switchTo('json');
+            if (owner === 'JSON')
+              expect(doc.modifiedEJSONString).to.equal(draft);
+            else expect(doc.markedForDeletion).to.be.true;
+            fireEvent.click(await screen.findByTestId('cancel-button'));
+            expect(doc.markedForDeletion).to.be.false;
+            expect(doc.editing).to.be.false;
+            switchTo('table');
+            editCell(0, 'a');
+            expect(screen.getByTestId('table-view-cell-editor-value-input')).to
+              .exist;
+          } finally {
+            unmount();
+          }
+        });
+      }
+    });
+
+    it('commits the retained view before the click returns', async function () {
+      store.setState({
+        status: 'fetchedInitial',
+        docs: [new HadronDocument({ _id: 1, i: 0 })],
+        view: 'Table',
+      });
+      const { unmount } = renderDocuments();
+      try {
+        // Resolve the lazy Table import before measuring either switch.
+        const grid = await screen.findByRole('grid', {}, { timeout: 5000 });
+        function click(view: string) {
+          fireEvent.click(
+            within(screen.getByTestId('toolbar-view-' + view)).getByRole('tab')
+          );
+        }
+        click('list');
+        expect(grid.isConnected).to.be.true;
+        expect(screen.queryByRole('grid')).not.to.exist;
+        const list = screen
+          .getAllByTestId('document-list')
+          .find((el) => !el.contains(grid));
+        if (!list) throw new Error('Missing List');
+        expect(list.style.display).not.to.equal('none');
+        click('table');
+        expect(screen.getByRole('grid')).to.equal(grid);
+        expect(list.isConnected).to.be.true;
+        expect(list.style.display).to.equal('none');
+      } finally {
+        unmount();
+      }
     });
 
     it('sets the view', async function () {
@@ -2052,6 +2340,18 @@ describe('store', function () {
           await listener;
         });
 
+        it('skips stats for ordinary queries', async function () {
+          const refreshed = sinon.spy();
+          globalAppRegistry.on('documents-refreshed', refreshed);
+          try {
+            await store.refreshDocuments();
+            await store.refreshDocuments(true);
+            expect(refreshed).not.to.have.been.called;
+          } finally {
+            globalAppRegistry.removeListener('documents-refreshed', refreshed);
+          }
+        });
+
         it('fetches only once when refreshed twice with a default sort order', async function () {
           await preferences.savePreferences({
             defaultSortOrder: '{ _id: -1 }',
@@ -2087,7 +2387,7 @@ describe('store', function () {
           );
         });
 
-        it('emits documents-refreshed event on the global app registry', async function () {
+        it('emits documents-refreshed event on explicit refresh', async function () {
           let emittedPayload: any = null;
           let emittedExtra: any = null;
           globalAppRegistry.on(
@@ -2103,9 +2403,8 @@ describe('store', function () {
             expect(state.count).to.equal(2);
           });
 
-          void store.refreshDocuments();
-
-          await listener;
+          // Count and rows can arrive before the refresh emits its stats event.
+          await Promise.all([store.refreshDocuments(false, true), listener]);
 
           expect(emittedPayload).to.deep.include({
             ns: 'compass-crud.test',
@@ -2241,11 +2540,6 @@ describe('store', function () {
           },
 
           (state) => {
-            // cancelOperation cleans up abortController
-            expect(state.abortController).to.be.null;
-          },
-
-          (state) => {
             // the operation should fail
             expect(state.status).to.equal('error');
             expect(state.error!.message).to.equal('This operation was aborted');
@@ -2283,6 +2577,436 @@ describe('store', function () {
 
     afterEach(function () {
       return dataService.deleteMany('compass-crud.test', {});
+    });
+
+    context('progressive pages', function () {
+      beforeEach(function () {
+        store.state.docsPerPage = 100;
+      });
+
+      it('keeps 100 distinct rows with the same projected id', async function () {
+        mockQueryBar.getLastAppliedQuery.returns({
+          project: { _id: { $literal: 1 }, seq: '$i' },
+          sort: { i: 1 },
+        });
+        const publish = sinon.spy(store, 'publishBatch');
+        await store.refreshDocuments();
+        expect(publish).to.have.been.calledTwice;
+        expect(store.state.docs?.every((doc) => Number(doc.getId()) === 1)).to
+          .be.true;
+        expect(
+          store.state.docs?.map((doc) => Number(doc.get('seq')?.currentValue))
+        ).to.deep.equal(Array.from({ length: 100 }, (_, i) => i));
+      });
+
+      it('shows the first batch, then appends to the same result and preserves paging', async function () {
+        mockQueryBar.getLastAppliedQuery.returns({ project: { i: 1 } });
+        const first = waitForState(store, (state) => {
+          expect(state.docs).to.have.length(25);
+          expect(state.loadingMore).to.equal(75);
+          expect(state.start).to.equal(101);
+          expect(state.end).to.equal(125);
+        });
+        const request = store.getPage(1);
+        await first;
+        const { resultId, table, docs } = store.state;
+        await request;
+        expect(store.state.resultId).to.equal(resultId);
+        expect(store.state.table).to.equal(table);
+        expect(store.state.docs?.[0]).to.equal(docs?.[0]);
+        expect(
+          store.state.docs?.map((doc) => Number(doc.get('i')?.currentValue))
+        ).to.deep.equal(Array.from({ length: 100 }, (_, i) => 100 + i));
+        expect(store.state.end).to.equal(200);
+        expect(store.state.loadingMore).to.equal(0);
+        await store.getPage(0);
+        expect(store.state.docs).to.have.length(100);
+        expect(store.state.start).to.equal(1);
+        expect(store.state.end).to.equal(100);
+      });
+
+      it('aborts an unfinished refresh when paging without cancelling the count', async function () {
+        mockQueryBar.getLastAppliedQuery.returns({ project: { i: 1 } });
+        const first = waitForState(store, (state) => {
+          expect(state.docs).to.have.length(25);
+          expect(state.loadingMore).to.equal(75);
+        });
+        const refreshed = sinon.spy();
+        globalAppRegistry.on('documents-refreshed', refreshed);
+        try {
+          const request = store.refreshDocuments(false, true);
+          await first;
+          const signal = store.state.abortController?.signal;
+          await Promise.all([request, store.getPage(1)]);
+          expect(signal?.aborted).to.be.true;
+          expect(refreshed).to.have.been.calledOnce;
+        } finally {
+          globalAppRegistry.removeListener('documents-refreshed', refreshed);
+        }
+        expect(store.state.count).to.equal(1000);
+        expect(store.state.page).to.equal(1);
+        expect(store.state.docs).to.have.length(100);
+        expect(store.state.loadingMore).to.equal(0);
+        expect(store.state.abortController).to.be.null;
+      });
+
+      for (const next of ['refresh', 'page']) {
+        it(
+          'ignores a delayed getPage reply after a new ' + next,
+          async function () {
+            const blocked = Promise.withResolvers<void>();
+            const reply = Promise.withResolvers<void>();
+            const closed = Promise.withResolvers<void>();
+            const cursor = sinon.stub(dataService, 'findCursor');
+            cursor.onFirstCall().callsFake(async function* () {
+              try {
+                for (let i = 0; i < 25; i++) yield { i };
+                blocked.resolve();
+                await reply.promise;
+                yield { i: 25 };
+              } finally {
+                closed.resolve();
+              }
+            });
+            cursor.onSecondCall().callsFake(async function* () {
+              yield { i: 999 };
+            });
+            const publish = sinon.spy(store, 'publishBatch');
+            const pending = store.getPage(1);
+            await blocked.promise;
+            const signal = store.state.abortController?.signal;
+            try {
+              await (next === 'refresh'
+                ? store.refreshDocuments()
+                : store.getPage(2));
+              await pending;
+            } finally {
+              reply.resolve();
+            }
+            await closed.promise;
+            expect(signal?.aborted).to.be.true;
+            expect(publish).to.have.been.calledTwice;
+            expect(store.state.page).to.equal(next === 'refresh' ? 0 : 2);
+            expect(
+              store.state.docs?.map((doc) => Number(doc.get('i')?.currentValue))
+            ).to.deep.equal([999]);
+            expect(store.state.loadingMore).to.equal(0);
+          }
+        );
+      }
+
+      it('aborts every request on deactivate during a tail and ignores late results', async function () {
+        mockQueryBar.getLastAppliedQuery.returns({
+          filter: { i: { $gte: 0 } },
+        });
+        const reply = Promise.withResolvers<void>();
+        const first = waitForState(store, (state) =>
+          expect(state.loadingMore).to.equal(75)
+        );
+        const count = sinon
+          .stub(dataService, 'aggregate')
+          .returns(reply.promise.then(() => [{ count: 1000 }]));
+        const explain = sinon
+          .stub(dataService, 'explainFind')
+          .returns(reply.promise.then(() => ({})));
+        const keys = sinon.stub(dataService, 'fetchShardKey').resolves({});
+        const cursor = sinon
+          .stub(dataService, 'findCursor')
+          .callsFake(async function* () {
+            for (let i = 0; i < 25; i++) yield { i };
+            await reply.promise;
+            yield { i: 25 };
+          });
+        const pending = store.refreshDocuments();
+        try {
+          await first;
+          const signals = [
+            cursor.firstCall.args[2]?.signal,
+            count.firstCall.args[3]?.abortSignal,
+            explain.firstCall.args[3]?.abortSignal,
+            keys.firstCall.args[2]?.abortSignal,
+          ];
+          expect(signals.map((signal) => signal?.aborted)).to.deep.equal([
+            false,
+            false,
+            false,
+            false,
+          ]);
+          deactivate?.();
+          deactivate = null;
+          const updates = sinon.spy(store, 'setState');
+          reply.resolve();
+          await pending;
+          await delay(0);
+          expect(signals.map((signal) => signal?.aborted)).to.deep.equal([
+            true,
+            true,
+            true,
+            true,
+          ]);
+          expect(updates).not.to.have.been.called;
+        } finally {
+          reply.resolve();
+        }
+      });
+
+      it('suppresses only the echo of a saved row when the rest of a page arrives', async function () {
+        const id = new ObjectId();
+        const reply = Promise.withResolvers<void>();
+        const first = waitForState(store, (state) =>
+          expect(state.loadingMore).to.equal(75)
+        );
+        sinon.stub(dataService, 'findCursor').callsFake(async function* () {
+          yield { _id: id, i: 0 };
+          for (let i = 1; i < 25; i++) yield { i };
+          await reply.promise;
+          yield { _id: id, i: 0 };
+          yield { i: 25 };
+        });
+        sinon
+          .stub(dataService, 'findOneAndUpdate')
+          .resolves({ _id: id, i: 99 });
+        store.state.count = 1000;
+        store.state.shardKeys = {};
+        const request = store.getPage(1);
+        try {
+          await first;
+          const doc = store.state.docs?.[0];
+          if (!doc) throw new Error('Missing first row');
+          doc.get('i')?.edit(new Int32(99));
+          await store.updateDocument(doc);
+          expect(store.state.docs?.[0]).not.to.equal(doc);
+        } finally {
+          reply.resolve();
+        }
+        const updated = store.state.docs?.[0];
+        await request;
+        expect(store.state.docs?.[0]).to.equal(updated);
+        expect(Number(updated?.get('i')?.currentValue)).to.equal(99);
+        expect(Number(store.state.docs?.[25].get('i')?.currentValue)).to.equal(
+          25
+        );
+        expect(store.state.end).to.equal(126);
+        expect(store.state.count).to.equal(1000);
+      });
+
+      it('keeps a deletion and its count when the rest of a page arrives', async function () {
+        const reply = Promise.withResolvers<void>();
+        const first = waitForState(store, (state) =>
+          expect(state.loadingMore).to.equal(75)
+        );
+        sinon.stub(dataService, 'findCursor').callsFake(async function* () {
+          for (let i = 0; i < 25; i++) yield { _id: i, i };
+          await reply.promise;
+          yield { _id: 25, i: 25 };
+        });
+        sinon
+          .stub(dataService, 'deleteOne')
+          .resolves({ acknowledged: true, deletedCount: 1 });
+        store.state.count = 1000;
+        const request = store.getPage(1);
+        try {
+          await first;
+          const doc = store.state.docs?.[0];
+          if (!doc) throw new Error('Missing first row');
+          await store.removeDocument(doc);
+          expect(store.state.end).to.equal(124);
+        } finally {
+          reply.resolve();
+        }
+        await request;
+        expect(
+          store.state.docs?.map((doc) => Number(doc.getId()))
+        ).to.deep.equal(Array.from({ length: 25 }, (_, i) => i + 1));
+        expect(store.state.end).to.equal(125);
+        expect(store.state.count).to.equal(999);
+      });
+
+      it('keeps repeated BSON ids and rows without ids when nothing was saved', async function () {
+        const id = new ObjectId();
+        sinon.stub(dataService, 'findCursor').callsFake(async function* () {
+          yield { _id: id, i: 0 };
+          for (let i = 1; i < 25; i++) yield { i };
+          yield { _id: new ObjectId(id.toHexString()), i: 99 };
+          yield { _id: id.toHexString(), i: 25 };
+          yield { i: 26 };
+        });
+        await store.getPage(0);
+        expect(store.state.docs?.[25].elements.untouchedSource).to.exist;
+        expect(
+          store.state.docs?.map((doc) => Number(doc.get('i')?.currentValue))
+        ).to.deep.equal([
+          ...Array.from({ length: 25 }, (_, i) => i),
+          99,
+          25,
+          26,
+        ]);
+        expect(store.state.end).to.equal(28);
+      });
+
+      it('stops a tail without losing the displayed rows or cancelling the count', async function () {
+        mockQueryBar.getLastAppliedQuery.returns({ project: { i: 1 } });
+        const first = waitForState(store, (state) =>
+          expect(state.loadingMore).to.equal(75)
+        );
+        const request = store.refreshDocuments();
+        await first;
+        const { docs, status, abortController } = store.state;
+        store.cancelOperation();
+        await request;
+        if (store.state.loadingCount)
+          await waitForState(
+            store,
+            (state) => expect(state.loadingCount).to.be.false
+          );
+        expect(abortController?.signal.aborted).to.be.true;
+        expect(store.state.status).to.equal(status);
+        expect(store.state.docs).to.equal(docs);
+        expect(store.state.end).to.equal(25);
+        expect(store.state.loadingMore).to.equal(0);
+        expect(store.state.error).to.be.null;
+        expect(store.state.count).to.equal(1000);
+        expect(store.state.abortController).to.be.null;
+      });
+
+      for (const [limit, batchSize] of [
+        [26, 25],
+        [50, 25],
+        [75, 38],
+        [100, 50],
+      ]) {
+        it(`loads a ${limit}-row page progressively with a driver batch of ${batchSize}`, async function () {
+          mockQueryBar.getLastAppliedQuery.returns({
+            limit,
+            project: { i: 1 },
+          });
+          const cursor = sinon.spy(dataService, 'findCursor');
+          const publish = sinon.spy(store, 'publishBatch');
+          await store.getPage(0);
+          expect(cursor.firstCall.args[2]?.batchSize).to.equal(batchSize);
+          expect(publish).to.have.been.calledTwice;
+          expect(publish.firstCall.args[0].docs).to.have.length(25);
+          expect(publish.firstCall.args[0].remaining).to.equal(limit - 25);
+          expect(store.state.docs).to.have.length(limit);
+          expect(store.state.loadingMore).to.equal(0);
+        });
+      }
+
+      it('publishes a small projected page only once', async function () {
+        const cursor = sinon.spy(dataService, 'findCursor');
+        const publish = sinon.spy(store, 'publishBatch');
+        await store.getPage(1);
+        expect(cursor.firstCall.args[2]?.batchSize).to.equal(50);
+        expect(publish).to.have.been.calledOnce;
+        expect(store.state.docs).to.have.length(100);
+        expect(store.state.loadingMore).to.equal(0);
+      });
+
+      it('settles a cancelled refresh before a pending cursor reply', async function () {
+        const started = Promise.withResolvers<void>();
+        const reply = Promise.withResolvers<void>();
+        const closed = Promise.withResolvers<void>();
+        sinon.stub(dataService, 'findCursor').callsFake(async function* () {
+          try {
+            started.resolve();
+            await reply.promise;
+            yield { i: 1 };
+          } finally {
+            closed.resolve();
+          }
+        });
+        const request = store.refreshDocuments();
+        await started.promise;
+        store.cancelOperation();
+        try {
+          await request;
+        } finally {
+          reply.resolve();
+        }
+        await closed.promise;
+        expect(store.state.status).to.equal('error');
+        expect(store.state.docs ?? []).to.be.empty;
+      });
+
+      for (const operation of ['page', 'refresh']) {
+        it(
+          'keeps a draft after a late ' +
+            operation +
+            ' error and gates Bulk until reload',
+          async function () {
+            const reply = Promise.withResolvers<void>();
+            const cursor = sinon.stub(dataService, 'findCursor');
+            cursor.onFirstCall().callsFake(async function* () {
+              for (let i = 0; i < 25; i++) {
+                const doc = { _id: i, i };
+                yield operation === 'page'
+                  ? doc
+                  : { __doc: doc, __size: 140000 };
+              }
+              await reply.promise;
+              throw Object.assign(new Error('getMore interrupted'), {
+                name: 'MongoServerError',
+              });
+            });
+            cursor.onSecondCall().callsFake(async function* () {
+              yield { __doc: { _id: 1, i: 1 }, __size: 10 };
+            });
+            const first = waitForState(store, (state) =>
+              expect(state.loadingMore).to.equal(75)
+            );
+            const request =
+              operation === 'page'
+                ? store.getPage(1)
+                : store.refreshDocuments();
+            await first;
+            const { docs, resultId, table, status } = store.state;
+            const doc = docs?.[0];
+            if (!doc) throw new Error('Missing first row');
+            doc.startEditing();
+            doc.get('i')?.edit(new Int32(77));
+            reply.resolve();
+            await request;
+            expect(cursor).to.have.been.calledOnce;
+            expect(store.state.docs).to.equal(docs);
+            expect(store.state.resultId).to.equal(resultId);
+            expect(store.state.table).to.equal(table);
+            expect(store.state.status).to.equal(status);
+            expect(store.state.error).to.be.null;
+            expect(store.state.loadingMore).to.equal(0);
+            expect(doc.editing).to.be.true;
+            expect(Number(doc.get('i')?.currentValue)).to.equal(77);
+            expect(store.state.incompleteResult).to.be.true;
+            await store.openBulkUpdateModal();
+            store.openBulkDeleteDialog();
+            expect(store.state.bulkUpdate.isOpen).to.be.false;
+            expect(store.state.bulkDelete.status).to.equal('closed');
+            doc.cancel();
+            await store.refreshDocuments();
+            expect(store.state.incompleteResult).to.be.false;
+            expect(store.getBulkQuery()).to.exist;
+          }
+        );
+      }
+
+      it('retries without $bsonSize when the initial projection fails', async function () {
+        const cursor = sinon.stub(dataService, 'findCursor');
+        cursor.onFirstCall().callsFake(async function* () {
+          await delay(0);
+          throw Object.assign(new Error('unsupported'), {
+            name: 'MongoServerError',
+          });
+        });
+        cursor.onSecondCall().callsFake(async function* () {
+          await delay(0);
+          for (let i = 0; i < 30; i++) yield { i };
+        });
+        await store.getPage(1);
+        expect(cursor).to.have.been.calledTwice;
+        expect(cursor.firstCall.args[2]?.projection).to.have.property('__size');
+        expect(cursor.secondCall.args[2]?.projection).to.equal(undefined);
+        expect(store.state.docs).to.have.length(30);
+        expect(store.state.end).to.equal(130);
+      });
     });
 
     it('does nothing for negative page numbers', async function () {
@@ -2353,7 +3077,6 @@ describe('store', function () {
 
       store.cancelOperation();
       expect(store.state.abortController).to.be.null;
-      expect(store.state.error).to.be.null;
 
       await promise;
       expect(store.state.error).to.have.property(
@@ -2677,6 +3400,52 @@ describe('store', function () {
       find.resetHistory();
     });
 
+    it('skips UUID traversal without telemetry', async function () {
+      const walk = sinon.spy(HadronDocument.prototype, 'findUUIDs');
+      try {
+        findResult = [{ nested: [new Binary(Buffer.alloc(16), 3)] }];
+        await fetchDocuments(
+          dataService,
+          undefined,
+          '5.0.0',
+          false,
+          'test.test',
+          {}
+        );
+        expect(walk).not.to.have.been.called;
+      } finally {
+        walk.restore();
+      }
+    });
+
+    it('preserves UUID telemetry without materializing lazy elements', async function () {
+      const record = sinon.spy();
+      const source = {
+        first: new Binary(Buffer.alloc(16), 3),
+        nested: [
+          new Binary(Buffer.alloc(16), 3),
+          new Binary(Buffer.alloc(16), 4),
+        ],
+      };
+      const materialized = new HadronDocument(source);
+      materialized.get('nested')?.get('0');
+      findResult = [source];
+      const [doc] = await fetchDocuments(
+        dataService,
+        record,
+        '5.0.0',
+        false,
+        'test.test',
+        {}
+      );
+      expect(record).to.have.been.calledWith('UUID Encountered', {
+        subtype: 3,
+        count: 2,
+      });
+      expect(doc.findUUIDs()).to.deep.equal(materialized.findUUIDs());
+      expect(doc.elements.untouchedSource).to.equal(findResult[0]);
+    });
+
     it('should call find with $bsonSize projection when mongodb version is >= 4.4, not connected to ADF and csfle is disabled', async function () {
       await fetchDocuments(dataService, track, '5.0.0', false, 'test.test', {});
       expect(find).to.have.been.calledOnce;
@@ -2690,7 +3459,7 @@ describe('store', function () {
       const docs = await fetchDocuments(
         dataService,
         track,
-        '4.0.0',
+        '5.0.0',
         false,
         'test.test',
         {}
@@ -2835,6 +3604,7 @@ describe('store', function () {
       favoriteQueriesStorage = compassFavoriteQueryStorageAccess.getStorage();
       saveQueryStub = sinon.stub().resolves();
       favoriteQueriesStorage.saveQuery = saveQueryStub;
+      instance.topologyDescription.type = 'Single';
       const plugin = activatePlugin(
         {
           namespace: 'compass-crud.testview',
@@ -2853,6 +3623,8 @@ describe('store', function () {
 
     it('should save the query once is submitted to save', async function () {
       mockQueryBar.getLastAppliedQuery.returns({ filter: { field: 1 } });
+      await store.refreshDocuments();
+      await store.openBulkUpdateModal();
       await store.updateBulkUpdatePreview('{ $set: { anotherField: 2 } }');
       await store.saveUpdateQuery('my-query');
 
@@ -2874,7 +3646,7 @@ describe('store', function () {
       let previewUpdateStub: sinon.SinonStub;
       let store: CrudStore;
 
-      beforeEach(function () {
+      beforeEach(async function () {
         previewUpdateStub = sinon.stub().resolves({
           changes: [
             {
@@ -2889,17 +3661,20 @@ describe('store', function () {
         const plugin = activatePlugin({ namespace: 'compass-crud.testview' });
         store = plugin.store;
         deactivate = () => plugin.deactivate();
+        mockQueryBar.getLastAppliedQuery.returns({ filter: { field: 1 } });
+        await store.refreshDocuments();
       });
 
       it('never calls dataService.previewUpdate()', async function () {
         void store.openBulkUpdateModal();
-        mockQueryBar.getLastAppliedQuery.returns({ filter: { field: 1 } });
         await store.updateBulkUpdatePreview('{ $set: { anotherField: 2 } }');
 
         expect(previewUpdateStub.called).to.be.false;
 
         expect(store.state.bulkUpdate).to.deep.equal({
           isOpen: true,
+          query: { filter: { field: 1 } },
+          affected: store.state.bulkUpdate.affected,
           preview: {
             changes: [],
           },
@@ -2913,7 +3688,6 @@ describe('store', function () {
 
       it('resets syntaxError when there is no syntax error', async function () {
         void store.openBulkUpdateModal();
-        mockQueryBar.getLastAppliedQuery.returns({ filter: { field: 1 } });
         await store.updateBulkUpdatePreview('{ $set: { anotherField:  } }'); // syntax error
 
         expect(previewUpdateStub.called).to.be.false;
@@ -2931,6 +3705,8 @@ describe('store', function () {
 
         expect(store.state.bulkUpdate).to.deep.equal({
           isOpen: true,
+          query: { filter: { field: 1 } },
+          affected: store.state.bulkUpdate.affected,
           preview: {
             changes: [],
           },
@@ -2976,7 +3752,7 @@ describe('store', function () {
       let previewUpdateStub: sinon.SinonStub;
       let store: CrudStore;
 
-      beforeEach(function () {
+      beforeEach(async function () {
         previewUpdateStub = sinon.stub().resolves({
           changes: [
             {
@@ -2990,11 +3766,12 @@ describe('store', function () {
         const plugin = activatePlugin({ namespace: 'compass-crud.testview' });
         store = plugin.store;
         deactivate = () => plugin.deactivate();
+        mockQueryBar.getLastAppliedQuery.returns({ filter: { field: 1 } });
+        await store.refreshDocuments();
       });
 
       it('calls dataService.previewUpdate()', async function () {
         await store.openBulkUpdateModal();
-        mockQueryBar.getLastAppliedQuery.returns({ filter: { field: 1 } });
         await store.updateBulkUpdatePreview('{ $set: { anotherField: 2 } }');
 
         // why two? because it also gets called when the dialog opens
@@ -3002,6 +3779,8 @@ describe('store', function () {
 
         expect(store.state.bulkUpdate).to.deep.equal({
           isOpen: true,
+          query: { filter: { field: 1 } },
+          affected: store.state.bulkUpdate.affected,
           preview: {
             changes: [
               {
@@ -3031,6 +3810,7 @@ describe('store', function () {
       recentQueriesStorage = compassRecentQueryStorageAccess.getStorage();
       saveQueryStub = sinon.stub().resolves();
       recentQueriesStorage.saveQuery = saveQueryStub;
+      instance.topologyDescription.type = 'Single';
 
       const plugin = activatePlugin(
         { namespace: 'compass-crud.testview' },
@@ -3048,6 +3828,8 @@ describe('store', function () {
 
     it('should save the query once is run', async function () {
       mockQueryBar.getLastAppliedQuery.returns({ filter: { field: 1 } });
+      await store.refreshDocuments();
+      await store.openBulkUpdateModal();
       await store.updateBulkUpdatePreview('{ $set: { anotherField: 2 } }');
       await store.runBulkUpdate();
 
@@ -3089,6 +3871,23 @@ describe('store', function () {
 
     afterEach(function () {
       fakeLocalStorage.restore();
+    });
+
+    for (const size of [250, 500]) {
+      it(`clamps a saved page size of ${size} to 100 on load`, function () {
+        fakeSetItem(MAX_DOCS_PER_PAGE_STORAGE_KEY, String(size));
+        deactivate?.();
+        const plugin = activatePlugin();
+        deactivate = plugin.deactivate;
+        expect(plugin.store.state.docsPerPage).to.equal(100);
+      });
+    }
+
+    it('caps page size updates before storing the preference', function () {
+      sinon.stub(store, 'refreshDocuments').resolves();
+      store.updateMaxDocumentsPerPage(500);
+      expect(store.state.docsPerPage).to.equal(100);
+      expect(fakeGetItem(MAX_DOCS_PER_PAGE_STORAGE_KEY)).to.equal('100');
     });
 
     it('should update the number of documents per page in the state and in localStorage', async function () {

@@ -1,20 +1,26 @@
 import type { Listenable, Store } from 'reflux';
 import Reflux from 'reflux';
 import toNS from '@mongodb-js/mongodb-ns';
-import { findIndex, isEmpty, isEqual } from 'lodash';
+import { isEmpty, isEqual, isPlainObject } from 'lodash';
 import semver from 'semver';
 import StateMixin from '@mongodb-js/reflux-state-mixin';
 import type { Element } from '@mongodb-js/hadron-document';
-import HadronDocument, {
-  Document,
-  objectToIdiomaticEJSON,
-} from '@mongodb-js/hadron-document';
+import HadronDocument, { Document } from '@mongodb-js/hadron-document';
 import type { PreferencesAccess } from '@mongodb-js/compass-preferences-model/provider';
 import { capMaxTimeMSAtPreferenceLimit } from '@mongodb-js/compass-preferences-model/provider';
 import { ParseMode, toJSString, parse } from '@mongodb-js/shell-bson-parser';
 import type { Stage } from '@mongodb-js/explain-plan-helper';
 import { ExplainPlan } from '@mongodb-js/explain-plan-helper';
-import { EJSON } from 'bson';
+import {
+  BSONSymbol,
+  calculateObjectSize,
+  Decimal128,
+  Double,
+  EJSON,
+  Int32,
+  Long,
+  serialize,
+} from 'bson';
 import type {
   FavoriteQueryStorage,
   FavoriteQueryStorageAccess,
@@ -95,7 +101,10 @@ export type CrudActions = {
   ): void;
   updateDocument(doc: Document): Promise<void>;
   removeDocument(doc: Document): Promise<void>;
-  replaceDocument(doc: Document): Promise<void>;
+  replaceDocument(
+    doc: Document,
+    options?: { replacement: BSONObject; force: boolean }
+  ): Promise<void>;
   openInsertDocumentDialog(doc: BSONObject, cloned: boolean): Promise<void>;
   copyToClipboard(doc: Document, format?: CopyDocumentFormat): void; //XXX
   openBulkDeleteDialog(): void;
@@ -118,22 +127,57 @@ const INITIAL_BULK_UPDATE_TEXT = `{
   },
 }`;
 
-export const fetchDocuments: (
+function documentIdKey(value: unknown) {
+  return value === undefined
+    ? undefined
+    : Buffer.from(serialize({ _id: value })).toString('base64');
+}
+
+function appendDocuments(
+  visible: Document[],
+  incoming: Document[],
+  savedIds: ReadonlySet<string>
+) {
+  if (savedIds.size === 0) return visible.concat(incoming);
+  return visible.concat(
+    incoming.filter((doc) => {
+      const key = documentIdKey(doc.doc._id);
+      return key === undefined || !savedIds.has(key);
+    })
+  );
+}
+
+type PageBatch = {
+  docs: HadronDocument[];
+  first: boolean;
+  remaining: number;
+};
+
+function yieldToFrame(): Promise<void> {
+  return new Promise((resolve) => {
+    // Hidden tabs may stop getting animation frames altogether.
+    const timer = setTimeout(() => {
+      cancelAnimationFrame(frame);
+      resolve();
+    }, 100);
+    const frame = requestAnimationFrame(() => {
+      clearTimeout(timer);
+      setTimeout(resolve, 0);
+    });
+  });
+}
+
+export async function fetchDocuments(
   dataService: DataService,
-  track: TrackFunction,
+  track: TrackFunction | undefined,
   serverVersion: string,
   isDataLake: boolean,
-  ...args: Parameters<DataService['find']>
-) => Promise<HadronDocument[]> = async (
-  dataService: DataService,
-  track: TrackFunction,
-  serverVersion,
-  isDataLake,
-  ns,
-  filter,
-  options,
-  executionOptions
-) => {
+  ns: string,
+  filter: Parameters<DataService['find']>[1],
+  options?: Parameters<DataService['find']>[2],
+  executionOptions?: Parameters<DataService['find']>[3],
+  onBatch?: (batch: PageBatch) => void | Promise<void>
+): Promise<HadronDocument[]> {
   const canCalculateDocSize =
     // $bsonSize is only supported for mongodb >= 4.4.0
     semver.gte(serverVersion, '4.4.0') &&
@@ -147,6 +191,8 @@ export const fetchDocuments: (
     // it's hard to get right, so we will just skip this case
     isEmpty(options?.projection);
 
+  const signal = executionOptions?.abortSignal;
+  const limit = options?.limit ?? 0;
   const modifiedOptions = {
     ...options,
     projection: canCalculateDocSize
@@ -154,48 +200,119 @@ export const fetchDocuments: (
       : options?.projection,
   };
 
-  try {
+  let published = false;
+  async function read(withSize: boolean, queryOptions: typeof options) {
     let uuidSubtype3Count = 0;
     let uuidSubtype4Count = 0;
-    const docs = (
-      await dataService.find(ns, filter, modifiedOptions, executionOptions)
-    ).map((doc) => {
-      const { __doc, __size, ...rest } = doc;
-      let hadronDoc: HadronDocument;
-      if (__doc && __size && Object.keys(rest).length === 0) {
-        hadronDoc = new HadronDocument(__doc);
-        hadronDoc.size = Number(__size);
-      } else {
-        hadronDoc = new HadronDocument(doc);
+    const docs: HadronDocument[] = [];
+    let raw: Awaited<ReturnType<DataService['find']>> = [];
+    async function publish(last: boolean) {
+      signal?.throwIfAborted();
+      const batch = raw.map((doc) => {
+        let hadronDoc: HadronDocument;
+        if (withSize && isPlainDocument(doc.__doc) && doc.__size) {
+          hadronDoc = new HadronDocument(doc.__doc);
+          hadronDoc.size = Number(doc.__size);
+        } else {
+          hadronDoc = new HadronDocument(doc);
+        }
+        if (track) {
+          const { subtype3Count, subtype4Count } = hadronDoc.findUUIDs();
+          uuidSubtype3Count += subtype3Count;
+          uuidSubtype4Count += subtype4Count;
+        }
+        return hadronDoc;
+      });
+      const first = docs.length === 0;
+      docs.push(...batch);
+      raw = [];
+      if (onBatch) published = true;
+      await onBatch?.({
+        docs: batch,
+        first,
+        remaining: last ? 0 : limit - docs.length,
+      });
+      if (!last) {
+        signal?.throwIfAborted();
+        await yieldToFrame();
+        signal?.throwIfAborted();
       }
-      const { subtype3Count, subtype4Count } = hadronDoc.findUUIDs();
-      uuidSubtype3Count += subtype3Count;
-      uuidSubtype4Count += subtype4Count;
-      return hadronDoc;
-    });
+    }
+    if (
+      limit > DEFAULT_NUM_PAGE_DOCS &&
+      dataService.findCursor &&
+      !executionOptions?.fallbackReadPreference
+    ) {
+      const cursorOptions = {
+        ...queryOptions,
+        // The driver locks batchSize after find. Allow one getMore so large
+        // documents can paint before the whole page arrives.
+        batchSize: Math.max(DEFAULT_NUM_PAGE_DOCS, Math.ceil(limit / 2)),
+        prefetch: true,
+        signal,
+      };
+      for await (const doc of dataService.findCursor(
+        ns,
+        filter,
+        cursorOptions
+      )) {
+        signal?.throwIfAborted();
+        raw.push(doc);
+        if (!docs.length && raw.length === DEFAULT_NUM_PAGE_DOCS) {
+          // A small page costs more to render twice than to decode in full.
+          // Use the server's size projection without serializing user data.
+          const bytes = withSize
+            ? raw.reduce((sum, item) => sum + Number(item.__size), 0)
+            : NaN;
+          if (!(bytes > 0 && bytes * limit <= raw.length * 8 * 1024 * 1024)) {
+            await publish(false);
+          }
+        }
+      }
+    } else {
+      raw = await dataService.find(ns, filter, queryOptions, executionOptions);
+    }
+    await publish(true);
     if (uuidSubtype3Count > 0) {
-      track('UUID Encountered', { subtype: 3, count: uuidSubtype3Count });
+      track?.('UUID Encountered', { subtype: 3, count: uuidSubtype3Count });
     }
     if (uuidSubtype4Count > 0) {
-      track('UUID Encountered', { subtype: 4, count: uuidSubtype4Count });
+      track?.('UUID Encountered', { subtype: 4, count: uuidSubtype4Count });
     }
     return docs;
-  } catch (err) {
-    // We are handling all the cases where the size calculating projection might
-    // not work, but just in case we run into some other environment or use-case
-    // that we haven't anticipated, we will try re-running query without the
-    // modified projection once more before failing again if this didn't work
-    if (canCalculateDocSize && (err as Error).name === 'MongoServerError') {
-      return (
-        await dataService.find(ns, filter, options, executionOptions)
-      ).map((doc) => {
-        return new HadronDocument(doc);
-      });
-    }
-
-    throw err;
   }
-};
+
+  async function fetchPage() {
+    try {
+      return await read(canCalculateDocSize, modifiedOptions);
+    } catch (err) {
+      // Retrying after publication would overwrite edits to the visible rows.
+      if (
+        !published &&
+        canCalculateDocSize &&
+        !signal?.aborted &&
+        err instanceof Error &&
+        err.name === 'MongoServerError'
+      ) {
+        return await read(false, options);
+      }
+      throw err;
+    }
+  }
+
+  if (!signal || limit <= DEFAULT_NUM_PAGE_DOCS) return fetchPage();
+  // The RPC generator waits for the remote cursor to close on return().
+  // Drop cancelled work immediately while the reader finishes its cleanup.
+  signal.throwIfAborted();
+  const { promise: cancelled, reject } = Promise.withResolvers<never>();
+  const onAbort = () => reject(signal.reason);
+  signal.addEventListener('abort', onAbort, { once: true });
+  try {
+    return await Promise.race([fetchPage(), cancelled]);
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
+}
 
 type CollectionStats = Pick<
   Collection,
@@ -215,6 +332,7 @@ const extractCollectionStats = (collection: Collection): CollectionStats => {
  * Default number of docs per page.
  */
 const DEFAULT_NUM_PAGE_DOCS = 25;
+const MAX_NUM_PAGE_DOCS = 100;
 
 /**
  * Error constant.
@@ -297,6 +415,7 @@ export type InsertCSFLEState = {
 export type WriteError = {
   message: string;
   info?: Record<string, unknown>;
+  retryDisabled?: boolean;
 };
 
 type InsertState = {
@@ -308,6 +427,7 @@ type InsertState = {
   insertView: InsertDocumentView;
   isOpen: boolean;
   isCommentNeeded: boolean;
+  inProgress?: boolean;
 };
 
 type BulkUpdateState = {
@@ -319,6 +439,7 @@ type BulkUpdateState = {
   previewAbortController?: AbortController;
   isValidating: boolean;
   affected?: number;
+  query?: Query;
 };
 
 export type TableState = {
@@ -335,9 +456,30 @@ export type BulkDeleteState = {
   previews: Document[];
   status: 'open' | 'closed' | 'in-progress';
   affected?: number;
+  query?: Query;
 };
 
+export function eligibleBulkQuery(
+  displayed: Query | null,
+  status: DOCUMENTS_STATUSES,
+  applied: Query
+): Query | undefined {
+  if (
+    !displayed ||
+    status === DOCUMENTS_STATUS_FETCHING ||
+    status === DOCUMENTS_STATUS_ERROR ||
+    displayed.skip ||
+    displayed.limit ||
+    !isEmpty(displayed.project) ||
+    !isEqual(displayed, applied)
+  ) {
+    return;
+  }
+  return displayed;
+}
+
 type CrudState = {
+  displayedQuery: Query | null;
   ns: string;
   collection: string;
   abortController: AbortController | null;
@@ -359,6 +501,8 @@ type CrudState = {
   lastCountRunMaxTimeMS: number;
   debouncingLoad: boolean;
   loadingCount: boolean;
+  loadingMore: number;
+  incompleteResult: boolean;
   shardKeys: null | BSONObject;
   resultId: number;
   isWritable: boolean;
@@ -383,6 +527,7 @@ class CrudStoreImpl
 {
   mixins = [StateMixin.store<CrudState>()];
   listenables: unknown[];
+  private savedIds = new Set<string>();
 
   // Should this be readonly? The existence of setState would imply that...
   // readonly state: Readonly<CrudState>
@@ -402,6 +547,11 @@ class CrudStoreImpl
   queryBar: QueryBarService;
   collectionModel: Collection;
   insertViewRequestId = 0;
+  insertDialogRequestId = 0;
+  insertPending = false;
+  refreshController?: AbortController;
+  displayedSort?: Query['sort'];
+  disposed = false;
 
   constructor(
     options: CrudStoreOptions & CrudStoreActionsOptions,
@@ -464,15 +614,21 @@ class CrudStoreImpl
       isReadonly,
       isTimeSeries: !!this.options.isTimeSeries,
       status: DOCUMENTS_STATUS_INITIAL,
+      displayedQuery: null,
       debouncingLoad: false,
       loadingCount: false,
+      loadingMore: 0,
+      incompleteResult: false,
       lastCountRunMaxTimeMS: COUNT_MAX_TIME_MS_CAP,
       shardKeys: null,
       resultId: resultId(),
       isWritable: this.instance.isWritable,
       instanceDescription: this.instance.description,
       isCollectionScan: false,
-      isSearchIndexesSupported: this.options.isSearchIndexesSupported,
+      isSearchIndexesSupported:
+        this.options.isSearchIndexesSupported ||
+        (!this.collectionModel.isView &&
+          !!this.instance.isSearchIndexesSupported),
       isUpdatePreviewSupported:
         this.instance.topologyDescription.type !== 'Single',
       docsPerPage: this.getInitialDocsPerPage(),
@@ -495,7 +651,10 @@ class CrudStoreImpl
     const lastUsedDocsPerPage = lastUsedDocsPerPageString
       ? parseInt(lastUsedDocsPerPageString)
       : null;
-    return lastUsedDocsPerPage ?? DEFAULT_NUM_PAGE_DOCS;
+    return Math.min(
+      lastUsedDocsPerPage ?? DEFAULT_NUM_PAGE_DOCS,
+      MAX_NUM_PAGE_DOCS
+    );
   }
 
   /**
@@ -565,7 +724,10 @@ class CrudStoreImpl
       { mode: this.modeForTelemetry(), format },
       this.connectionInfoRef.current
     );
-    const str = format === 'ejson' ? doc.toEJSON() : doc.toShellSyntax();
+    const str =
+      format === 'ejson'
+        ? canonicalEJSON(doc.generateObject())
+        : doc.toShellSyntax();
     void navigator.clipboard.writeText(str);
   }
 
@@ -576,7 +738,8 @@ class CrudStoreImpl
     };
   }
 
-  updateMaxDocumentsPerPage(docsPerPage: number) {
+  updateMaxDocumentsPerPage(requested: number) {
+    const docsPerPage = Math.min(requested, MAX_NUM_PAGE_DOCS);
     const previousDocsPerPage = this.state.docsPerPage;
     localStorage.setItem(MAX_DOCS_PER_PAGE_STORAGE_KEY, String(docsPerPage));
     this.setState({
@@ -593,31 +756,55 @@ class CrudStoreImpl
    * @param {Document} doc - The hadron document.
    */
   async removeDocument(doc: Document) {
+    if (doc.writePending || doc.isJSONEditing) return;
     this.track(
       'Document Deleted',
       { mode: this.modeForTelemetry() },
       this.connectionInfoRef.current
     );
-    const id = doc.getId();
-    if (id !== undefined) {
+    const { resultId, shardKeys, ns } = this.state;
+    if (doc.get('_id')) {
       doc.onRemoveStart();
       try {
-        await this.dataService.deleteOne(this.state.ns, { _id: id as any });
+        const query = doc.getQueryForOriginalKeysAndValuesForSpecifiedKeys({
+          alwaysIncludeKeys: [
+            ['_id'],
+            ...Object.keys(shardKeys ?? {}).map((key) => key.split('.')),
+          ],
+        });
+        const result = await this.dataService.deleteOne(
+          ns,
+          Object.fromEntries(
+            Object.entries(query).map(([key, value]) => [
+              key,
+              key === '$expr' ? value : { $eq: value },
+            ])
+          ),
+          { collation: { locale: 'simple' } }
+        );
+        if (!result.acknowledged) {
+          throw new Error('The delete was not acknowledged.');
+        }
+        if (result.deletedCount === 0) {
+          throw new Error('The document was modified or deleted.');
+        }
         // emit on the document(list view) and success state(json view)
         doc.onRemoveSuccess();
         const payload = { view: this.state.view, ns: this.state.ns };
         this.localAppRegistry.emit('document-deleted', payload);
         this.connectionScopedAppRegistry.emit('document-deleted', payload);
-        const index = this.findDocumentIndex(doc);
-        const newDocs = this.state.docs
-          ? [...this.state.docs]
-          : this.state.docs;
-        newDocs?.splice(index, 1);
-        this.setState({
-          docs: newDocs,
-          count: this.state.count === null ? null : this.state.count - 1,
-          end: Math.max(this.state.end - 1, 0),
-        });
+        const docs = this.replaceVisibleDocument(doc, resultId);
+        if (docs) {
+          this.setState({
+            docs,
+            count:
+              this.state.count === null
+                ? null
+                : Math.max(this.state.count - 1, 0),
+            start: docs.length ? this.state.start : 0,
+            end: docs.length ? this.state.end - 1 : 0,
+          });
+        }
       } catch (error) {
         // emit on the document(list view) and success state(json view)
         doc.onRemoveError(error as Error);
@@ -662,6 +849,39 @@ class CrudStoreImpl
     return true;
   }
 
+  private recordSavedDocument(
+    doc: Document,
+    result: number,
+    saved: BSONObject
+  ) {
+    const {
+      displayedQuery,
+      docs,
+      isDataLake,
+      isReadonly,
+      isTimeSeries,
+      loadingMore,
+      resultId: current,
+      shardKeys,
+    } = this.state;
+    if (
+      current !== result ||
+      !loadingMore ||
+      !docs?.includes(doc) ||
+      isDataLake ||
+      isReadonly ||
+      isTimeSeries ||
+      this.options.sourceName ||
+      !shardKeys ||
+      !isEmpty(shardKeys) ||
+      !isEmpty(displayedQuery?.project)
+    ) {
+      return;
+    }
+    const key = documentIdKey(saved._id);
+    if (key !== undefined) this.savedIds.add(key);
+  }
+
   /**
    * Update the provided document unless the elements being changed were
    * changed in the background. If the elements being changed were changed
@@ -670,11 +890,17 @@ class CrudStoreImpl
    * @param {Document} doc - The hadron document.
    */
   async updateDocument(doc: Document) {
+    if (doc.writePending || doc.isJSONEditing || doc.markedForDeletion) return;
+    if (doc.getInvalidElements().size) {
+      doc.onUpdateError(new Error('The document contains invalid fields.'));
+      return;
+    }
     this.track(
       'Document Updated',
       { mode: this.modeForTelemetry() },
       this.connectionInfoRef.current
     );
+    const { resultId } = this.state;
     try {
       doc.onUpdateStart();
       // We add the shard keys here, if there are any, because that is
@@ -717,15 +943,15 @@ class CrudStoreImpl
         }
         doc.onUpdateError(error as Error);
       } else if (d) {
+        this.recordSavedDocument(doc, resultId, d);
         doc.onUpdateSuccess(d);
-        const index = this.findDocumentIndex(doc);
-        const newDocs = this.state.docs
-          ? [...this.state.docs]
-          : this.state.docs;
-        newDocs?.splice(index, 1, new HadronDocument(d));
-        this.setState({
-          docs: newDocs,
+        this.connectionScopedAppRegistry.emit('documents-refreshed', {
+          ns: this.state.ns,
         });
+        const docs = this.replaceVisibleDocument(doc, resultId, d);
+        if (docs) {
+          this.setState({ docs });
+        }
       } else {
         doc.onUpdateBlocked();
       }
@@ -745,12 +971,26 @@ class CrudStoreImpl
    *
    * @param {Document} doc - The hadron document.
    */
-  async replaceDocument(doc: Document) {
+  async replaceDocument(
+    doc: Document,
+    options?: { replacement: BSONObject; force: boolean }
+  ) {
+    if (
+      doc.writePending ||
+      doc.markedForDeletion ||
+      (doc.isJSONEditing && !options)
+    )
+      return;
+    if (doc.getInvalidElements().size) {
+      doc.onUpdateError(new Error('The document contains invalid fields.'));
+      return;
+    }
     this.track(
       'Document Updated',
       { mode: this.modeForTelemetry() },
       this.connectionInfoRef.current
     );
+    const { resultId } = this.state;
     try {
       doc.onUpdateStart();
 
@@ -759,7 +999,11 @@ class CrudStoreImpl
         return;
       }
 
-      const object = doc.generateObject();
+      const guarded = options && !options.force;
+      const object = options
+        ? { ...options.replacement }
+        : doc.generateObject();
+      const original = doc.doc;
       const queryKeyInclusionOptions: Mutable<
         Parameters<
           typeof doc.getQueryForOriginalKeysAndValuesForSpecifiedKeys
@@ -774,9 +1018,19 @@ class CrudStoreImpl
         ],
       };
 
-      if (this.dataService.getCSFLEMode?.() === 'enabled') {
+      const csfleEnabled = this.dataService.getCSFLEMode?.() === 'enabled';
+      if (csfleEnabled) {
         const knownSchemaForCollection =
           await this.dataService.knownSchemaForCollection(this.state.ns);
+
+        if (
+          guarded &&
+          knownSchemaForCollection.encryptedFields.encryptedFields.length
+        ) {
+          throw new Error(
+            'Cannot verify the original document for a JSON replacement on this encrypted collection.'
+          );
+        }
 
         // The find/query portion will typically exclude encrypted fields,
         // because those cannot be queried to make sure that the original
@@ -800,38 +1054,80 @@ class CrudStoreImpl
         }
       }
 
-      const query = doc.getQueryForOriginalKeysAndValuesForSpecifiedKeys(
+      const identity = doc.getQueryForOriginalKeysAndValuesForSpecifiedKeys(
         queryKeyInclusionOptions
       );
-      this.logger.debug('Performing findOneAndReplace', { query, object });
-
-      const [error, d] = await findAndModifyWithFLEFallback(
-        this.dataService,
-        this.state.ns,
-        query,
-        object,
-        'replace'
-      );
+      let error: ErrorOrResult[0];
+      let d: BSONObject | null | undefined;
+      if (options && (!csfleEnabled || guarded)) {
+        if (!Object.hasOwn(original, '_id')) {
+          throw new Error(
+            'Cannot replace documents that do not have an _id field.'
+          );
+        }
+        const { $expr, ...keys } = identity;
+        const identityQuery = Object.fromEntries(
+          Object.entries(keys).map(([key, value]) => [key, { $eq: value }])
+        );
+        if (guarded && depthOf(original) > MAX_GUARDED_DEPTH) {
+          doc.onUpdateBlocked('guard-unavailable');
+          return;
+        }
+        const precondition = guarded ? unchangedDocument(original) : undefined;
+        if (precondition && !canSendWith(precondition, object)) {
+          doc.onUpdateBlocked('guard-unavailable');
+          return;
+        }
+        const expression =
+          $expr && precondition
+            ? { $and: [$expr, precondition] }
+            : ($expr ?? precondition);
+        const query = {
+          ...identityQuery,
+          ...(expression ? { $expr: expression } : {}),
+        };
+        d = await this.dataService.findOneAndReplace(
+          this.state.ns,
+          query,
+          object,
+          {
+            returnDocument: 'after',
+            promoteValues: false,
+            bsonRegExp: true,
+            collation: { locale: 'simple' },
+          }
+        );
+      } else {
+        this.logger.debug('Performing findOneAndReplace', {
+          query: identity,
+          object,
+        });
+        [error, d] = await findAndModifyWithFLEFallback(
+          this.dataService,
+          this.state.ns,
+          identity,
+          object,
+          'replace'
+        );
+      }
       if (error) {
         doc.onUpdateError(error as Error);
-      } else {
+      } else if (d) {
+        this.recordSavedDocument(doc, resultId, d);
         doc.onUpdateSuccess(d);
-        const index = this.findDocumentIndex(doc);
-        const newDocs = this.state.docs
-          ? [...this.state.docs]
-          : this.state.docs;
-        newDocs?.splice(index, 1, new HadronDocument(d));
-        this.setState({
-          docs: newDocs,
+        this.connectionScopedAppRegistry.emit('documents-refreshed', {
+          ns: this.state.ns,
         });
+        const docs = this.replaceVisibleDocument(doc, resultId, d);
+        if (docs) {
+          this.setState({ docs });
+        }
+      } else {
+        doc.onUpdateBlocked();
       }
-    } catch (err: any) {
+    } catch (error) {
       doc.onUpdateError(
-        new Error(
-          `An error occured when attempting to update the document: ${String(
-            err.message
-          )}`
-        )
+        error instanceof Error ? error : new Error(String(error))
       );
     }
   }
@@ -846,17 +1142,72 @@ class CrudStoreImpl
     this.setState({ insert });
   }
 
-  /**
-   * Find the index of the document in the list.
-   *
-   * @param {Document} doc - The hadron document.
-   *
-   * @returns {String} Document Index from the list.
-   */
-  findDocumentIndex(doc: Document) {
-    return findIndex(this.state.docs, (d) => {
-      return doc.getStringId() === d.getStringId();
+  replaceVisibleDocument(
+    doc: Document,
+    resultId: number,
+    replacement?: BSONObject
+  ): Document[] | undefined {
+    if (
+      this.state.resultId !== resultId ||
+      this.state.status === DOCUMENTS_STATUS_FETCHING ||
+      !this.state.docs
+    ) {
+      return;
+    }
+    const index = this.state.docs.indexOf(doc);
+    if (index === -1) {
+      return;
+    }
+    const docs = [...this.state.docs];
+    docs.splice(
+      index,
+      1,
+      ...(replacement ? [new HadronDocument(replacement)] : [])
+    );
+    return docs;
+  }
+
+  publishBatch(
+    batch: PageBatch,
+    page: number,
+    status: DOCUMENTS_STATUSES,
+    shardKeys = this.state.shardKeys,
+    displayedQuery = this.state.displayedQuery
+  ) {
+    const { first, remaining } = batch;
+    // Merge into the live page so an edit or deletion during getMore survives.
+    if (first) this.savedIds.clear();
+    const visible = this.state.docs ?? [];
+    const docs = first
+      ? batch.docs
+      : batch.docs.length
+        ? appendDocuments(visible, batch.docs, this.savedIds)
+        : visible;
+    const offset = page * this.state.docsPerPage;
+    this.setState({
+      ...(first
+        ? {
+            status,
+            displayedQuery,
+            page,
+            shardKeys,
+            table: this.getInitialTableState(),
+            resultId: resultId(),
+            debouncingLoad: false,
+          }
+        : {}),
+      docs,
+      start: docs.length ? offset + 1 : 0,
+      end: docs.length ? offset + docs.length : 0,
+      loadingMore: remaining,
+      ...(!remaining ? { incompleteResult: false } : {}),
+      abortController: remaining
+        ? this.state.abortController
+        : this.state.loadingCount
+          ? (this.refreshController ?? null)
+          : null,
     });
+    if (first) this.updateFieldsFromResult(this.state.ns, docs[0]);
   }
 
   /**
@@ -871,7 +1222,10 @@ class CrudStoreImpl
       return;
     }
 
-    if (status === DOCUMENTS_STATUS_FETCHING) {
+    if (
+      status === DOCUMENTS_STATUS_FETCHING ||
+      status === DOCUMENTS_STATUS_ERROR
+    ) {
       return;
     }
 
@@ -884,16 +1238,17 @@ class CrudStoreImpl
       collation,
       maxTimeMS,
       skip: _skip = 0,
-    } = this.queryBar.getLastAppliedQuery('crud');
+    } = this.state.displayedQuery ?? this.queryBar.getLastAppliedQuery('crud');
 
-    const skip = _skip + page * docsPerPage;
+    const offset = page * docsPerPage;
+    const skip = _skip + offset;
 
     // nextPageCount will be the number of docs to load
     let nextPageCount = docsPerPage;
 
     // Make sure we don't go past the limit if a limit is set
     if (limit) {
-      const remaining = limit - skip;
+      const remaining = limit - offset;
       if (remaining < 1) {
         return;
       }
@@ -902,6 +1257,7 @@ class CrudStoreImpl
       }
     }
 
+    if (this.state.loadingMore) this.state.abortController?.abort();
     const abortController = new AbortController();
     const signal = abortController.signal;
 
@@ -909,68 +1265,79 @@ class CrudStoreImpl
       skip,
       limit: nextPageCount,
       hint: hint ?? undefined,
-      sort: sort ?? undefined,
+      sort: this.state.displayedQuery
+        ? (this.displayedSort ?? undefined)
+        : (sort ?? undefined),
       projection: projection ?? undefined,
-      collation: collation as CollationOptions,
+      collation: queryCollation(collation),
       maxTimeMS: capMaxTimeMSAtPreferenceLimit(this.preferences, maxTimeMS),
       promoteValues: false,
       bsonRegExp: true,
     };
 
     this.setState({
+      loadingMore: 0,
       status: DOCUMENTS_STATUS_FETCHING,
       abortController,
       error: null,
+      debouncingLoad: true,
     });
 
-    const cancelDebounceLoad = this.debounceLoading();
+    const cancelDebounceLoad = this.debounceLoading(abortController);
 
-    let error: Error | undefined;
-    let documents: HadronDocument[];
+    let published = false;
     try {
-      documents = await fetchDocuments(
+      await fetchDocuments(
         this.dataService,
-        this.track,
+        this.preferences.getPreferences().trackUsageStatistics
+          ? this.track
+          : undefined,
         this.state.version,
         this.state.isDataLake,
         ns,
         filter ?? {},
         opts,
-        {
-          abortSignal: signal,
+        { abortSignal: signal },
+        (batch) => {
+          if (signal.aborted) return;
+          cancelDebounceLoad();
+          published = true;
+          this.publishBatch(batch, page, DOCUMENTS_STATUS_FETCHED_PAGINATION);
         }
       );
-    } catch (err: any) {
-      documents = [];
-      error = err;
+    } catch (error) {
+      if (signal.aborted) return;
+      if (published) {
+        this.keepIncompleteResult(
+          this.state.loadingCount ? (this.refreshController ?? null) : null
+        );
+        return;
+      }
+      this.setState({
+        error: error instanceof Error ? error : new Error(String(error)),
+        debouncingLoad: false,
+        loadingMore: 0,
+        status: DOCUMENTS_STATUS_ERROR,
+        docs: [],
+        start: 0,
+        end: 0,
+        page,
+        table: this.getInitialTableState(),
+        resultId: resultId(),
+        abortController: this.state.loadingCount
+          ? (this.refreshController ?? null)
+          : null,
+      });
+    } finally {
+      cancelDebounceLoad();
     }
-
-    const length = error ? 0 : documents.length;
-    this.setState({
-      error,
-      status: error
-        ? DOCUMENTS_STATUS_ERROR
-        : DOCUMENTS_STATUS_FETCHED_PAGINATION,
-      docs: documents,
-      // making sure we don't set start to 1 if length is 0
-      start: length === 0 ? 0 : skip + 1,
-      end: skip + length,
-      page,
-      table: this.getInitialTableState(),
-      resultId: resultId(),
-      abortController: null,
-    });
-    void this.fieldStoreService.updateFieldsFromDocuments(this.state.ns, [
-      documents[0]?.generateObject(),
-    ]);
-
-    cancelDebounceLoad();
   }
 
   /**
    * Closing the insert document dialog just resets the state to the default.
    */
   closeInsertDocumentDialog() {
+    ++this.insertDialogRequestId;
     this.track(
       'Document Insert Cancelled',
       { mode: insertModeForTelemetry(this.state.insert.insertView) },
@@ -985,12 +1352,8 @@ class CrudStoreImpl
    * Closing the bulk update dialog just resets the state to the default.
    */
   closeBulkUpdateModal() {
-    this.setState({
-      bulkUpdate: {
-        ...this.state.bulkUpdate,
-        isOpen: false,
-      },
-    });
+    this.state.bulkUpdate.previewAbortController?.abort();
+    this.setState({ bulkUpdate: this.getInitialBulkUpdateState() });
   }
 
   /**
@@ -1000,6 +1363,7 @@ class CrudStoreImpl
    * @param {Boolean} clone - Whether this is a clone operation.
    */
   async openInsertDocumentDialog(doc: BSONObject, clone = false) {
+    const requestId = ++this.insertDialogRequestId;
     const hadronDoc = new HadronDocument(doc);
 
     if (clone) {
@@ -1049,6 +1413,9 @@ class CrudStoreImpl
       csfleState.state = 'csfle-disabled';
     }
 
+    if (requestId !== this.insertDialogRequestId || this.disposed) {
+      return;
+    }
     const insertView = 'shell';
 
     this.setState({
@@ -1060,12 +1427,26 @@ class CrudStoreImpl
         csfleState,
         mode: MODIFYING,
         isOpen: true,
+        ...(this.insertPending ? { inProgress: true } : {}),
         isCommentNeeded: true,
       },
     });
   }
 
+  getBulkQuery(): Query | undefined {
+    if (this.disposed || this.state.incompleteResult) return;
+    return eligibleBulkQuery(
+      this.state.displayedQuery,
+      this.state.status,
+      this.queryBar.getLastAppliedQuery('crud')
+    );
+  }
+
   async openBulkUpdateModal(updateText?: string) {
+    const query = this.getBulkQuery();
+    if (!query) {
+      return;
+    }
     this.track(
       'Bulk Update Opened',
       {
@@ -1074,16 +1455,26 @@ class CrudStoreImpl
       this.connectionInfoRef.current
     );
 
-    await this.updateBulkUpdatePreview(updateText ?? INITIAL_BULK_UPDATE_TEXT);
+    this.state.bulkUpdate.previewAbortController?.abort();
+    const text = updateText ?? INITIAL_BULK_UPDATE_TEXT;
     this.setState({
       bulkUpdate: {
-        ...this.state.bulkUpdate,
+        ...this.getInitialBulkUpdateState(),
+        updateText: text,
+        query,
+        affected: this.state.count ?? undefined,
         isOpen: true,
+        isValidating: true,
       },
     });
+    await this.updateBulkUpdatePreview(text);
   }
 
   async updateBulkUpdatePreview(updateText: string) {
+    const { query, isOpen } = this.state.bulkUpdate;
+    if (!query || !isOpen) {
+      return;
+    }
     this.state.bulkUpdate.previewAbortController?.abort();
     const abortController = new AbortController();
 
@@ -1178,12 +1569,14 @@ class CrudStoreImpl
     }
 
     const { ns } = this.state;
-    const { filter = {} } = this.queryBar.getLastAppliedQuery('crud');
+    const { filter = {}, collation, hint } = query;
 
     let preview;
     try {
       preview = await this.dataService.previewUpdate(ns, filter, update, {
         sample: 3,
+        collation: queryCollation(collation),
+        hint: hint ?? undefined,
         abortSignal: abortController.signal,
       });
     } catch (err: any) {
@@ -1228,72 +1621,88 @@ class CrudStoreImpl
   }
 
   async runBulkUpdate() {
-    // The update button is disabled while validation is pending, so this is
-    // only reachable through a race - the current text isn't validated yet
-    if (this.state.bulkUpdate.isValidating) {
+    const {
+      isOpen,
+      isValidating,
+      syntaxError,
+      serverError,
+      query,
+      updateText,
+      affected,
+    } = this.state.bulkUpdate;
+    if (
+      this.disposed ||
+      this.state.incompleteResult ||
+      !isOpen ||
+      !query ||
+      isValidating ||
+      syntaxError ||
+      serverError
+    ) {
       return;
     }
 
-    const query = this.queryBar.getLastAppliedQuery('crud');
+    const { ns } = this.state;
+    const { filter = {}, collation, hint } = query;
+    const writeOptions = {
+      collation: queryCollation(collation),
+      hint: hint ?? undefined,
+    };
     this.track(
       'Bulk Update Executed',
       {
         isUpdatePreviewSupported: this.state.isUpdatePreviewSupported,
-        has_filter: Object.keys(query.filter ?? {}).length > 0,
+        has_filter: Object.keys(filter).length > 0,
       },
       this.connectionInfoRef.current
     );
-
     this.closeBulkUpdateModal();
 
-    // keep the filter count around for the duration of the toast
-    this.setState({
-      bulkUpdate: {
-        ...this.state.bulkUpdate,
-        affected: this.state.count ?? undefined,
-      },
-    });
-
-    const { ns } = this.state;
-    const { filter = {} } = query;
     let update;
     try {
-      update = await parseShellBSON(this.state.bulkUpdate.updateText);
+      update = await parseShellBSON(updateText);
     } catch {
-      // If this couldn't parse then the update button should have been
-      // disabled. So if we get here it is a race condition and ignoring is
-      // probably OK - the button will soon appear disabled to the user anyway.
       return;
     }
 
-    await this.recentQueriesStorage?.saveQuery({
-      _ns: this.state.ns,
-      filter,
-      update,
-    });
-
-    openBulkUpdateProgressToast({
-      affectedDocuments: this.state.bulkUpdate.affected,
-    });
+    if (this.disposed) {
+      return;
+    }
+    openBulkUpdateProgressToast({ affectedDocuments: affected });
 
     try {
-      await this.dataService.updateMany(ns, filter, update);
-
+      const result = await this.dataService.updateMany(
+        ns,
+        filter,
+        update,
+        writeOptions
+      );
+      void this.recentQueriesStorage
+        ?.saveQuery({
+          _ns: ns,
+          filter,
+          ...(collation && { collation }),
+          ...(hint && { hint }),
+          update,
+        })
+        .catch(() => {});
+      this.connectionScopedAppRegistry.emit('documents-refreshed', { ns });
       openBulkUpdateSuccessToast({
-        affectedDocuments: this.state.bulkUpdate.affected,
-        onRefresh: () => void this.refreshDocuments(),
+        affectedDocuments: result.acknowledged
+          ? result.modifiedCount
+          : undefined,
+        matchedDocuments: result.acknowledged ? result.matchedCount : undefined,
+        onRefresh: this.disposed ? undefined : refreshToastAction(this),
       });
-    } catch (err: any) {
-      openBulkUpdateFailureToast({
-        affectedDocuments: this.state.bulkUpdate.affected,
-        error: err as Error,
-      });
+    } catch (err) {
+      const error = err instanceof Error ? err : new Error(String(err));
+      openBulkUpdateFailureToast({ error });
 
       this.logger.log.error(
         mongoLogId(1_001_000_269),
         'Bulk Update Documents',
-        `Update operation failed: ${err.message}`,
-        err
+        `Update operation failed: ${error.message}`,
+        error
       );
     }
   }
@@ -1336,6 +1745,9 @@ class CrudStoreImpl
    * @param {String} view - view we are switching to.
    */
   async toggleInsertDocumentView(view: InsertDocumentView) {
+    if (this.insertPending) {
+      return;
+    }
     const { insertView: from, doc, editorText } = this.state.insert;
     const requestId = ++this.insertViewRequestId;
     // Conversion is async, so the dialog may have been closed, edited or
@@ -1344,6 +1756,7 @@ class CrudStoreImpl
       const current = this.state.insert;
       return (
         requestId !== this.insertViewRequestId ||
+        this.insertPending ||
         !current.isOpen ||
         current.insertView !== from ||
         current.editorText !== editorText ||
@@ -1403,6 +1816,9 @@ class CrudStoreImpl
    * @param {String} value - text we are updating.
    */
   updateInsertDocText(value: string | null) {
+    if (this.insertPending) {
+      return;
+    }
     this.setState({
       insert: {
         doc: new Document({}),
@@ -1417,170 +1833,179 @@ class CrudStoreImpl
     });
   }
 
-  /**
-   * Insert a single document.
-   */
-  async insertMany() {
-    const insertMode = insertModeForTelemetry(this.state.insert.insertView);
-    let isMultipleDocs = false;
-    try {
-      const schemaFields = this.fieldStoreService.getSchemaFieldsForNamespace(
-        this.state.ns
-      );
-      const docs = (
-        await parseInsertDocumentArray(
-          this.state.insert.insertView,
-          this.state.insert.editorText ?? ''
-        )
-      ).map((doc) => {
-        if (schemaFields) {
-          doc.preserveTypesFromSchema(schemaFields);
-        }
-        return doc.generateObject();
-      });
-      isMultipleDocs = docs.length > 1;
-
-      await this.dataService.insertMany(this.state.ns, docs);
-
-      this.track(
-        'Document Inserted',
-        {
-          mode: insertMode,
-          multiple: isMultipleDocs,
-        },
-        this.connectionInfoRef.current
-      );
-
-      // track mode for analytics events
-      const payload = {
-        ns: this.state.ns,
-        view: this.state.view,
-        mode: this.state.insert.insertView !== 'list' ? 'json' : 'default',
-        multiple: isMultipleDocs,
-        docs,
-      };
-      void this.fieldStoreService.updateFieldsFromDocuments(
-        this.state.ns,
-        docs
-      );
-      // TODO(COMPASS-7815): Remove this event and use AppStoreService
-      this.connectionScopedAppRegistry.emit('document-inserted', payload);
-
-      this.state.insert = this.getInitialInsertState();
-    } catch (error) {
-      this.track(
-        'Document Insert Failed',
-        {
-          mode: insertMode,
-          multiple: isMultipleDocs,
-        },
-        this.connectionInfoRef.current
-      );
-      this.setState({
-        insert: {
-          doc: new Document({}),
-          editorText: this.state.insert.editorText,
-          insertView: this.state.insert.insertView,
-          error: this.getWriteError(error as Error),
-          csfleState: this.state.insert.csfleState,
-          mode: ERROR,
-          isOpen: true,
-          isCommentNeeded: this.state.insert.isCommentNeeded,
-        },
-      });
-    }
-
-    // Since we are inserting a bunch of documents and we need to rerun all
-    // the queries and counts for them, let's just refresh the whole set of
-    // documents.
-    void this.refreshDocuments();
+  insertMany() {
+    return this.performInsert(true);
   }
 
-  /**
-   * Insert the document given the document in current state.
-   * Parse document from Json Insert View Modal or generate object from hadron document
-   * view to insert.
-   */
-  async insertDocument() {
-    let doc: BSONObject;
+  insertDocument() {
+    return this.performInsert(false);
+  }
 
-    const insertMode = insertModeForTelemetry(this.state.insert.insertView);
-
-    try {
-      const schemaFields = this.fieldStoreService.getSchemaFieldsForNamespace(
-        this.state.ns
-      );
-      if (this.state.insert.insertView !== 'list') {
-        const hadronDoc = await parseInsertDocument(
-          this.state.insert.insertView,
-          this.state.insert.editorText ?? ''
-        );
-        if (schemaFields) {
-          hadronDoc.preserveTypesFromSchema(schemaFields);
-        }
-        doc = hadronDoc.generateObject();
-      } else {
-        // Create a fresh document from the current state to avoid mutating
-        // the insert dialog's document in place (which would be a side
-        // effect visible on retry if the insert fails).
-        const hadronDoc = new HadronDocument(
-          this.state.insert.doc!.generateObject()
-        );
-        if (schemaFields) {
-          hadronDoc.preserveTypesFromSchema(schemaFields);
-        }
-        doc = hadronDoc.generateObject();
-      }
-      await this.dataService.insertOne(this.state.ns, doc);
-
-      this.track(
-        'Document Inserted',
-        {
-          mode: insertMode,
-          multiple: false,
-        },
-        this.connectionInfoRef.current
-      );
-
-      const payload = {
-        ns: this.state.ns,
-        view: this.state.view,
-        mode: this.state.insert.insertView !== 'list' ? 'json' : 'default',
-        multiple: false,
-        docs: [doc],
-      };
-      void this.fieldStoreService.updateFieldsFromDocuments(this.state.ns, [
-        doc,
-      ]);
-      // TODO(COMPASS-7815): Remove this event and use AppStoreService
-      this.connectionScopedAppRegistry.emit('document-inserted', payload);
-
-      this.state.insert = this.getInitialInsertState();
-    } catch (error) {
-      this.track(
-        'Document Insert Failed',
-        {
-          mode: insertMode,
-          multiple: false,
-        },
-        this.connectionInfoRef.current
-      );
-      this.setState({
-        insert: {
-          doc: this.state.insert.doc,
-          editorText: this.state.insert.editorText,
-          insertView: this.state.insert.insertView,
-          error: this.getWriteError(error as Error),
-          csfleState: this.state.insert.csfleState,
-          mode: ERROR,
-          isOpen: true,
-          isCommentNeeded: this.state.insert.isCommentNeeded,
-        },
-      });
+  async performInsert(multiple: boolean) {
+    const draft = this.state.insert;
+    if (this.disposed || this.insertPending || draft.error?.retryDisabled) {
       return;
     }
+    const { ns, view } = this.state;
+    const { insertView, editorText, doc } = draft;
+    const requestId = this.insertDialogRequestId;
+    const insertMode = insertModeForTelemetry(insertView);
+    const currentDialog = () =>
+      requestId === this.insertDialogRequestId && !this.disposed;
+    this.insertPending = true;
+    this.setState({ insert: { ...draft, inProgress: true } });
 
-    void this.refreshDocuments();
+    let docs: BSONObject[] = [];
+    let inserted = 0;
+    let refresh = multiple;
+    let writeStarted = false;
+    try {
+      if (insertView === 'list') {
+        if (!doc) {
+          throw new Error('The provided definition is not a valid document.');
+        }
+        docs = [doc.generateObject()];
+      } else {
+        const text = editorText ?? '';
+        const parsed = multiple
+          ? await parseInsertDocumentArray(insertView, text)
+          : [
+              new HadronDocument(
+                assertPlainDocument(
+                  await parseInsertDocumentText(insertView, text)
+                )
+              ),
+            ];
+        const schemaFields =
+          this.fieldStoreService.getSchemaFieldsForNamespace(ns);
+        const raw: unknown =
+          insertView === 'json' && schemaFields ? JSON.parse(text) : undefined;
+        docs = parsed.map((document, index) => {
+          if (schemaFields) {
+            const source: unknown =
+              insertView === 'shell'
+                ? document.doc
+                : Array.isArray(raw)
+                  ? raw[index]
+                  : raw;
+            if (isPlainDocument(source)) {
+              document.preserveTypesFromSchema(schemaFields, source);
+            }
+          }
+          return document.generateObject();
+        });
+      }
+      if (!currentDialog()) {
+        return;
+      }
+      writeStarted = true;
+      if (multiple) {
+        await this.dataService.insertMany(ns, docs);
+      } else {
+        await this.dataService.insertOne(ns, docs[0]);
+      }
+      inserted = docs.length;
+      refresh = true;
+      this.track(
+        'Document Inserted',
+        { mode: insertMode, multiple: docs.length > 1 },
+        this.connectionInfoRef.current
+      );
+      if (currentDialog()) {
+        this.setState({ insert: this.getInitialInsertState() });
+      }
+    } catch (err) {
+      const error = err instanceof Error ? err : new Error(String(err));
+      this.track(
+        'Document Insert Failed',
+        { mode: insertMode, multiple: docs.length > 1 },
+        this.connectionInfoRef.current
+      );
+
+      const result = 'result' in error ? error.result : undefined;
+      const count: unknown =
+        result && typeof result === 'object' && 'insertedCount' in result
+          ? result.insertedCount
+          : undefined;
+      const knownCount =
+        typeof count === 'number' &&
+        Number.isInteger(count) &&
+        count >= 0 &&
+        count <= docs.length;
+      const canResume =
+        knownCount &&
+        'writeErrors' in error &&
+        Array.isArray(error.writeErrors) &&
+        error.writeErrors.length > 0 &&
+        !('err' in error && error.err);
+      if (canResume) {
+        inserted = count;
+      }
+      const writeError = this.getWriteError(error);
+      let remainingText = editorText;
+      if (canResume && inserted > 0) {
+        const remaining = docs.slice(inserted);
+        remainingText =
+          insertView === 'shell'
+            ? (toJSString(remaining) ?? editorText)
+            : canonicalEJSON(remaining);
+        writeError.message = `${inserted} of ${docs.length} documents were inserted. ${writeError.message}`;
+      } else if (
+        writeStarted &&
+        multiple &&
+        !canResume &&
+        [
+          'MongoBulkWriteError',
+          'MongoNetworkError',
+          'MongoNetworkTimeoutError',
+          'MongoWriteConcernError',
+        ].includes(error.name)
+      ) {
+        writeError.message = `The number of inserted documents could not be confirmed. ${writeError.message}`;
+        writeError.retryDisabled = true;
+      }
+
+      if (currentDialog()) {
+        this.setState({
+          insert: {
+            ...draft,
+            doc: multiple ? new Document({}) : draft.doc,
+            editorText: remainingText,
+            error: writeError,
+            mode: ERROR,
+            isOpen: true,
+          },
+        });
+      } else if (!this.disposed) {
+        openToast('insert-document-failed', {
+          title: 'Insert failed',
+          description: writeError.message,
+          variant: 'warning',
+          dismissible: true,
+        });
+      }
+    } finally {
+      this.insertPending = false;
+      if (!this.disposed && this.state.insert.inProgress) {
+        const { inProgress: _inProgress, ...insert } = this.state.insert;
+        this.setState({ insert });
+      }
+    }
+
+    if (!this.disposed && inserted > 0) {
+      const insertedDocs = docs.slice(0, inserted);
+      void this.fieldStoreService.updateFieldsFromDocuments(ns, insertedDocs);
+      this.connectionScopedAppRegistry.emit('document-inserted', {
+        ns,
+        view,
+        mode: insertView === 'list' ? 'default' : 'json',
+        multiple: docs.length > 1,
+        docs: insertedDocs,
+      });
+    }
+    if (refresh) {
+      void this.refreshDocuments();
+    }
   }
 
   /**
@@ -1681,7 +2106,10 @@ class CrudStoreImpl
   /**
    * This function is called when the collection filter changes.
    */
-  async refreshDocuments(onApply = false) {
+  async refreshDocuments(onApply = false, refreshStats = false) {
+    if (this.disposed) {
+      return;
+    }
     if (this.dataService && !this.dataService.isConnected()) {
       this.logger.log.warn(
         mongoLogId(1_001_000_072),
@@ -1691,12 +2119,10 @@ class CrudStoreImpl
       return;
     }
 
-    const { ns, status, docsPerPage } = this.state;
-    const query = this.queryBar.getLastAppliedQuery('crud');
-
-    if (status === DOCUMENTS_STATUS_FETCHING) {
-      return;
-    }
+    const { ns, docsPerPage } = this.state;
+    const query = { ...this.queryBar.getLastAppliedQuery('crud') };
+    this.state.abortController?.abort();
+    this.refreshController?.abort();
 
     if (onApply) {
       const { isTimeSeries, isReadonly } = this.state;
@@ -1733,7 +2159,10 @@ class CrudStoreImpl
     // reject their promises
     const abortController = new AbortController();
     const signal = abortController.signal;
+    this.refreshController = abortController;
 
+    // Paging can cancel a partial result without cancelling its count.
+    const pageController = new AbortController();
     const fetchShardingKeysOptions = {
       maxTimeMS: capMaxTimeMSAtPreferenceLimit(
         this.preferences,
@@ -1744,6 +2173,7 @@ class CrudStoreImpl
 
     const countOptions: Parameters<typeof countDocuments>[4] = {
       skip: query.skip,
+      collation: queryCollation(query.collation),
       maxTimeMS: capMaxTimeMSAtPreferenceLimit(
         this.preferences,
         (query.maxTimeMS ?? 0) > COUNT_MAX_TIME_MS_CAP
@@ -1771,21 +2201,18 @@ class CrudStoreImpl
 
     const { defaultSortOrder } = this.preferences.getPreferences();
 
-    // don't start showing the loading indicator and cancel button immediately.
-    // Started before publishing the fetching status so the view never sees
-    // fetching without the debounce in place
-    const cancelDebounceLoad = this.debounceLoading();
-
-    // Mark the refresh as in progress before any await so that a concurrent
-    // refresh is rejected by the status check above, and can be cancelled
     this.setState({
       lastCountRunMaxTimeMS: countOptions.maxTimeMS,
       status: DOCUMENTS_STATUS_FETCHING,
-      abortController,
+      abortController: pageController,
+      loadingMore: 0,
       error: null,
-      count: null, // we don't know the new count yet
+      count: null,
       loadingCount: true,
+      debouncingLoad: true,
+      isCollectionScan: false,
     });
+    const cancelDebounceLoad = this.debounceLoading(pageController);
 
     let sort = query.sort;
 
@@ -1795,13 +2222,6 @@ class CrudStoreImpl
 
     if (signal.aborted) {
       cancelDebounceLoad();
-      this.setState({
-        status: DOCUMENTS_STATUS_ERROR,
-        error: signal.reason as Error,
-        loadingCount: false,
-        abortController: null,
-        resultId: resultId(),
-      });
       return;
     }
 
@@ -1810,7 +2230,7 @@ class CrudStoreImpl
       projection: query.project ?? undefined,
       skip: query.skip,
       limit: docsPerPage,
-      collation: query.collation as CollationOptions,
+      collation: queryCollation(query.collation),
       hint: query.hint ?? undefined,
       maxTimeMS: capMaxTimeMSAtPreferenceLimit(
         this.preferences,
@@ -1839,13 +2259,19 @@ class CrudStoreImpl
     );
 
     // Only check if index was used if query filter or sort is not empty
-    if (!isEmpty(query.filter) || !isEmpty(query.sort)) {
+    if (
+      process.env.COMPASS_DISABLE_INSIGHTS !== '1' &&
+      (!isEmpty(query.filter) || !isEmpty(query.sort))
+    ) {
       void this.dataService
         .explainFind(ns, query.filter ?? {}, findOptions, {
           explainVerbosity: 'queryPlanner',
           abortSignal: signal,
         })
         .then((rawExplainPlan) => {
+          if (signal.aborted || this.refreshController !== abortController) {
+            return;
+          }
           const explainPlan = new ExplainPlan(rawExplainPlan as Stage);
           this.setState({
             isCollectionScan: explainPlan.isCollectionScan,
@@ -1856,18 +2282,29 @@ class CrudStoreImpl
           // insight badge, if this fails for any reason, server, cancel, or
           // error parsing explan, we don't care and ignore it
         });
-    } else {
-      this.setState({ isCollectionScan: false });
     }
 
-    // Don't wait for the count to finish. Set the result asynchronously.
-    countDocuments(
+    const finishCount = (count: number | null) => {
+      if (signal.aborted) {
+        return;
+      }
+      this.setState({
+        count,
+        loadingCount: false,
+        ...(this.state.abortController === abortController &&
+        this.state.status !== DOCUMENTS_STATUS_FETCHING
+          ? { abortController: null }
+          : {}),
+      });
+    };
+
+    void countDocuments(
       this.dataService,
       this.preferences,
       ns,
       query.filter ?? {},
       countOptions,
-      (err: any) => {
+      (err) => {
         this.logger.log.warn(
           mongoLogId(1_001_000_288),
           'Documents',
@@ -1875,120 +2312,160 @@ class CrudStoreImpl
           err
         );
       }
-    )
-      .then((count) => this.setState({ count, loadingCount: false }))
-      .catch((err) => {
-        // countDocuments already swallows all db errors and returns null. The
-        // only known error it can throw is AbortError. If
-        // something new does appear we probably shouldn't swallow it.
-        if (!this.dataService.isCancelError(err)) {
-          throw err;
-        }
-        this.setState({ loadingCount: false });
-      });
+    ).then(finishCount, (err: unknown) => {
+      if (!this.dataService.isCancelError(err)) {
+        this.logger.log.warn(
+          mongoLogId(1_001_000_288),
+          'Documents',
+          'Failed to count documents',
+          err
+        );
+      }
+      finishCount(null);
+    });
 
-    const promises = [
-      fetchShardingKeys(
-        this.dataService,
-        ns,
-        fetchShardingKeysOptions,
-        (err) => {
-          this.logger.log.warn(
-            mongoLogId(1_001_000_075),
-            'Documents',
-            'Failed to fetch sharding keys',
-            err
-          );
-        }
-      ),
-      fetchDocuments(
-        this.dataService,
-        this.track,
-        this.state.version,
-        this.state.isDataLake,
-        ns,
-        query.filter ?? {},
-        findOptions,
-        {
-          abortSignal: signal,
-        }
-      ),
-    ] as const;
+    if (signal.aborted) {
+      cancelDebounceLoad();
+      return;
+    }
 
-    const stateChanges = {};
-
+    let published = false;
+    let shardKeysKnown = true;
+    const shardKeys = fetchShardingKeys(
+      this.dataService,
+      ns,
+      fetchShardingKeysOptions,
+      (err) => {
+        shardKeysKnown = false;
+        this.logger.log.warn(
+          mongoLogId(1_001_000_075),
+          'Documents',
+          'Failed to fetch sharding keys',
+          err
+        );
+      }
+    );
     try {
-      const [shardKeys, docs] = await Promise.all(promises);
-
-      Object.assign(stateChanges, {
-        status: this.isInitialQuery(query)
-          ? DOCUMENTS_STATUS_FETCHED_INITIAL
-          : DOCUMENTS_STATUS_FETCHED_CUSTOM,
-        error: null,
-        docs: docs,
-        page: 0,
-        start: docs.length > 0 ? 1 : 0,
-        end: docs.length,
-        table: this.getInitialTableState(),
+      await Promise.all([
         shardKeys,
-      });
-
-      void this.fieldStoreService.updateFieldsFromDocuments(this.state.ns, [
-        docs[0]?.generateObject(),
+        fetchDocuments(
+          this.dataService,
+          this.preferences.getPreferences().trackUsageStatistics
+            ? this.track
+            : undefined,
+          this.state.version,
+          this.state.isDataLake,
+          ns,
+          query.filter ?? {},
+          findOptions,
+          { abortSignal: pageController.signal },
+          async (batch) => {
+            const keys = await shardKeys;
+            if (signal.aborted || pageController.signal.aborted) return;
+            if (batch.first) {
+              cancelDebounceLoad();
+              this.displayedSort = sort;
+            }
+            published = true;
+            this.publishBatch(
+              batch,
+              0,
+              this.isInitialQuery(query)
+                ? DOCUMENTS_STATUS_FETCHED_INITIAL
+                : DOCUMENTS_STATUS_FETCHED_CUSTOM,
+              shardKeysKnown ? keys : null,
+              query
+            );
+          }
+        ),
       ]);
-
-      // Notify the instance store to refresh collection stats so the tab
-      // header count stays in sync with the pagination count.
-      this.connectionScopedAppRegistry.emit('documents-refreshed', { ns });
     } catch (error) {
+      if (signal.aborted || pageController.signal.aborted) return;
+      pageController.abort();
+      abortController.abort();
       this.logger.log.error(
         mongoLogId(1_001_000_074),
         'Documents',
         'Failed to refresh documents',
         error
       );
-      Object.assign(stateChanges, {
-        error,
+      if (published) {
+        this.keepIncompleteResult(null);
+        return;
+      }
+      this.setState({
+        error: error instanceof Error ? error : new Error(String(error)),
         status: DOCUMENTS_STATUS_ERROR,
+        loadingMore: 0,
+        abortController: null,
+        count: null,
+        loadingCount: false,
+        debouncingLoad: false,
       });
+    } finally {
+      cancelDebounceLoad();
+      // Paging can stop the tail without cancelling this refresh's stats.
+      if (refreshStats && !signal.aborted) {
+        this.connectionScopedAppRegistry.emit('documents-refreshed', { ns });
+      }
     }
+  }
 
-    // cancel the debouncing status if we load before the timer fires
-    cancelDebounceLoad();
-
-    Object.assign(stateChanges, {
-      abortController: null,
-      resultId: resultId(),
+  private keepIncompleteResult(abortController: AbortController | null) {
+    this.state.bulkUpdate.previewAbortController?.abort();
+    this.setState({
+      incompleteResult: true,
+      loadingMore: 0,
+      debouncingLoad: false,
+      abortController,
+      ...(!abortController ? { loadingCount: false } : {}),
+      bulkUpdate: this.getInitialBulkUpdateState(),
+      bulkDelete: this.getInitialBulkDeleteState(),
     });
+  }
 
-    // Trigger all the accumulated changes once at the end
-    this.setState(stateChanges);
+  updateFieldsFromResult(ns: string, doc: Document | undefined) {
+    if (doc) {
+      const source = doc.elements.untouchedSource;
+      void this.fieldStoreService.updateFieldsFromDocuments(ns, [
+        source && !Array.isArray(source) ? source : doc.generateObject(),
+      ]);
+    }
   }
 
   cancelOperation() {
-    // As we use same controller for all operations
-    // (find, count and shardingKeys), aborting will stop all.
-    this.state.abortController?.abort(new Error('This operation was aborted'));
-    this.setState({ abortController: null });
+    if (this.state.loadingMore && !this.disposed) {
+      this.state.abortController?.abort();
+      this.setState({
+        loadingMore: 0,
+        abortController: this.state.loadingCount
+          ? (this.refreshController ?? null)
+          : null,
+      });
+      return;
+    }
+    const error = new Error('This operation was aborted');
+    this.state.abortController?.abort(error);
+    this.refreshController?.abort(error);
+    this.refreshController = undefined;
+    this.setState({
+      abortController: null,
+      loadingCount: false,
+      debouncingLoad: false,
+      loadingMore: 0,
+      ...(this.state.status === DOCUMENTS_STATUS_FETCHING
+        ? { status: DOCUMENTS_STATUS_ERROR, error }
+        : {}),
+    });
   }
 
-  debounceLoading() {
-    this.setState({ debouncingLoad: true });
-
-    const debouncePromise = new Promise((resolve) => {
-      setTimeout(resolve, 200); // 200ms should feel about instant
-    });
-
-    let cancelDebounceLoad: () => void;
-    const loadPromise = new Promise<void>((resolve) => {
-      cancelDebounceLoad = resolve;
-    });
-
-    void Promise.race([debouncePromise, loadPromise]).then(() => {
-      this.setState({ debouncingLoad: false });
-    });
-
-    return cancelDebounceLoad!;
+  debounceLoading(controller: AbortController) {
+    const timer = setTimeout(() => {
+      if (this.state.abortController === controller) {
+        this.setState({ debouncingLoad: false });
+      }
+    }, 200);
+    return () => clearTimeout(timer);
   }
 
   hasProjection(query: BSONObject) {
@@ -2006,21 +2483,21 @@ class CrudStoreImpl
   }
 
   openBulkDeleteDialog() {
+    const query = this.getBulkQuery();
+    if (!query) {
+      return;
+    }
     this.track('Bulk Delete Opened', {}, this.connectionInfoRef.current);
 
-    const PREVIEW_DOCS = 5;
-
-    const previews = (this.state.docs?.slice(0, PREVIEW_DOCS) || []).map(
-      (doc) => {
-        // The idea is just to break the link with the docs in the list so that
-        // expanding/collapsing docs in the modal doesn't modify the ones in the
-        // list.
-        return Document.FromEJSON(doc.toEJSON());
-      }
-    );
-
+    const previews = (this.state.docs ?? []).slice(0, 5).map((doc) => {
+      const source = doc.elements.untouchedSource;
+      return new Document(
+        source && !Array.isArray(source) ? source : doc.generateOriginalObject()
+      );
+    });
     this.setState({
       bulkDelete: {
+        query,
         previews,
         status: 'open',
         affected: this.state.count ?? undefined,
@@ -2028,88 +2505,72 @@ class CrudStoreImpl
     });
   }
 
-  bulkDeleteInProgress() {
-    this.setState({
-      bulkDelete: {
-        ...this.state.bulkDelete,
-        status: 'in-progress',
-      },
-    });
-
-    openBulkDeleteProgressToast({
-      affectedDocuments: this.state.bulkDelete.affected,
-    });
-  }
-
-  bulkDeleteFailed(ex: Error) {
-    openBulkDeleteFailureToast({
-      affectedDocuments: this.state.bulkDelete.affected,
-      error: ex,
-    });
-
-    this.logger.log.error(
-      mongoLogId(1_001_000_268),
-      'Bulk Delete Documents',
-      `Delete operation failed: ${ex.message}`,
-      ex
-    );
-  }
-
-  bulkDeleteSuccess() {
-    openBulkDeleteSuccessToast({
-      affectedDocuments: this.state.bulkDelete.affected,
-      onRefresh: () => void this.refreshDocuments(),
-    });
-  }
-
   closeBulkDeleteDialog() {
-    this.setState({
-      bulkDelete: {
-        ...this.state.bulkDelete,
-        status: 'closed',
-      },
-    });
+    this.setState({ bulkDelete: this.getInitialBulkDeleteState() });
   }
 
   async runBulkDelete() {
-    const query = this.queryBar.getLastAppliedQuery('crud');
-
-    const { affected } = this.state.bulkDelete;
+    const { query, affected, status } = this.state.bulkDelete;
+    if (
+      this.disposed ||
+      this.state.incompleteResult ||
+      !query ||
+      status !== 'open'
+    ) {
+      return;
+    }
+    const { ns, view } = this.state;
+    const { filter = {}, collation, hint } = query;
     this.closeBulkDeleteDialog();
 
     const confirmation = await showConfirmation({
       title: 'Are you absolutely sure?',
-      buttonText: `Delete ${affected ? `${affected} ` : ''} document${
-        affected !== 1 ? 's' : ''
-      }`,
+      buttonText: `Delete ${affected ? `${affected} ` : ''} document${affected !== 1 ? 's' : ''}`,
       description: `This action can not be undone. This will permanently delete ${
         affected ?? 'an unknown number of'
-      } document${affected !== 1 ? 's' : ''}.`,
+      } document${affected !== 1 ? 's' : ''}.${collation ? ` Collation ${toJSString(collation)}.` : ''}`,
       warning:
         'The document list and count may not always reflect the latest updates in real time. This action will apply to all relevant documents, including those not currently visible, so please ensure they are handled safely.',
       variant: 'danger',
     });
 
-    if (confirmation) {
-      this.bulkDeleteInProgress();
-      const { filter = {} } = query;
-      try {
-        await this.dataService.deleteMany(this.state.ns, filter);
-        this.track(
-          'Bulk Delete Executed',
-          {
-            has_filter: Object.keys(query.filter ?? {}).length > 0,
-          },
-          this.connectionInfoRef.current
-        );
-        this.bulkDeleteSuccess();
-        // Emit both events so all listeners update (fixes bulk delete document count not updating)
-        const payload = { view: this.state.view, ns: this.state.ns };
-        this.localAppRegistry.emit('documents-deleted', payload);
-        this.connectionScopedAppRegistry.emit('documents-deleted', payload);
-      } catch (ex) {
-        this.bulkDeleteFailed(ex as Error);
-      }
+    if (!confirmation || this.disposed || this.state.incompleteResult) {
+      return;
+    }
+    openBulkDeleteProgressToast({ affectedDocuments: affected });
+    try {
+      const writeOptions = {
+        collation: queryCollation(collation),
+        hint: hint ?? undefined,
+      };
+      const result = await this.dataService.deleteMany(
+        ns,
+        filter,
+        writeOptions
+      );
+      this.track(
+        'Bulk Delete Executed',
+        { has_filter: Object.keys(filter).length > 0 },
+        this.connectionInfoRef.current
+      );
+      openBulkDeleteSuccessToast({
+        affectedDocuments: result.acknowledged
+          ? result.deletedCount
+          : undefined,
+        onRefresh: this.disposed ? undefined : refreshToastAction(this),
+      });
+      const payload = { view, ns };
+      this.localAppRegistry.emit('documents-deleted', payload);
+      this.connectionScopedAppRegistry.emit('documents-deleted', payload);
+    } catch (err) {
+      const error = err instanceof Error ? err : new Error(String(err));
+      openBulkDeleteFailureToast({ error });
+      this.logger.log.error(
+        mongoLogId(1_001_000_268),
+        'Bulk Delete Documents',
+        `Delete operation failed: ${error.message}`,
+        error
+      );
     }
   }
 
@@ -2131,11 +2592,12 @@ class CrudStoreImpl
   }
 
   openDeleteQueryExportToLanguageDialog(): void {
-    const { filter = {} } = this.queryBar.getLastAppliedQuery('crud');
+    const { filter = {}, collation } = this.state.bulkDelete.query ?? {};
     this.localAppRegistry.emit(
       'open-query-export-to-language',
       {
         filter: toJSString(filter) || '{}',
+        ...(collation && { collation: toJSString(collation) }),
       },
       'Delete Query'
     );
@@ -2150,10 +2612,14 @@ class CrudStoreImpl
       this.connectionInfoRef.current
     );
 
-    const { filter } = this.queryBar.getLastAppliedQuery('crud');
+    const { query, updateText } = this.state.bulkUpdate;
+    if (!query) {
+      return;
+    }
+    const { filter, collation, hint } = query;
     let update;
     try {
-      update = await parseShellBSON(this.state.bulkUpdate.updateText);
+      update = await parseShellBSON(updateText);
     } catch {
       // If this couldn't parse then the update button should have been
       // disabled. So if we get here it is a race condition and ignoring is
@@ -2165,6 +2631,8 @@ class CrudStoreImpl
       _name: name,
       _ns: this.state.ns,
       filter,
+      ...(collation && { collation }),
+      ...(hint && { hint }),
       update,
     });
     openToast('saved-favorite-update-query', {
@@ -2241,14 +2709,27 @@ export function activateDocumentsPlugin(
     localAppRegistry,
     'favorites-open-bulk-update-favorite',
     (query: { update: BSONObject }) => {
-      void store.refreshDocuments();
-      void store.openBulkUpdateModal(
-        toJSString(query.update) || INITIAL_BULK_UPDATE_TEXT
-      );
+      const refresh = store.refreshDocuments();
+      const controller = store.refreshController;
+      void refresh.then(() => {
+        if (!controller?.signal.aborted) {
+          void store.openBulkUpdateModal(
+            toJSString(query.update) || INITIAL_BULK_UPDATE_TEXT
+          );
+        }
+      });
     }
   );
 
   // these can change later
+  on(instance, 'change:isSearchIndexesSupported', () => {
+    if (!collection.isView) {
+      store.setState({
+        isSearchIndexesSupported: !!instance.isSearchIndexesSupported,
+      });
+    }
+  });
+
   on(instance, 'change:isWritable', () => {
     store.setState({ isWritable: instance.isWritable });
   });
@@ -2258,7 +2739,7 @@ export function activateDocumentsPlugin(
   });
 
   on(globalAppRegistry, 'refresh-data', () => {
-    void store.refreshDocuments();
+    void store.refreshDocuments(false, true);
   });
 
   on(
@@ -2281,20 +2762,20 @@ export function activateDocumentsPlugin(
     }
   });
 
-  if (!options.noRefreshOnConfigure) {
+  const initialUpdate = isPlainDocument(options.query)
+    ? options.query.update
+    : undefined;
+  if (!options.noRefreshOnConfigure || initialUpdate) {
     queueMicrotask(() => {
-      void store.refreshDocuments();
-    });
-  }
-
-  if ((options.query as any)?.update) {
-    // This will be set if the user clicked a bulk update query on the My Queries page
-    const initialUpdate: BSONObject | undefined = (options.query as any)
-      ?.update;
-    const updateText = initialUpdate ? toJSString(initialUpdate) : undefined;
-
-    queueMicrotask(() => {
-      void store.openBulkUpdateModal(updateText);
+      const refresh = store.refreshDocuments();
+      const controller = store.refreshController;
+      if (initialUpdate) {
+        void refresh.then(() => {
+          if (!controller?.signal.aborted) {
+            void store.openBulkUpdateModal(toJSString(initialUpdate));
+          }
+        });
+      }
     });
   }
 
@@ -2305,9 +2786,115 @@ export function activateDocumentsPlugin(
     store,
     actions,
     deactivate() {
+      store.disposed = true;
       store.cancelOperation();
+      store.closeBulkUpdateModal();
+      store.closeBulkDeleteDialog();
       cleanup();
     },
+  };
+}
+
+// Less than the 16 MB and the 200 levels that the server accepts: the command
+// has more parts, and the precondition needs about four levels for each one
+const MAX_REPLACE_SIZE = 15 * 1024 * 1024;
+const MAX_GUARDED_DEPTH = 40;
+
+function canSendWith(
+  precondition: BSONObject,
+  replacement: BSONObject
+): boolean {
+  return (
+    calculateObjectSize(precondition) + calculateObjectSize(replacement) <=
+    MAX_REPLACE_SIZE
+  );
+}
+
+function depthOf(value: unknown): number {
+  if (!Array.isArray(value) && !isPlainDocument(value)) {
+    return 0;
+  }
+  let deepest = 0;
+  for (const entry of Object.values(value)) {
+    deepest = Math.max(deepest, depthOf(entry));
+  }
+  return deepest + 1;
+}
+
+function unchangedDocument(original: BSONObject): BSONObject {
+  const equal = { $eq: ['$$ROOT', { $literal: original }] };
+  const types = sameAmbiguousBSONTypes(original, '$$ROOT');
+  // The equality check establishes the shape and field order before any
+  // positional access. MongoDB equality alone can equate different BSON types.
+  return types ? { $cond: [equal, types, false] } : equal;
+}
+
+function sameAmbiguousBSONTypes(
+  value: unknown,
+  expression: unknown
+): BSONObject | undefined {
+  if (Array.isArray(value) || isPlainDocument(value)) {
+    const isArray = Array.isArray(value);
+    const values: unknown[] = isArray ? value : Object.values(value);
+    const checks = values.flatMap((entry, index) => {
+      const check = sameAmbiguousBSONTypes(entry, {
+        $arrayElemAt: ['$$values', index],
+      });
+      return check ? [check] : [];
+    });
+    if (!checks.length) {
+      return;
+    }
+    return {
+      $let: {
+        vars: {
+          values: isArray
+            ? expression
+            : {
+                $map: { input: { $objectToArray: expression }, in: '$$this.v' },
+              },
+        },
+        in: { $and: checks },
+      },
+    };
+  }
+
+  let type: string;
+  if (value instanceof Int32) {
+    type = 'int';
+  } else if (value instanceof Double) {
+    type = 'double';
+  } else if (value instanceof Decimal128) {
+    type = 'decimal';
+  } else if (value instanceof Long && value._bsontype === 'Long') {
+    type = 'long';
+  } else if (value instanceof BSONSymbol) {
+    type = 'symbol';
+  } else if (typeof value === 'string') {
+    type = 'string';
+  } else if (value === null) {
+    type = 'null';
+  } else {
+    return;
+  }
+  return { $eq: [{ $type: expression }, type] };
+}
+
+function queryCollation(
+  collation: Query['collation']
+): CollationOptions | undefined {
+  if (collation) {
+    return { ...collation, locale: collation.locale };
+  }
+}
+
+function refreshToastAction(store: CrudStoreImpl) {
+  const storeRef = new WeakRef(store);
+  return () => {
+    const current = storeRef.deref();
+    if (current && !current.disposed) {
+      void current.refreshDocuments(false, true);
+    }
   };
 }
 
@@ -2400,13 +2987,15 @@ export async function parseShellBSON(
  * would enumerate no fields and silently insert an empty document, so we
  * reject anything that isn't a plain object.
  */
+function isPlainDocument(value: unknown): value is Record<string, unknown> {
+  return isPlainObject(value);
+}
+
 function assertPlainDocument(parsed: unknown): BSONObject {
-  const prototype =
-    parsed && typeof parsed === 'object' ? Object.getPrototypeOf(parsed) : null;
-  if (prototype !== Object.prototype && prototype !== null) {
+  if (!isPlainDocument(parsed)) {
     throw new Error('The provided definition is not a valid document.');
   }
-  return parsed as BSONObject;
+  return parsed;
 }
 
 function insertModeForTelemetry(
@@ -2471,7 +3060,14 @@ export async function parseInsertDocumentArray(
       (doc) => new HadronDocument(assertPlainDocument(doc))
     );
   }
-  return HadronDocument.FromEJSONArray(text);
+  const parsed: unknown = parseInsertEJSON(text);
+  return (Array.isArray(parsed) ? parsed : [parsed]).map(
+    (doc: unknown) => new HadronDocument(assertPlainDocument(doc))
+  );
+}
+
+function canonicalEJSON(value: unknown): string {
+  return EJSON.stringify(value, null, 2, { relaxed: false });
 }
 
 function serializeInsertDocument(
@@ -2483,7 +3079,7 @@ function serializeInsertDocument(
   }
   return view === 'shell'
     ? (toJSString(doc.generateObject()) ?? '')
-    : doc.toEJSON();
+    : canonicalEJSON(doc.generateObject());
 }
 
 /**
@@ -2503,9 +3099,7 @@ async function convertInsertText(
       from === 'shell'
         ? await parseShellBSON(text)
         : EJSON.parse(text, { relaxed: false });
-    return to === 'shell'
-      ? (toJSString(value) ?? text)
-      : objectToIdiomaticEJSON(value);
+    return to === 'shell' ? (toJSString(value) ?? text) : canonicalEJSON(value);
   } catch {
     // This shouldn't happen as switching is disabled in
     // the UI when parsing fails.

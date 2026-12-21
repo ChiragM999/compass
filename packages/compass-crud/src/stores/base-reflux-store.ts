@@ -1,3 +1,4 @@
+import './disable-reflux-keep';
 import type { Store, StoreDefinition } from 'reflux';
 
 // Helper for reflux stores in TS

@@ -39,6 +39,12 @@ const configureActions = () => {
     'updateMaxDocumentsPerPage',
   ]);
 
+  // DocumentList must flush the store notification inside the switcher's click.
+  actions.viewChanged.sync = true;
+  // The store must acquire the document's write lock before the UI can edit again.
+  actions.updateDocument.sync = true;
+  actions.replaceDocument.sync = true;
+  actions.removeDocument.sync = true;
   return actions;
 };
 

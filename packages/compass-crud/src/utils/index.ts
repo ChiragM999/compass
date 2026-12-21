@@ -3,6 +3,7 @@ import { PerformanceSignals } from '@mongodb-js/compass-components';
 import { parse, ParseMode } from '@mongodb-js/shell-bson-parser';
 import type Document from '@mongodb-js/hadron-document';
 import type { Element } from '@mongodb-js/hadron-document';
+import TypeChecker from '@mongodb-js/hadron-type-checker';
 
 export { countDocuments, fetchShardingKeys } from './cancellable-queries';
 
@@ -19,10 +20,35 @@ export const fieldStringLen = (value: unknown) => {
   return length === 0 ? 1 : length;
 };
 
+const UNBOUND_ARRAY_TYPES = ['Object', 'Document', 'ObjectId', 'String'];
+
+function hasUnboundArray(value: unknown, thresholdLength: number): boolean {
+  if (Array.isArray(value)) {
+    return (
+      value.length >= thresholdLength &&
+      value.some((item) => UNBOUND_ARRAY_TYPES.includes(TypeChecker.type(item)))
+    );
+  }
+  if (TypeChecker.type(value) === 'Object') {
+    return Object.values(value ?? {}).some((child) =>
+      hasUnboundArray(child, thresholdLength)
+    );
+  }
+  return false;
+}
+
 export function shouldShowUnboundArrayInsight(
   el: Document | Element,
   thresholdLength = 250
 ) {
+  const untouched = el.elements?.untouchedSource;
+  if (untouched) {
+    return el.isRoot()
+      ? Object.values(untouched).some((child) =>
+          hasUnboundArray(child, thresholdLength)
+        )
+      : hasUnboundArray(untouched, thresholdLength);
+  }
   if (el.isRoot() || el.currentType === 'Object') {
     for (const child of el.elements ?? []) {
       if (shouldShowUnboundArrayInsight(child, thresholdLength)) {
@@ -36,9 +62,7 @@ export function shouldShowUnboundArrayInsight(
       el.elements &&
       el.elements.size >= thresholdLength &&
       el.elements.some((el) => {
-        return ['Object', 'Document', 'ObjectId', 'String'].includes(
-          el.currentType
-        );
+        return UNBOUND_ARRAY_TYPES.includes(el.currentType);
       })
     );
   }

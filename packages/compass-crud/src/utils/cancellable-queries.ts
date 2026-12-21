@@ -14,6 +14,7 @@ export async function countDocuments(
     limit,
     maxTimeMS,
     hint,
+    collation,
   }: { signal: AbortSignal; skip?: number; limit?: number } & Parameters<
     typeof dataService.aggregate
   >[2],
@@ -24,6 +25,7 @@ export async function countDocuments(
   const opts = {
     maxTimeMS: capMaxTimeMSAtPreferenceLimit(preferences, maxTimeMS),
     hint,
+    collation,
   };
 
   let $match: BSONObject;
