@@ -202,7 +202,7 @@ describe('Collection tab mock data generator integration', function () {
         );
       });
       expect(ensureAiFeatureAccess).to.have.been.calledOnce;
-      expect(screen.getByTestId('generate-mock-data-modal')).to.be.closed;
+      expect(screen.queryByTestId('generate-mock-data-modal')).to.not.exist;
       expect(firstScreenEvent).not.to.have.been.called;
 
       await act(async () => {
@@ -257,7 +257,7 @@ describe('Collection tab mock data generator integration', function () {
       });
       expect(track.withArgs('Mock Data Generator Screen Viewed')).not.to.have
         .been.called;
-      expect(screen.getByTestId('generate-mock-data-modal')).to.be.closed;
+      expect(screen.queryByTestId('generate-mock-data-modal')).to.not.exist;
       expect(sampleCursor).not.to.have.been.called;
     });
   }

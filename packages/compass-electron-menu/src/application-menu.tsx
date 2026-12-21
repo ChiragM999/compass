@@ -1,4 +1,4 @@
-import React, { useContext, useEffect } from 'react';
+import React, { useContext, useEffect, useLayoutEffect, useRef } from 'react';
 import type { CompassAppMenu, MenuItemConstructorOptions } from './types';
 import { transformAppMenu } from './types';
 import { getObjectId } from './util';
@@ -71,7 +71,24 @@ export function useApplicationMenu({
 }): void {
   const { showApplicationMenu, handleMenuRole } = useApplicationMenuService();
 
+  const menuKey = menu
+    ? JSON.stringify(
+        transformAppMenu(menu, (item) => ({
+          ...item,
+          click: item.click && getObjectId(item.click),
+        }))
+      )
+    : undefined;
+  const rolesKey = roles
+    ? JSON.stringify(Object.values(roles).map(getObjectId))
+    : undefined;
+  const payload = useRef({ menu, roles });
+  useLayoutEffect(() => {
+    payload.current = { menu, roles };
+  }, [menu, roles]);
+
   useEffect(() => {
+    const { menu, roles } = payload.current;
     const subscriptions = [
       menu && showApplicationMenu(menu),
       ...Object.entries(roles ?? {}).map(([role, handler]) =>
@@ -82,20 +99,5 @@ export function useApplicationMenu({
     return () => {
       for (const unsubscribe of subscriptions) unsubscribe?.();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    showApplicationMenu,
-    handleMenuRole,
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    menu
-      ? JSON.stringify(
-          transformAppMenu(menu, (item) => ({
-            ...item,
-            click: item.click && getObjectId(item.click),
-          }))
-        )
-      : undefined,
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    roles ? JSON.stringify(Object.values(roles).map(getObjectId)) : undefined,
-  ]);
+  }, [showApplicationMenu, handleMenuRole, menuKey, rolesKey]);
 }

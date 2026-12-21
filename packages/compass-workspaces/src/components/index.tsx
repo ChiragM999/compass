@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   css,
   cx,
@@ -17,6 +17,10 @@ import {
   type OpenWorkspaceOptions,
 } from '../stores/workspaces';
 
+import GoToLauncher from './go-to-launcher';
+import { isModKey, TOGGLE_SIDEBAR_EVENT } from './commands';
+import { usePreference } from '@mongodb-js/compass-preferences-model/provider';
+import { rememberCollection } from '../stores/collection-navigation';
 import { connect } from '../stores/context';
 import { WorkspacesServiceProvider } from '../provider';
 import Workspaces from './workspaces';
@@ -69,7 +73,9 @@ type WorkspacesWithSidebarProps = {
    * would return back true or false depending on whether or not tabs can be
    * safely closed without losing any important unsaved changes
    */
-  onBeforeUnloadCallbackRequest?: (canCloseCallback: () => boolean) => void;
+  onBeforeUnloadCallbackRequest?: (
+    canCloseCallback: () => boolean
+  ) => void | (() => void);
 };
 
 const containerLightThemeStyles = css({
@@ -97,8 +103,15 @@ const workspacesStyles = css({
   minWidth: '730px', // roughly the minimum needed for the CRUD toolbars
 });
 
+const compactTabsStyles = css({
+  '--workspace-tab-height': '36px',
+  '--workspace-tab-strip-min-height': '36px',
+  '--workspace-new-tab-margin': '0px 4px',
+});
+
 const sidebarStyles = css({
   minHeight: 0,
+  '&[hidden]': { display: 'none' },
 });
 
 const WorkspacesWithSidebar: React.FunctionComponent<
@@ -112,10 +125,33 @@ const WorkspacesWithSidebar: React.FunctionComponent<
   renderModals,
 }) => {
   const darkMode = useDarkMode();
+  const compactTabs = usePreference('compactDocuments');
   const onChange = useCurrentValueRef(onActiveWorkspaceTabChange);
   useEffect(() => {
     onChange.current(activeTab, activeTabCollectionInfo);
   }, [activeTab, activeTabCollectionInfo, onChange]);
+  useEffect(() => {
+    rememberCollection(activeTab);
+  }, [activeTab]);
+  const [sidebarHidden, setSidebarHidden] = useState(false);
+  useEffect(() => {
+    const toggle = () => setSidebarHidden((hidden) => !hidden);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.code === 'KeyB' && isModKey(event) && !event.shiftKey) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat) {
+          toggle();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener(TOGGLE_SIDEBAR_EVENT, toggle);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener(TOGGLE_SIDEBAR_EVENT, toggle);
+    };
+  }, []);
   useSyncAssistantGlobalState('activeWorkspace', activeTab);
   return (
     <WorkspacesServiceProvider>
@@ -125,11 +161,18 @@ const WorkspacesWithSidebar: React.FunctionComponent<
           darkMode ? containerDarkThemeStyles : containerLightThemeStyles
         )}
       >
-        <div className={sidebarStyles}>{renderSidebar?.()}</div>
-        <div className={workspacesStyles}>
+        {/* Stays mounted, so that the tree keeps its state */}
+        <div className={sidebarStyles} hidden={sidebarHidden}>
+          {renderSidebar?.()}
+        </div>
+        <div
+          className={cx(workspacesStyles, compactTabs && compactTabsStyles)}
+          style={sidebarHidden ? { gridColumn: '1 / -1' } : undefined}
+        >
           <Workspaces openOnEmptyWorkspace={openOnEmptyWorkspace}></Workspaces>
         </div>
       </div>
+      <GoToLauncher />
       {renderModals?.()}
     </WorkspacesServiceProvider>
   );

@@ -4,6 +4,7 @@ import {
   Icon,
   css,
   spacing,
+  useDrawerActions,
 } from '@mongodb-js/compass-components';
 import { useConnectionInfo } from '@mongodb-js/compass-connections/provider';
 import { useOpenWorkspace } from '@mongodb-js/compass-workspaces/provider';
@@ -44,8 +45,18 @@ const CollectionHeaderActions: React.FunctionComponent<
   const { id: connectionId, atlasMetadata } = connectionInfo;
   const { openCollectionWorkspace, openEditViewWorkspace, openShellWorkspace } =
     useOpenWorkspace();
-  const { readWrite: preferencesReadWrite, enableShell: showOpenShellButton } =
-    usePreferences(['readWrite', 'enableShell']);
+  const {
+    readWrite: preferencesReadWrite,
+    enableShell: showOpenShellButton,
+    compactDocuments: isCompact,
+    enableAtlasSearchIndexes: hasIndexesDrawer,
+  } = usePreferences([
+    'readWrite',
+    'enableShell',
+    'compactDocuments',
+    'enableAtlasSearchIndexes',
+  ]);
+  const { openDrawer } = useDrawerActions();
   const track = useTelemetry();
 
   const { database, collection } = toNS(namespace);
@@ -71,9 +82,24 @@ const CollectionHeaderActions: React.FunctionComponent<
             track('Open Shell', { entrypoint: 'collection' }, connectionInfo);
           }}
           leftGlyph={<Icon glyph="Shell"></Icon>}
+          aria-label="Open MongoDB shell"
+          title={isCompact ? 'Open MongoDB shell' : undefined}
         >
-          Open MongoDB shell
+          {!isCompact && 'Open MongoDB shell'}
         </Button>
+      )}
+
+      {isCompact && hasIndexesDrawer && (
+        <Button
+          size="small"
+          data-testid="collection-header-open-indexes-button"
+          onClick={() => {
+            openDrawer('compass-indexes-drawer');
+          }}
+          leftGlyph={<Icon glyph="SearchIndex"></Icon>}
+          aria-label="Indexes"
+          title="Indexes"
+        ></Button>
       )}
 
       {atlasMetadata && (

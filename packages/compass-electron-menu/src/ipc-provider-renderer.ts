@@ -33,8 +33,12 @@ function translateCallsToHandlerIds(
   return [transformedMenu, handlerIds];
 }
 
+type HiddenMenu = { id: UUIDString; structure: string; handlerIds: string[] };
+
 export class ApplicationMenu implements ApplicationMenuProvider {
   handlers = new Map<string, () => void>();
+  // Menus that were hidden just now and are still shown by the main process
+  private hiddenMenus = new Set<HiddenMenu>();
   ipcRenderer: HadronIpcRenderer | undefined;
 
   constructor(ipcRenderer: HadronIpcRenderer | undefined) {
@@ -50,23 +54,43 @@ export class ApplicationMenu implements ApplicationMenuProvider {
   }
 
   showApplicationMenu = (menu: CompassAppMenu): (() => void) => {
-    const id = uuid();
     const [translatedMenu, handlers] = translateCallsToHandlerIds(menu);
-    for (const [handlerId, handler] of handlers.entries()) {
-      this.handlers.set(handlerId, handler);
+    const structure = JSON.stringify(
+      transformAppMenu(menu, (item) => ({ ...item, click: !!item.click }))
+    );
+    // Switching between tabs of the same type hides a menu and shows the same
+    // one with other handlers. Building the menu again takes the main process
+    // a few milliseconds, so only the handlers are replaced
+    let shownMenu = [...this.hiddenMenus].find((hiddenMenu) => {
+      return hiddenMenu.structure === structure;
+    });
+    if (shownMenu) {
+      this.hiddenMenus.delete(shownMenu);
+    } else {
+      shownMenu = { id: uuid(), structure, handlerIds: [...handlers.keys()] };
+      void this.ipcRenderer?.call('application-menu:modify-application-menu', {
+        id: shownMenu.id,
+        menu: translatedMenu,
+      });
     }
-    void this.ipcRenderer?.call('application-menu:modify-application-menu', {
-      id,
-      menu: translatedMenu,
+    const { id, handlerIds } = shownMenu;
+    [...handlers.values()].forEach((handler, index) => {
+      this.handlers.set(handlerIds[index], handler);
     });
     return () => {
-      void this.ipcRenderer?.call('application-menu:modify-application-menu', {
-        id,
-        menu: undefined,
-      });
-      for (const handlerId of handlers.keys()) {
+      for (const handlerId of handlerIds) {
         this.handlers.delete(handlerId);
       }
+      const hiddenMenu = { id, structure, handlerIds };
+      this.hiddenMenus.add(hiddenMenu);
+      queueMicrotask(() => {
+        if (this.hiddenMenus.delete(hiddenMenu)) {
+          void this.ipcRenderer?.call(
+            'application-menu:modify-application-menu',
+            { id, menu: undefined }
+          );
+        }
+      });
     };
   };
 

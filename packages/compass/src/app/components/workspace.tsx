@@ -1,9 +1,5 @@
-import React, { useCallback } from 'react';
-import { WorkspaceTab as ShellWorkspace } from '@mongodb-js/compass-shell';
-import {
-  WorkspaceTab as CollectionWorkspace,
-  CollectionTabsProvider,
-} from '@mongodb-js/compass-collection';
+import React, { useCallback, useEffect } from 'react';
+import { ipcRenderer } from '@mongodb-js/hadron-ipc';
 import type {
   WorkspaceTab,
   CollectionTabInfo,
@@ -13,34 +9,44 @@ import WorkspacesPlugin, {
   WorkspacesProvider,
 } from '@mongodb-js/compass-workspaces';
 import { DesktopWorkspaceTab as WelcomeWorkspace } from '@mongodb-js/compass-welcome';
-import { WorkspaceTab as MyQueriesWorkspace } from '@mongodb-js/compass-saved-aggregations-queries';
-import { WorkspaceTab as PerformanceWorkspace } from '@mongodb-js/compass-serverstats';
+import { CompassSidebarPlugin } from '@mongodb-js/compass-sidebar';
+import { preloadConnectionImportExportModals } from '@mongodb-js/compass-connection-import-export';
+import updateTitle from '../utils/update-title';
+import { preloadConnectionForm } from '../lazy-connection-form';
+import { getConnectionTitle } from '@mongodb-js/connection-info';
 import {
+  prepareToConnect,
+  useConnectionActions,
+  useConnectionsListRef,
+} from '@mongodb-js/compass-connections/provider';
+import { CompassAssistantDrawerWithConnections } from './compass-assistant-drawer';
+
+import {
+  CollectionWorkspace,
   DatabasesWorkspaceTab,
   CollectionsWorkspaceTab,
+  MyQueriesWorkspace,
   CreateNamespacePlugin,
   DropNamespacePlugin,
   RenameCollectionPlugin,
-} from '@mongodb-js/compass-databases-collections';
-import { CompassSidebarPlugin } from '@mongodb-js/compass-sidebar';
-import CompassQueryBarPlugin from '@mongodb-js/compass-query-bar';
-import { CompassDocumentsPlugin } from '@mongodb-js/compass-crud';
-import {
-  CompassAggregationsPlugin,
+  ShellWorkspace,
+  PerformanceWorkspace,
+  DataModelingWorkspaceTab,
   CreateViewPlugin,
-} from '@mongodb-js/compass-aggregations';
-import { CompassSchemaPlugin } from '@mongodb-js/compass-schema';
-import { CompassIndexesPlugin } from '@mongodb-js/compass-indexes';
-import { CompassSchemaValidationPlugin } from '@mongodb-js/compass-schema-validation';
-import { CompassGlobalWritesPlugin } from '@mongodb-js/compass-global-writes';
-import { ImportPlugin, ExportPlugin } from '@mongodb-js/compass-import-export';
-import ExplainPlanCollectionTabModal from '@mongodb-js/compass-explain-plan';
-import ExportToLanguageCollectionTabModal from '@mongodb-js/compass-export-to-language';
-import { getConnectionTitle } from '@mongodb-js/connection-info';
-import { useConnectionsListRef } from '@mongodb-js/compass-connections/provider';
-import { DataModelingWorkspaceTab } from '@mongodb-js/compass-data-modeling';
-import updateTitle from '../utils/update-title';
-import { CompassAssistantDrawerWithConnections } from './compass-assistant-drawer';
+  ImportPlugin,
+  ExportPlugin,
+} from './lazy-plugins';
+
+function registerBeforeUnload(canClose: () => boolean) {
+  function onBeforeUnload(event: BeforeUnloadEvent) {
+    if (!canClose()) {
+      event.preventDefault();
+      event.returnValue = false;
+    }
+  }
+  window.addEventListener('beforeunload', onBeforeUnload);
+  return () => window.removeEventListener('beforeunload', onBeforeUnload);
+}
 
 export default function Workspace({
   appName,
@@ -52,6 +58,14 @@ export default function Workspace({
   >['onActiveWorkspaceTabChange'];
 }): React.ReactElement {
   const { getConnectionById } = useConnectionsListRef();
+
+  const { createNewConnection } = useConnectionActions();
+  useEffect(() => {
+    ipcRenderer?.on('window:new-connection', createNewConnection);
+    return () => {
+      ipcRenderer?.off('window:new-connection', createNewConnection);
+    };
+  }, [createNewConnection]);
 
   const onWorkspaceTabChange = useCallback(
     (ws: WorkspaceTab | null, collectionInfo: CollectionTabInfo | null) => {
@@ -72,6 +86,32 @@ export default function Workspace({
     [appName, getConnectionById, onActiveWorkspaceTabChange]
   );
 
+  // Almost every session needs these. Loading them in the first pause after the
+  // window is drawn keeps the start short and their first use just as fast
+  useEffect(() => {
+    let handle: number;
+    const preload = [
+      prepareToConnect,
+      preloadConnectionForm,
+      DatabasesWorkspaceTab.preload,
+      CollectionWorkspace.preload,
+      preloadConnectionImportExportModals,
+    ];
+    const loadNext = () => {
+      preload.shift()?.();
+      if (preload.length) {
+        handle = requestIdleCallback(loadNext);
+      }
+    };
+    const timer = setTimeout(() => {
+      handle = requestIdleCallback(loadNext);
+    }, 500);
+    return () => {
+      clearTimeout(timer);
+      cancelIdleCallback(handle);
+    };
+  }, []);
+
   return (
     <WorkspacesProvider
       value={[
@@ -85,38 +125,25 @@ export default function Workspace({
         DataModelingWorkspaceTab,
       ]}
     >
-      <CollectionTabsProvider
-        queryBar={CompassQueryBarPlugin}
-        tabs={[
-          CompassDocumentsPlugin,
-          CompassAggregationsPlugin,
-          CompassSchemaPlugin,
-          CompassIndexesPlugin,
-          CompassSchemaValidationPlugin,
-          CompassGlobalWritesPlugin,
-        ]}
-        modals={[
-          ExplainPlanCollectionTabModal,
-          ExportToLanguageCollectionTabModal,
-        ]}
-      >
-        <WorkspacesPlugin
-          initialWorkspaceTabs={[{ type: 'Welcome' }]}
-          onActiveWorkspaceTabChange={onWorkspaceTabChange}
-          renderSidebar={() => <CompassSidebarPlugin />}
-          renderModals={() => (
-            <>
-              <ImportPlugin></ImportPlugin>
-              <ExportPlugin></ExportPlugin>
-              <CreateViewPlugin></CreateViewPlugin>
-              <CreateNamespacePlugin></CreateNamespacePlugin>
-              <DropNamespacePlugin></DropNamespacePlugin>
-              <RenameCollectionPlugin></RenameCollectionPlugin>
+      <WorkspacesPlugin
+        initialWorkspaceTabs={[{ type: 'Welcome' }]}
+        onBeforeUnloadCallbackRequest={registerBeforeUnload}
+        onActiveWorkspaceTabChange={onWorkspaceTabChange}
+        renderSidebar={() => <CompassSidebarPlugin />}
+        renderModals={() => (
+          <>
+            <ImportPlugin></ImportPlugin>
+            <ExportPlugin></ExportPlugin>
+            <CreateViewPlugin></CreateViewPlugin>
+            <CreateNamespacePlugin></CreateNamespacePlugin>
+            <DropNamespacePlugin></DropNamespacePlugin>
+            <RenameCollectionPlugin></RenameCollectionPlugin>
+            {process.env.COMPASS_DISABLE_AI !== '1' && (
               <CompassAssistantDrawerWithConnections appName="Compass" />
-            </>
-          )}
-        ></WorkspacesPlugin>
-      </CollectionTabsProvider>
+            )}
+          </>
+        )}
+      ></WorkspacesPlugin>
     </WorkspacesProvider>
   );
 }

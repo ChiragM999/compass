@@ -3,7 +3,7 @@ import { connect } from 'react-redux';
 import toNS from '@mongodb-js/mongodb-ns';
 import {
   useConnectionInfo,
-  useConnectionsListRef,
+  useConnectionInfoForId,
 } from '@mongodb-js/compass-connections/provider';
 import { WorkspaceTab } from '@mongodb-js/compass-components';
 import type { PluginHeaderProps } from '@mongodb-js/workspace-info';
@@ -27,11 +27,10 @@ function PluginTitle({
   namespace,
   ...tabProps
 }: PluginTitleProps) {
-  const { getConnectionById } = useConnectionsListRef();
   const { id: connectionId } = useConnectionInfo();
 
   const { database, collection, ns } = toNS(namespace);
-  const connectionName = getConnectionById(connectionId)?.title || '';
+  const connectionName = useConnectionInfoForId(connectionId)?.title || '';
   const collectionType = isTimeSeries
     ? 'timeseries'
     : isReadonly

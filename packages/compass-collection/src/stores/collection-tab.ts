@@ -189,34 +189,36 @@ export function activatePlugin(
     store.dispatch(selectTab('Schema'));
   });
 
-  on(localAppRegistry, 'open-mock-data-generator-modal', () => {
-    void store.dispatch(openMockDataGeneratorModal());
-  });
+  if (process.env.COMPASS_DISABLE_AI !== '1') {
+    on(localAppRegistry, 'open-mock-data-generator-modal', () => {
+      void store.dispatch(openMockDataGeneratorModal());
+    });
 
-  const handleSchemaAnalysisInvalidated = () => {
-    if (
-      !isMockDataGeneratorEligible(
-        store.getState().metadata,
-        preferences.getPreferences()
-      )
-    ) {
-      store.dispatch(cancelSchemaAnalysis());
-      store.dispatch(mockDataGeneratorModalClosed());
+    const handleSchemaAnalysisInvalidated = () => {
+      if (
+        !isMockDataGeneratorEligible(
+          store.getState().metadata,
+          preferences.getPreferences()
+        )
+      ) {
+        store.dispatch(cancelSchemaAnalysis());
+        store.dispatch(mockDataGeneratorModalClosed());
+      }
+    };
+
+    for (const preference of [
+      'enableGenAIFeatures',
+      'enableGenAIFeaturesAtlasOrg',
+      'readOnly',
+      'enableMockDataGenerator',
+    ] as const) {
+      addCleanup(
+        preferences.onPreferenceValueChanged(
+          preference,
+          handleSchemaAnalysisInvalidated
+        )
+      );
     }
-  };
-
-  for (const preference of [
-    'enableGenAIFeatures',
-    'enableGenAIFeaturesAtlasOrg',
-    'readOnly',
-    'enableMockDataGenerator',
-  ] as const) {
-    addCleanup(
-      preferences.onPreferenceValueChanged(
-        preference,
-        handleSchemaAnalysisInvalidated
-      )
-    );
   }
 
   void collectionModel

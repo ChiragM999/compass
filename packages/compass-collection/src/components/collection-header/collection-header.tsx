@@ -9,14 +9,36 @@ import {
   Breadcrumbs,
 } from '@mongodb-js/compass-components';
 import type { BreadcrumbItem, Signal } from '@mongodb-js/compass-components';
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
+import { connect } from 'react-redux';
 import toNS from '@mongodb-js/mongodb-ns';
 import { useOpenWorkspace } from '@mongodb-js/compass-workspaces/provider';
 import { useConnectionInfo } from '@mongodb-js/compass-connections/provider';
 import { getConnectionTitle } from '@mongodb-js/connection-info';
 import CollectionHeaderActions from '../collection-header-actions';
-import MockDataGeneratorModal from '../mock-data-generator-modal/mock-data-generator-modal';
+import type LazyMockDataGeneratorModal from '../mock-data-generator-modal/mock-data-generator-modal';
+import type { CollectionState } from '../../modules/collection-tab';
 import { CollectionBadge } from './badges';
+
+const MockDataGeneratorModal = React.lazy<typeof LazyMockDataGeneratorModal>(
+  // @ts-expect-error the bundler resolves this path, see compass/src/main/index.ts
+  () => import('../mock-data-generator-modal/mock-data-generator-modal')
+);
+
+// Stays mounted after the first time, so that it can close with an animation
+const DeferredMockDataGeneratorModal = connect((state: CollectionState) => ({
+  isOpen: state.mockDataGenerator.isModalOpen,
+}))(function DeferredMockDataGeneratorModal({ isOpen }: { isOpen: boolean }) {
+  const [requested, setRequested] = useState(false);
+  if (isOpen && !requested) {
+    setRequested(true);
+  }
+  return requested ? (
+    <React.Suspense fallback={null}>
+      <MockDataGeneratorModal />
+    </React.Suspense>
+  ) : null;
+});
 
 const collectionHeaderStyles = css({
   padding: spacing[400],
@@ -28,6 +50,14 @@ const collectionHeaderStyles = css({
   justifyContent: 'space-between',
   gap: spacing[200],
 });
+
+const compactHeaderStyles = css({
+  minWidth: 0,
+  minHeight: 28,
+  paddingBlock: `${spacing[200]}px 0`,
+});
+
+const compactBreadcrumbStyles = css({ paddingBlock: 0 });
 
 const breadcrumbStyles = css({
   paddingTop: spacing[200],
@@ -49,6 +79,7 @@ const actionsStyles = css({
 
 type CollectionHeaderProps = {
   namespace: string;
+  compact?: boolean;
   isReadonly: boolean;
   isTimeSeries: boolean;
   isClustered: boolean;
@@ -83,6 +114,7 @@ const getInsightsForPipeline = (pipeline: any[], isAtlas: boolean) => {
 
 const CollectionHeader: React.FunctionComponent<CollectionHeaderProps> = ({
   namespace,
+  compact = false,
   isReadonly,
   isTimeSeries,
   isClustered,
@@ -140,18 +172,23 @@ const CollectionHeader: React.FunctionComponent<CollectionHeaderProps> = ({
     openDatabasesWorkspace,
   ]);
 
-  const insights = sourcePipeline?.length
-    ? getInsightsForPipeline(sourcePipeline, isAtlas)
-    : [];
+  const insights =
+    process.env.COMPASS_DISABLE_INSIGHTS !== '1' && sourcePipeline?.length
+      ? getInsightsForPipeline(sourcePipeline, isAtlas)
+      : [];
   return (
     <div
       className={cx(
         collectionHeaderStyles,
+        compact && compactHeaderStyles,
         darkMode ? collectionHeaderDarkStyles : collectionHeaderLightStyles
       )}
       data-testid="collection-header"
     >
-      <Breadcrumbs className={breadcrumbStyles} items={breadcrumbItems} />
+      <Breadcrumbs
+        className={cx(breadcrumbStyles, compact && compactBreadcrumbStyles)}
+        items={breadcrumbItems}
+      />
       {isReadonly && <CollectionBadge type="readonly" />}
       {isTimeSeries && <CollectionBadge type="timeseries" />}
       {isClustered && <CollectionBadge type="clustered" />}
@@ -167,7 +204,9 @@ const CollectionHeader: React.FunctionComponent<CollectionHeaderProps> = ({
           sourcePipeline={sourcePipeline}
         />
       </div>
-      <MockDataGeneratorModal />
+      {process.env.COMPASS_DISABLE_AI !== '1' && (
+        <DeferredMockDataGeneratorModal />
+      )}
     </div>
   );
 };

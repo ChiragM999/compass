@@ -17,6 +17,7 @@ import {
   useGlobalAppRegistry,
   useLocalAppRegistry,
 } from '@mongodb-js/compass-app-registry';
+import { useIsActiveWorkspaceTab } from '@mongodb-js/compass-workspaces/provider';
 import { useSyncAssistantGlobalState } from '@mongodb-js/compass-assistant';
 import type { CollectionTabOptions } from '../stores/collection-tab';
 import { type CollectionState, selectTab } from '../modules/collection-tab';
@@ -43,6 +44,28 @@ type ReplaceSpacesWithUnderscores<S extends string> =
 function trackingIdForTabName(name: string) {
   return name.toLowerCase().replace(/ /g, '_') as CollectionSubtabTrackingId;
 }
+
+function useEnabledMockDataGeneratorEligibility(
+  collectionMetadata: CollectionMetadata
+) {
+  const enableGenAIFeatures = usePreference('enableGenAIFeatures');
+  const enableGenAIFeaturesAtlasOrg = usePreference(
+    'enableGenAIFeaturesAtlasOrg'
+  );
+  const readOnly = usePreference('readOnly');
+  const enableMockDataGenerator = usePreference('enableMockDataGenerator');
+  return isMockDataGeneratorEligiblePredicate(collectionMetadata, {
+    enableGenAIFeatures,
+    enableGenAIFeaturesAtlasOrg,
+    readOnly,
+    enableMockDataGenerator,
+  });
+}
+
+const useMockDataGeneratorEligibility =
+  process.env.COMPASS_DISABLE_AI === '1'
+    ? () => false
+    : useEnabledMockDataGeneratorEligibility;
 
 const collectionStyles = css({
   display: 'flex',
@@ -154,7 +177,7 @@ function useCollectionTabs(props: CollectionMetadata) {
       }) => {
         // `pluginTabs` never change in runtime so it's safe to call the hook here
         // eslint-disable-next-line react-hooks/rules-of-hooks
-        Provider.useActivate(props);
+        Provider.useActivate?.(props);
         return {
           name,
           content: (
@@ -213,22 +236,9 @@ const CollectionTabWithMetadata: React.FunctionComponent<
   }, [currentTab, track, connectionInfoRef]);
   const pluginModals = useCollectionScopedModals();
 
-  // Compute Mock Data Generator eligibility
-  const enableGenAIFeatures = usePreference('enableGenAIFeatures');
-  const enableGenAIFeaturesAtlasOrg = usePreference(
-    'enableGenAIFeaturesAtlasOrg'
-  );
-  const readOnly = usePreference('readOnly');
-  const enableMockDataGenerator = usePreference('enableMockDataGenerator');
-  const isMockDataGeneratorEligible = isMockDataGeneratorEligiblePredicate(
-    collectionMetadata,
-    {
-      enableGenAIFeatures,
-      enableGenAIFeaturesAtlasOrg,
-      readOnly,
-      enableMockDataGenerator,
-    }
-  );
+  const compact = usePreference('compactDocuments');
+  const isMockDataGeneratorEligible =
+    useMockDataGeneratorEligibility(collectionMetadata);
 
   const pluginProps = {
     ...collectionMetadata,
@@ -252,10 +262,12 @@ const CollectionTabWithMetadata: React.FunctionComponent<
     <div className={collectionStyles} data-testid="collection">
       <div className={collectionContainerStyles}>
         <CollectionHeader
+          compact={compact}
           editViewName={editViewName}
           {...collectionMetadata}
         ></CollectionHeader>
         <TabNavBar
+          compact={compact}
           data-testid="collection-tabs"
           aria-label="Collection Tabs"
           activeTabIndex={activeTabIndex}
@@ -277,10 +289,15 @@ const CollectionTabWithMetadata: React.FunctionComponent<
   );
 };
 
-// Setup the Electron application menu for the collection tab
-function useCollectionTabApplicationMenu(
-  collectionMetadata: CollectionMetadata | null
-) {
+// Sets up the Electron application menu for the collection tab. A component of
+// its own, so that activating the tab doesn't render all of it
+function CollectionTabApplicationMenu({
+  collectionMetadata,
+}: {
+  collectionMetadata: CollectionMetadata | null;
+}) {
+  // Several collection tabs can be mounted, but there is only one menu
+  const isActiveTab = useIsActiveWorkspaceTab();
   const localAppRegistry = useLocalAppRegistry();
   const globalAppRegistry = useGlobalAppRegistry();
   const connectionInfoRef = useConnectionInfoRef();
@@ -321,34 +338,37 @@ function useCollectionTabApplicationMenu(
   }, [collectionMetadata, globalAppRegistry, connectionInfoRef]);
 
   useApplicationMenu({
-    menu: collectionMetadata
-      ? {
-          label: '&Collection',
-          submenu: [
-            {
-              label: '&Share Schema as JSON (Legacy)',
-              accelerator: 'Alt+CmdOrCtrl+S',
-              click: shareSchemaClick,
-            },
-            {
-              type: 'separator',
-            },
-            ...(preferencesReadOnly || collectionMetadata?.isReadonly
-              ? []
-              : [
-                  {
-                    label: '&Import Data',
-                    click: importClick,
-                  },
-                ]),
-            {
-              label: '&Export Collection',
-              click: exportClick,
-            },
-          ],
-        }
-      : undefined,
+    menu:
+      isActiveTab && collectionMetadata
+        ? {
+            label: '&Collection',
+            submenu: [
+              {
+                label: '&Share Schema as JSON (Legacy)',
+                accelerator: 'Alt+CmdOrCtrl+S',
+                click: shareSchemaClick,
+              },
+              {
+                type: 'separator',
+              },
+              ...(preferencesReadOnly || collectionMetadata?.isReadonly
+                ? []
+                : [
+                    {
+                      label: '&Import Data',
+                      click: importClick,
+                    },
+                  ]),
+              {
+                label: '&Export Collection',
+                click: exportClick,
+              },
+            ],
+          }
+        : undefined,
   });
+
+  return null;
 }
 
 const CollectionTab = ({
@@ -358,7 +378,6 @@ const CollectionTab = ({
   collectionMetadata: CollectionMetadata | null;
 }) => {
   const QueryBarPlugin = useCollectionQueryBar();
-  useCollectionTabApplicationMenu(collectionMetadata);
 
   if (!collectionMetadata) {
     return null;
@@ -378,6 +397,7 @@ const CollectionTab = ({
     // This component is not created in render, just accessed from context
     // eslint-disable-next-line react-hooks/static-components
     <QueryBarPlugin {...pluginProps}>
+      <CollectionTabApplicationMenu collectionMetadata={collectionMetadata} />
       <CollectionTabWithMetadata
         collectionMetadata={collectionMetadata}
         {...props}
