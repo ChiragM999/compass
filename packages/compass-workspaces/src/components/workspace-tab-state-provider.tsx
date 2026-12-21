@@ -3,6 +3,7 @@ import React, {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from 'react';
@@ -33,8 +34,12 @@ function createTabStore() {
         };
       }
       if (action.type === CLEANUP_TAB_STATE) {
-        delete state[action.tabId];
-        return { ...state };
+        if (!Object.prototype.hasOwnProperty.call(state, action.tabId)) {
+          return state;
+        }
+        const next = { ...state };
+        delete next[action.tabId];
+        return next;
       }
       if (action.type === RESET) {
         return Object.create(null);
@@ -119,6 +124,19 @@ const useSelector: TypedUseSelectorHook<TabState> =
 
 type SetState<S> = (newState: S | ((prevState: S) => S)) => void;
 
+function hasTabState(state: TabState, tabId: string, key: string) {
+  return (
+    Object.prototype.hasOwnProperty.call(state, tabId) &&
+    Object.prototype.hasOwnProperty.call(state[tabId], key)
+  );
+}
+
+function isStateCallback<S, Args extends unknown[]>(
+  value: S | ((...args: Args) => S)
+): value is (...args: Args) => S {
+  return typeof value === 'function';
+}
+
 function selectTabState<S>(state: TabState, tabId: string, key: string) {
   return state[tabId]?.[key] as S;
 }
@@ -127,14 +145,11 @@ function selectTabState<S>(state: TabState, tabId: string, key: string) {
  * useSelector but with a state fallback for testing environment
  */
 function useTabStateSelector<S>(
-  tabId: string,
-  key: string,
+  select: (state: TabState) => S,
   store: TabStateStore
 ): S {
   try {
-    return useSelector((state) => {
-      return selectTabState<S>(state, tabId, key);
-    });
+    return useSelector(select);
   } catch (err) {
     // This will throw when Redux provider is not available in the React
     // context. In that case, if we are in the test environment we'll set up our
@@ -152,7 +167,7 @@ function useTabStateSelector<S>(
           forceUpdate({});
         });
       }, [store]);
-      return selectTabState(store.getState(), tabId, key);
+      return select(store.getState());
       /* eslint-enable react-hooks/rules-of-hooks */
     }
     throw err;
@@ -200,16 +215,11 @@ export function useTabState<S>(
   );
   const setState: SetState<S> = useCallback(
     (newState) => {
-      const newVal =
-        typeof newState === 'function'
-          ? (newState as (prevState: S) => S)(
-              selectTabState<S>(
-                initialStore.getState(),
-                initialTabId,
-                initialKey
-              )
-            )
-          : newState;
+      const current = initialStore.getState();
+      if (!hasTabState(current, initialTabId, initialKey)) return;
+      const newVal = isStateCallback<S, [S]>(newState)
+        ? newState(selectTabState<S>(current, initialTabId, initialKey))
+        : newState;
       initialStore.dispatch({
         type: SET_STATE,
         tabId: initialTabId,
@@ -219,29 +229,33 @@ export function useTabState<S>(
     },
     [initialKey, initialStore, initialTabId]
   );
-  const handledInitialState = useRef(false);
-  // We're trying really hard to avoid doing extra re-rendering here, while in
-  // most cases using ref values in render directly is heavily discouraged due
-  // to the state might not be what is expected, in this particular case we know
-  // exactly what we're doing
-  /* eslint-disable react-hooks/refs */
-  if (handledInitialState.current === false) {
-    handledInitialState.current = true;
-    /* eslint-enable react-hooks/refs */
-    if (
-      !Object.prototype.hasOwnProperty.call(
-        initialStore.getState()[initialTabId] ?? {},
-        initialKey
-      )
-    ) {
-      // NB: This might look like it breaks the rules of hooks because we are
-      // calling `setState` inside render, but this sets state on the Redux
-      // store, not React state and we haven't run `useSelector` yet so it
-      // doesn't know that state might've changed, so this will not trigger a
-      // re-render while another render is in progress.
-      setState(initialState);
+  const [firstValue] = useState(() => {
+    if (!hasTabState(initialStore.getState(), initialTabId, initialKey)) {
+      initialStore.dispatch({
+        type: SET_STATE,
+        tabId: initialTabId,
+        stateId: initialKey,
+        value: isStateCallback<S, []>(initialState)
+          ? initialState()
+          : initialState,
+      });
     }
-  }
-  const state = useTabStateSelector<S>(initialTabId, initialKey, initialStore);
+    return selectTabState<S>(initialStore.getState(), initialTabId, initialKey);
+  });
+
+  // Cleanup precedes unmount. Keep the last committed reference until the
+  // subscriber leaves, distinguishing a missing key from an explicit undefined.
+  const lastValue = useRef(firstValue);
+  const select = useCallback(
+    (current: TabState) =>
+      hasTabState(current, initialTabId, initialKey)
+        ? selectTabState<S>(current, initialTabId, initialKey)
+        : lastValue.current,
+    [initialTabId, initialKey]
+  );
+  const state = useTabStateSelector(select, initialStore);
+  useLayoutEffect(() => {
+    lastValue.current = state;
+  }, [state]);
   return [state, setState];
 }
