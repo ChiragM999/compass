@@ -37,6 +37,10 @@ export default function reducer(
     isAction<ValidationFetchedAction>(
       action,
       ValidationActions.ValidationFetched
+    ) ||
+    isAction<ValidationFetchErroredAction>(
+      action,
+      ValidationActions.ValidationFetchErrored
     )
   ) {
     return false;
@@ -46,10 +50,6 @@ export default function reducer(
     isAction<EmptyValidationFetchedAction>(
       action,
       ValidationActions.EmptyValidationFetched
-    ) ||
-    isAction<ValidationFetchErroredAction>(
-      action,
-      ValidationActions.ValidationFetchErrored
     )
   ) {
     return true;

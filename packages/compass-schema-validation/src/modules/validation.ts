@@ -5,12 +5,13 @@ import { VALIDATION_TEMPLATE } from '@mongodb-js/mongodb-constants';
 import { isEqual, pick } from 'lodash';
 import semver from 'semver';
 import { isAction } from '../util';
-import { disableEditRules } from './edit-mode';
+import { disableEditRules, enableEditRules } from './edit-mode';
 import {
   IS_ZERO_STATE_CHANGED,
   type IsZeroStateChangedAction,
 } from './zero-state';
 import type { RootAction, SchemaValidationThunkAction } from '.';
+import { isLoadedChanged } from './is-loaded';
 
 export type ValidationServerAction = 'error' | 'warn' | 'errorAndLog';
 export type ValidationLevel = 'off' | 'moderate' | 'strict' | 'constraint';
@@ -268,13 +269,11 @@ export default function reducer(
   ) {
     return {
       ...state,
-      prevValidation: {
-        ...DEFAULT_VALIDATION,
-      },
-      isChanged: true,
+      ...DEFAULT_VALIDATION,
+      prevValidation: undefined,
+      isChanged: false,
       error: action.error,
       syntaxError: null,
-      ...DEFAULT_VALIDATION,
     };
   }
 
@@ -463,7 +462,10 @@ export const fetchValidation = (namespace: {
         namespace.database,
         namespace.collection
       );
-      if (!collInfo?.validation?.validator) {
+      if (!collInfo) {
+        throw new Error('Collection details could not be read');
+      }
+      if (!collInfo.validation) {
         dispatch(
           emptyValidationFetched({
             validationTemplate: VALIDATION_TEMPLATE,
@@ -480,16 +482,41 @@ export const fetchValidation = (namespace: {
           validationLevel:
             (collInfo.validation.validationLevel as ValidationLevel) ??
             INITIAL_STATE.validationLevel,
-          validator: collInfo.validation.validator,
+          validator: collInfo.validation.validator ?? {},
           prepareConstraintValidationLevel:
             collInfo.validation.prepareConstraintValidationLevel,
         })
       );
     } catch (err) {
-      dispatch(validationFetchErrored(err as Error));
+      dispatch(
+        validationFetchErrored({
+          message: err instanceof Error ? err.message : String(err),
+        })
+      );
     }
   };
 };
+
+export const retryValidation = (): SchemaValidationThunkAction<
+  Promise<void>
+> => {
+  return (dispatch, getState) => {
+    dispatch(isLoadedChanged(false));
+    return dispatch(fetchValidation(getState().namespace));
+  };
+};
+
+export const refreshValidationForEdit =
+  (): SchemaValidationThunkAction<Promise<void>> =>
+  async (dispatch, getState) => {
+    if (!getState().isLoaded) {
+      return;
+    }
+    await dispatch(retryValidation());
+    if (getState().validation.prevValidation) {
+      dispatch(enableEditRules());
+    }
+  };
 
 const toastId = 'schema-validation-update';
 
@@ -506,23 +533,57 @@ export const saveValidation = (
   ) => {
     const state = getState();
     const namespace = state.namespace;
-    const checkedValidator = await checkValidator(validation.validator);
-    const savedValidation = {
-      validator: checkedValidator.validator,
-      validationAction: validation.validationAction,
-      validationLevel: validation.validationLevel,
-      isChanged: false,
-    };
-
-    const trackEvent = {
-      validation_action: validation.validationAction,
-      validation_level: validation.validationLevel,
-    };
-    track('Schema Validation Updated', trackEvent, connectionInfoRef.current);
+    const { prevValidation, isSaving } = state.validation;
+    if (!prevValidation || isSaving) {
+      return;
+    }
 
     dispatch(validationSaveStarted());
 
     try {
+      const checkedValidator = await checkValidator(validation.validator);
+      const savedValidation = {
+        validator: checkedValidator.validator,
+        validationAction: validation.validationAction,
+        validationLevel: validation.validationLevel,
+        isChanged: false,
+      };
+
+      const trackEvent = {
+        validation_action: validation.validationAction,
+        validation_level: validation.validationLevel,
+      };
+      track('Schema Validation Updated', trackEvent, connectionInfoRef.current);
+
+      const collInfo = await dataService.collectionInfo(
+        namespace.database,
+        namespace.collection
+      );
+      if (!collInfo) {
+        throw new Error('Collection details could not be read');
+      }
+      const current = collInfo.validation;
+      if (
+        (toJSString(current?.validator, 2) ?? '{}') !==
+          prevValidation.validator ||
+        (current?.validationAction ?? DEFAULT_VALIDATION.validationAction) !==
+          prevValidation.validationAction ||
+        (current?.validationLevel ?? DEFAULT_VALIDATION.validationLevel) !==
+          prevValidation.validationLevel ||
+        !!current?.prepareConstraintValidationLevel !==
+          (state.editMode.constraintValidation === 'prepared')
+      ) {
+        throw new Error(
+          'Validation rules changed on the server. Copy your edits, then cancel and reopen the editor to review the latest rules.'
+        );
+      }
+      const latestState = getState();
+      if (
+        latestState.validation.prevValidation !== prevValidation ||
+        !latestState.editMode.isEditingEnabledByUser
+      ) {
+        return;
+      }
       await dataService.updateCollection(
         `${namespace.database}.${namespace.collection}`,
         {
@@ -538,7 +599,11 @@ export const saveValidation = (
       });
       dispatch(disableEditRules());
     } catch (error) {
-      dispatch(validationSaveFailed(error as Error));
+      dispatch(
+        validationSaveFailed({
+          message: error instanceof Error ? error.message : String(error),
+        })
+      );
     } finally {
       dispatch(validationSaveEnded());
     }

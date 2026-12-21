@@ -15,6 +15,7 @@ import {
 import { connect } from 'react-redux';
 import { usePreferences } from '@mongodb-js/compass-preferences-model/provider';
 import { changeZeroState } from '../modules/zero-state';
+import { retryValidation } from '../modules/validation';
 import type { EditModeState } from '../modules/edit-mode';
 import type { RootState } from '../modules';
 import {
@@ -76,6 +77,8 @@ type ValidationStatesProps = {
   isRulesGenerationInProgress?: boolean;
   rulesGenerationError?: RulesGenerationError;
   isLoaded: boolean;
+  fetchError?: string;
+  retryValidation?: () => void;
   changeZeroState: (value: boolean) => void;
   generateValidationRules: () => void;
   clearRulesGenerationError: () => void;
@@ -202,6 +205,8 @@ export function ValidationStates({
   isRulesGenerationInProgress,
   rulesGenerationError,
   isLoaded,
+  fetchError,
+  retryValidation,
   changeZeroState,
   generateValidationRules,
   clearRulesGenerationError,
@@ -235,7 +240,15 @@ export function ValidationStates({
           <SpinLoaderWithLabel progressText="Loading Validation" />
         </div>
       )}
-      {isLoaded && (
+      {isLoaded && fetchError !== undefined && (
+        <>
+          <ErrorSummary errors={[fetchError]} />
+          <Button onClick={retryValidation} size="small">
+            Retry
+          </Button>
+        </>
+      )}
+      {isLoaded && fetchError === undefined && (
         <>
           {isZeroState && !isRulesGenerationInProgress && (
             <EmptyContent
@@ -298,6 +311,9 @@ export function ValidationStates({
 const mapStateToProps = (state: RootState) => ({
   isZeroState: state.isZeroState,
   isLoaded: state.isLoaded,
+  fetchError: state.validation.prevValidation
+    ? undefined
+    : state.validation.error?.message,
   editMode: state.editMode,
   isRulesGenerationInProgress: state.rulesGeneration.isInProgress,
   rulesGenerationError: state.rulesGeneration.error,
@@ -307,6 +323,7 @@ const mapStateToProps = (state: RootState) => ({
  * Connect the redux store to the component (dispatch).
  */
 export default connect(mapStateToProps, {
+  retryValidation,
   changeZeroState,
   generateValidationRules,
   clearRulesGenerationError,

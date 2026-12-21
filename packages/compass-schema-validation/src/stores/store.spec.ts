@@ -264,13 +264,9 @@ describe('Schema Validation Store', function () {
             validationLevel: 'strict',
             error: { message: 'Validation fetch failed!' },
             syntaxError: null,
-            isChanged: true,
+            isChanged: false,
             isSaving: false,
-            prevValidation: {
-              validator: '{}',
-              validationAction: 'error',
-              validationLevel: 'strict',
-            },
+            prevValidation: undefined,
           };
 
           unsubscribe();

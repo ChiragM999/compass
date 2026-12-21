@@ -34,6 +34,7 @@ import type {
 import type { RootState } from '../modules';
 import {
   checkValidator,
+  refreshValidationForEdit,
   validatorChanged,
   cancelValidation,
   saveValidation,
@@ -41,7 +42,6 @@ import {
   validationLevelChanged,
 } from '../modules/validation';
 import { clearSampleDocuments } from '../modules/sample-documents';
-import { enableEditRules } from '../modules/edit-mode';
 import { generateValidationRules } from '../modules/rules-generation';
 import { ActionSelector, LevelSelector } from './validation-selectors';
 
@@ -407,7 +407,7 @@ export default connect(mapStateToProps, {
   validatorChanged,
   cancelValidation,
   saveValidation,
-  onClickEnableEditRules: enableEditRules,
+  onClickEnableEditRules: refreshValidationForEdit,
   validationActionChanged,
   validationLevelChanged,
   generateValidationRules,
