@@ -241,7 +241,8 @@ export async function getConnectFormState(
       browser,
       Selectors.ConnectionFormInputFLEStoreCredentialsCheckbox
     ),
-    fleEncryptedFieldsMap: browser.getCodemirrorEditorText(
+    fleEncryptedFieldsMap: getValue(
+      browser,
       Selectors.ConnectionFormInputFLEEncryptedFieldsMapEditor
     ),
   });
@@ -679,8 +680,7 @@ export async function setConnectFormState(
       }
     }
     if (state.fleEncryptedFieldsMap) {
-      // set the text in the editor
-      await browser.setCodemirrorEditorValue(
+      await browser.setValueVisible(
         Selectors.ConnectionFormInputFLEEncryptedFieldsMapEditor,
         state.fleEncryptedFieldsMap
       );

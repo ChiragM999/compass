@@ -13,7 +13,6 @@ import {
 } from '@mongodb-js/testing-library-compass';
 
 import type { ConnectionOptions } from '@mongodb-js/mongodb-data-service';
-import { setCodemirrorEditorValue } from '@mongodb-js/compass-editor';
 import { Binary } from 'bson';
 
 import {
@@ -153,8 +152,8 @@ describe('In-Use Encryption', function () {
   it('reports an error if the key vault namespace is not set', async function () {
     setInputValue('csfle-keyvault', '');
 
-    await setCodemirrorEditorValue(
-      screen.getByTestId('encrypted-fields-map-editor'),
+    setInputValue(
+      'encrypted-fields-map-editor',
       '{ "db.coll": { fields: [] } }'
     );
 
@@ -164,8 +163,8 @@ describe('In-Use Encryption', function () {
   });
 
   it('allows to set encrypted fields map', async function () {
-    await setCodemirrorEditorValue(
-      screen.getByTestId('encrypted-fields-map-editor'),
+    setInputValue(
+      'encrypted-fields-map-editor',
       '{ "db.coll": { fields: [{path: "foo", bsonType: "string", keyId: UUID("11d58b8a-0c6c-4d69-a0bd-70c6d9befae9") }] } }'
     );
 
@@ -198,10 +197,7 @@ describe('In-Use Encryption', function () {
   });
 
   it('reports an error if the encrypted fields map is not well formed', async function () {
-    await setCodemirrorEditorValue(
-      screen.getByTestId('encrypted-fields-map-editor'),
-      '{'
-    );
+    setInputValue('encrypted-fields-map-editor', '{');
 
     await expectConnectionError('EncryptedFieldConfig is invalid');
   });
@@ -209,8 +205,8 @@ describe('In-Use Encryption', function () {
   // Clicks connect once, right after typing, with no retries: the encrypted
   // fields map must not be dropped or validated against a previous value
   it('connects with an encrypted fields map clicked right after typing it', async function () {
-    await setCodemirrorEditorValue(
-      screen.getByTestId('encrypted-fields-map-editor'),
+    setInputValue(
+      'encrypted-fields-map-editor',
       '{ "db.coll": { fields: [] } }'
     );
     userEvent.click(screen.getByRole('button', { name: 'Save & Connect' }));
@@ -227,9 +223,9 @@ describe('In-Use Encryption', function () {
   });
 
   it('reports an invalid encrypted fields map clicked right after replacing a valid one', async function () {
-    const editor = screen.getByTestId('encrypted-fields-map-editor');
-    await setCodemirrorEditorValue(editor, '{ "db.coll": { fields: [] } }');
-    await setCodemirrorEditorValue(editor, '{');
+    const editor = 'encrypted-fields-map-editor';
+    setInputValue(editor, '{ "db.coll": { fields: [] } }');
+    setInputValue(editor, '{');
     userEvent.click(screen.getByRole('button', { name: 'Save & Connect' }));
 
     await waitFor(() => {

@@ -1,7 +1,8 @@
-import ConnectionForm, {
+import ConnectionForm from './components/connection-form';
+import {
   ColorCircleGlyph,
   NoColorCircleGlyph,
-} from './components/connection-form';
+} from './components/color-circle-glyphs';
 import ConnectionFormModal from './components/connection-form-modal';
 import { adjustConnectionOptionsBeforeConnect } from './hooks/use-connect-form';
 

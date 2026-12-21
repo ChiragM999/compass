@@ -5,10 +5,11 @@ import {
   Label,
   Banner,
   Description,
+  TextArea,
   css,
+  fontFamilies,
   spacing,
 } from '@mongodb-js/compass-components';
-import { CodemirrorMultilineEditor } from '@mongodb-js/compass-editor';
 import {
   encryptedFieldConfigToText,
   textToUnparsedEncryptedFieldConfig,
@@ -17,6 +18,14 @@ import {
 const errorContainerStyles = css({
   padding: spacing[400],
   width: '100%',
+});
+
+const editorStyles = css({
+  '& textarea': {
+    fontFamily: fontFamilies.code,
+    whiteSpace: 'pre',
+    resize: 'vertical',
+  },
 });
 
 const ENCRYPTED_FIELDS_MAP_PLACEHOLDER = {
@@ -39,6 +48,7 @@ const ENCRYPTED_FIELDS_MAP_PLACEHOLDER = {
 };
 
 const encryptedFieldsMapEditorId = 'encrypted-fields-map-editor-id';
+const encryptedFieldsMapLabelId = 'encrypted-fields-map-label-id';
 
 function EncryptedFieldConfigInput({
   encryptedFieldsMap,
@@ -62,13 +72,22 @@ function EncryptedFieldConfigInput({
   return (
     <div data-testid="connection-csfle-encrypted-fields-map">
       <FormFieldContainer>
-        <Label htmlFor={encryptedFieldsMapEditorId}>{label}</Label>
+        <Label
+          id={encryptedFieldsMapLabelId}
+          htmlFor={encryptedFieldsMapEditorId}
+        >
+          {label}
+        </Label>
         <Description>{description}</Description>
-        <CodemirrorMultilineEditor
+        <TextArea
           data-testid="encrypted-fields-map-editor"
           id={encryptedFieldsMapEditorId}
-          text={encryptedFieldsMapText}
-          onChangeText={(newText) => {
+          aria-labelledby={encryptedFieldsMapLabelId}
+          className={editorStyles}
+          rows={16}
+          spellCheck={false}
+          value={encryptedFieldsMapText}
+          onChange={({ target: { value: newText } }) => {
             setEncryptedFieldsMapText(newText);
             // Parsing is async, so the form gets the raw text straight away and
             // parses it when saving or connecting
