@@ -14,13 +14,18 @@ import {
   spacing,
   useDarkMode,
 } from '@mongodb-js/compass-components';
+import { Double, Int32, Long, EJSON } from 'bson';
+import { isPlainObject } from 'lodash';
 import type { Document } from '@mongodb-js/hadron-document';
 import HadronDocument from '@mongodb-js/hadron-document';
 import {
   CodemirrorMultilineEditor,
+  generatedJSONFolds,
+  JSONView,
+  MAX_JSON_VIEW_LENGTH,
   useSafeIntegerLinter,
 } from '@mongodb-js/compass-editor';
-import type { EditorRef, Action } from '@mongodb-js/compass-editor';
+import type { EditorRef, Action, JSONFold } from '@mongodb-js/compass-editor';
 import { useTelemetry } from '@mongodb-js/compass-telemetry/provider';
 import type { CrudActions } from '../stores/crud-store';
 import { useDocumentAutocompleter } from '../hooks/use-document-autocompleter';
@@ -62,6 +67,8 @@ const footerActionButtonStyles = css({
   flexShrink: 0,
 });
 
+type ViewAction = Omit<Action, 'action'> & { action: () => boolean | void };
+
 export type JSONEditorProps = {
   namespace: string;
   doc: Document;
@@ -73,6 +80,53 @@ export type JSONEditorProps = {
   copyToClipboard?: CrudActions['copyToClipboard'];
   openInsertDocumentDialog?: CrudActions['openInsertDocumentDialog'];
 };
+
+function updateJSONEditorValue(
+  value: string,
+  doc: JSONEditorProps['doc'],
+  setDocValidationError: (error: Error | null) => void,
+  setValue: (value: string) => void
+) {
+  try {
+    parseReplacement(value);
+    setDocValidationError(null);
+  } catch (error) {
+    setDocValidationError(
+      error instanceof Error ? error : new Error(String(error))
+    );
+  } finally {
+    setValue(value);
+    doc.setModifiedEJSONString(value);
+  }
+}
+
+function replaceJSONEditorDocument(
+  doc: JSONEditorProps['doc'],
+  replaceDocument: JSONEditorProps['replaceDocument'],
+  value: string,
+  force: boolean,
+  setDocValidationError: (error: Error | null) => void
+) {
+  try {
+    const parsed = parseReplacement(value);
+    const raw: unknown = JSON.parse(value);
+    const replacement = Object.fromEntries(
+      Object.entries(parsed).map(([key, entry]) => [
+        key,
+        preserveNumericTypes(
+          entry,
+          isPlainDocument(raw) ? raw[key] : undefined,
+          Object.hasOwn(doc.doc, key) ? doc.doc[key] : undefined
+        ),
+      ])
+    );
+    void replaceDocument?.(doc, { replacement, force });
+  } catch (error) {
+    setDocValidationError(
+      error instanceof Error ? error : new Error(String(error))
+    );
+  }
+}
 
 const JSONEditor: React.FunctionComponent<JSONEditorProps> = ({
   namespace,
@@ -87,15 +141,35 @@ const JSONEditor: React.FunctionComponent<JSONEditorProps> = ({
   const darkMode = useDarkMode();
   const editorRef = useRef<EditorRef>(null);
   const [expanded, setExpanded] = useState<boolean>(doc.expanded);
-  const [editing, setEditing] = useState<boolean>(doc.editing);
+  const [editing, setEditing] = useState(doc.isJSONEditing);
+  const [fieldsEditing, setFieldsEditing] = useState(
+    () => doc.editing && !doc.isJSONEditing
+  );
+  const [writePending, setWritePending] = useState(doc.writePending);
   const [deleting, setDeleting] = useState<boolean>(doc.markedForDeletion);
-  const [value, setValue] = useState<string>(
-    () => doc.modifiedEJSONString ?? doc.toEJSON()
-  );
   const [initialValue] = useState<string>(() => doc.toEJSON());
-  const [docValidationError, setDocValidationError] = useState<Error | null>(
-    null
+  const [editBaseline, setEditBaseline] = useState(() =>
+    doc.isJSONEditing ? editableJSON(doc) : initialValue
   );
+  const [value, setValue] = useState<string>(
+    () => doc.modifiedEJSONString ?? editBaseline
+  );
+  const [docValidationError, setDocValidationError] = useState<Error | null>(
+    () => {
+      if (doc.modifiedEJSONString === null) return null;
+      try {
+        parseReplacement(doc.modifiedEJSONString);
+        return null;
+      } catch (error) {
+        return error instanceof Error ? error : new Error(String(error));
+      }
+    }
+  );
+  const isShort = initialValue.length <= MAX_JSON_VIEW_LENGTH;
+  const [folds, setFolds] = useState<readonly JSONFold[]>(() =>
+    expanded || !isShort ? [] : generatedJSONFolds(initialValue)
+  );
+  const isUnchanged = value === initialValue;
   const handleCopy = useCallback(() => {
     copyToClipboard?.(doc, 'ejson');
   }, [copyToClipboard, doc]);
@@ -109,46 +183,56 @@ const JSONEditor: React.FunctionComponent<JSONEditorProps> = ({
 
   const onChange = useCallback(
     (value: string) => {
-      try {
-        HadronDocument.FromEJSON(value);
-        setDocValidationError(null);
-      } catch (error) {
-        setDocValidationError(error as Error);
-      } finally {
-        setValue(value);
-        doc.setModifiedEJSONString(value);
-      }
+      if (!doc.isJSONEditing || doc.writePending) return;
+      updateJSONEditorValue(value, doc, setDocValidationError, setValue);
     },
     [doc]
   );
 
   const onCancel = useCallback(() => {
+    if (doc.writePending) return;
     if (editing) {
       doc.finishEditing();
     } else if (deleting) {
       doc.finishDeletion();
     }
     setValue(doc.toEJSON());
+    setDocValidationError(null);
   }, [doc, editing, deleting]);
 
   const onEdit = useCallback(() => {
-    doc.startEditing();
+    doc.startJSONEditing();
   }, [doc]);
 
   const onEditingStarted = useCallback(() => {
-    setEditing(true);
-  }, []);
+    setEditing(doc.isJSONEditing);
+    setFieldsEditing(!doc.isJSONEditing);
+    if (doc.isJSONEditing) {
+      const text = editableJSON(doc);
+      setEditBaseline(text);
+      setValue(doc.modifiedEJSONString ?? text);
+    }
+  }, [doc]);
 
-  const onUpdate = useCallback(() => {
-    const newDoc = HadronDocument.FromEJSON(value || '');
-    newDoc.preserveTypes(doc);
-    doc.apply(newDoc);
-    void replaceDocument?.(doc);
-  }, [doc, replaceDocument, value]);
+  const onUpdate = useCallback(
+    (force: boolean) => {
+      if (!doc.isJSONEditing || doc.writePending) return;
+      replaceJSONEditorDocument(
+        doc,
+        replaceDocument,
+        value,
+        force,
+        setDocValidationError
+      );
+    },
+    [doc, replaceDocument, value]
+  );
 
   const onEditingFinished = useCallback(() => {
     setEditing(false);
-  }, []);
+    setFieldsEditing(false);
+    setValue(initialValue);
+  }, [initialValue]);
 
   const onMarkForDeletion = useCallback(() => {
     doc.markForDeletion();
@@ -168,22 +252,25 @@ const JSONEditor: React.FunctionComponent<JSONEditorProps> = ({
 
   const onExpanded = useCallback(() => {
     setExpanded(true);
+    setFolds([]);
   }, []);
 
   const onCollapsed = useCallback(() => {
     setExpanded(false);
-  }, []);
+    setFolds(generatedJSONFolds(initialValue));
+  }, [initialValue]);
 
   const completer = useDocumentAutocompleter(namespace);
 
-  const isEditable = editable && !deleting && !isTimeSeries;
+  const isEditable =
+    editable && !deleting && !isTimeSeries && !fieldsEditing && !writePending;
 
-  const actions = useMemo<Action[]>(() => {
+  const actions = useMemo<ViewAction[]>(() => {
     if (editing) {
       return [];
     }
 
-    return [
+    const all: (ViewAction | false)[] = [
       isEditable && {
         icon: 'Edit',
         label: 'Edit',
@@ -211,10 +298,22 @@ const JSONEditor: React.FunctionComponent<JSONEditorProps> = ({
           onMarkForDeletion();
         },
       },
-    ].filter(Boolean) as Action[];
+    ];
+    return all.filter((action) => action !== false);
   }, [editing, onEdit, onMarkForDeletion, handleClone, handleCopy, isEditable]);
 
   useEffect(() => {
+    const writeEvents = [
+      HadronDocument.Events.UpdateStarted,
+      HadronDocument.Events.UpdateSuccess,
+      HadronDocument.Events.UpdateBlocked,
+      HadronDocument.Events.UpdateError,
+      HadronDocument.Events.RemoveStarted,
+      HadronDocument.Events.RemoveSuccess,
+      HadronDocument.Events.RemoveError,
+    ];
+    const onWriteState = () => setWritePending(doc.writePending);
+    for (const event of writeEvents) doc.on(event, onWriteState);
     doc.on(HadronDocument.Events.Cancel, onCancel);
     doc.on(HadronDocument.Events.Expanded, onExpanded);
     doc.on(HadronDocument.Events.Collapsed, onCollapsed);
@@ -224,6 +323,7 @@ const JSONEditor: React.FunctionComponent<JSONEditorProps> = ({
     doc.on(HadronDocument.Events.DeletionFinished, onDeletionFinished);
 
     return () => {
+      for (const event of writeEvents) doc.off(event, onWriteState);
       doc.removeListener(HadronDocument.Events.Cancel, onCancel);
       doc.removeListener(HadronDocument.Events.Expanded, onExpanded);
       doc.removeListener(HadronDocument.Events.Collapsed, onCollapsed);
@@ -266,8 +366,11 @@ const JSONEditor: React.FunctionComponent<JSONEditorProps> = ({
   // Trying to change CodeMirror editor state when an update "effect" is in
   // progress results in an error which is why we timeout the code mirror update
   // itself.
+  const previousExpanded = useRef(expanded);
   const editorFoldUnfoldTimeoutRef = useRef<NodeJS.Timeout | undefined>();
   useEffect(() => {
+    if (previousExpanded.current === expanded) return;
+    previousExpanded.current = expanded;
     if (editorFoldUnfoldTimeoutRef.current) {
       clearTimeout(editorFoldUnfoldTimeoutRef.current);
     }
@@ -302,32 +405,49 @@ const JSONEditor: React.FunctionComponent<JSONEditorProps> = ({
 
   return (
     <div data-testid="editable-json">
-      <CodemirrorMultilineEditor
-        ref={editorRef}
-        data-testid="json-editor"
-        language="json"
-        text={value}
-        onChangeText={onChange}
-        // Document list card uses its own custom actions
-        copyable={false}
-        formattable={false}
-        customActions={actions}
-        minLines={3}
-        readOnly={!editing}
-        showLineNumbers={editing}
-        className={cx(editorStyles, darkMode && editorDarkModeStyles)}
-        actionsClassName={actionsGroupStyles}
-        completer={completer}
-        onExpand={editing ? undefined : toggleExpandCollapse}
-        expanded={expanded}
-        linter={safeIntegerLinter}
-      />
+      {isShort && isUnchanged && !editing ? (
+        <JSONView
+          text={initialValue}
+          folds={folds}
+          onFoldsChange={setFolds}
+          className={cx(editorStyles, darkMode && editorDarkModeStyles)}
+          actions={actions}
+          actionsClassName={actionsGroupStyles}
+          onExpand={toggleExpandCollapse}
+          expanded={expanded}
+        />
+      ) : (
+        <CodemirrorMultilineEditor
+          ref={editorRef}
+          data-testid="json-editor"
+          language="json"
+          generatedJSON={!editing && isUnchanged}
+          initialJSONFoldAll={!expanded}
+          initialFolds={isShort && isUnchanged ? folds : undefined}
+          text={value}
+          onChangeText={onChange}
+          // Document list card uses its own custom actions
+          copyable={false}
+          formattable={false}
+          customActions={actions}
+          minLines={3}
+          readOnly={!editing || writePending}
+          showLineNumbers={editing}
+          className={cx(editorStyles, darkMode && editorDarkModeStyles)}
+          actionsClassName={actionsGroupStyles}
+          completer={completer}
+          onExpand={editing ? undefined : toggleExpandCollapse}
+          expanded={expanded}
+          linter={safeIntegerLinter}
+        />
+      )}
+      {fieldsEditing && <div>Finish or discard in List or Table view.</div>}
       <DocumentList.DocumentEditActionsFooter
         doc={doc}
-        alwaysForceUpdate
+        isReplacement
         editing={!!editing}
         deleting={!!deleting}
-        modified={value !== initialValue}
+        modified={value !== editBaseline}
         validationError={
           docValidationError ??
           (safeIntegerViolations.length > 0
@@ -343,18 +463,20 @@ const JSONEditor: React.FunctionComponent<JSONEditorProps> = ({
           return (
             <div className={bannerContentStyles}>
               <span>{message}</span>
-              {!docValidationError && safeIntegerViolations.length > 0 && (
-                <Link
-                  as="button"
-                  data-testid="fix-safe-integer-violations-button"
-                  onClick={onFixSafeIntegerViolations}
-                  className={footerActionButtonStyles}
-                >
-                  {safeIntegerViolations.length === 1
-                    ? 'Convert to Long'
-                    : 'Convert all to Long'}
-                </Link>
-              )}
+              {!writePending &&
+                !docValidationError &&
+                safeIntegerViolations.length > 0 && (
+                  <Link
+                    as="button"
+                    data-testid="fix-safe-integer-violations-button"
+                    onClick={onFixSafeIntegerViolations}
+                    className={footerActionButtonStyles}
+                  >
+                    {safeIntegerViolations.length === 1
+                      ? 'Convert to Long'
+                      : 'Convert all to Long'}
+                  </Link>
+                )}
             </div>
           );
         }}
@@ -362,5 +484,98 @@ const JSONEditor: React.FunctionComponent<JSONEditorProps> = ({
     </div>
   );
 };
+
+function isPlainDocument(value: unknown): value is Record<string, unknown> {
+  return isPlainObject(value);
+}
+
+function parseReplacement(text: string): Record<string, unknown> {
+  const value: unknown = EJSON.parse(text, { relaxed: false });
+  if (!isPlainDocument(value)) {
+    throw new Error('The provided definition is not a valid document.');
+  }
+  return value;
+}
+
+function editableJSON(doc: Document): string {
+  const text = doc.toEJSON();
+  const value: unknown = JSON.parse(text);
+  // Array indexes do not identify values after inserts, deletes or moves.
+  return showArrayNumericTypes(value, doc.doc)
+    ? JSON.stringify(value, null, 2)
+    : text;
+}
+
+function showArrayNumericTypes(
+  value: unknown,
+  original: unknown,
+  insideArray = false
+): boolean {
+  if (
+    value === null ||
+    typeof value !== 'object' ||
+    original === null ||
+    typeof original !== 'object'
+  ) {
+    return false;
+  }
+  const wrap = insideArray || Array.isArray(value);
+  let changed = false;
+  const entries: [string, unknown][] = Object.entries(value);
+  const originalEntries = new Map<string, unknown>(Object.entries(original));
+  for (const [key, entry] of entries) {
+    const source = originalEntries.get(key);
+    if (
+      wrap &&
+      typeof entry === 'number' &&
+      (source instanceof Double || source instanceof Int32)
+    ) {
+      Reflect.set(value, key, EJSON.serialize(source, { relaxed: false }));
+      changed = true;
+    } else if (showArrayNumericTypes(entry, source, wrap)) {
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+function preserveNumericTypes(
+  value: unknown,
+  raw: unknown,
+  original: unknown
+): unknown {
+  if (
+    typeof raw === 'number' &&
+    (value instanceof Int32 || value instanceof Long)
+  ) {
+    if (original instanceof Double) {
+      return new Double(raw);
+    }
+    if (
+      value instanceof Int32 &&
+      original instanceof Long &&
+      original._bsontype === 'Long'
+    ) {
+      return Long.fromNumber(raw);
+    }
+  }
+  if (
+    isPlainDocument(value) &&
+    isPlainDocument(raw) &&
+    isPlainDocument(original)
+  ) {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, entry]) => [
+        key,
+        preserveNumericTypes(
+          entry,
+          raw[key],
+          Object.hasOwn(original, key) ? original[key] : undefined
+        ),
+      ])
+    );
+  }
+  return value;
+}
 
 export default JSONEditor;

@@ -1,9 +1,16 @@
 import React from 'react';
-import { css, cx, KeylineCard, spacing } from '@mongodb-js/compass-components';
+import {
+  css,
+  cx,
+  KeylineCard,
+  RenderInView,
+  spacing,
+} from '@mongodb-js/compass-components';
 
 import type Document from '@mongodb-js/hadron-document';
 import type { JSONEditorProps } from './json-editor';
-import JSONEditor from './json-editor';
+import ScrolledJSONEditor from './scrolled-json-editor';
+import { estimateDocumentHeight } from './estimate-document-height';
 
 const listStyles = css({
   listStyle: 'none',
@@ -56,18 +63,24 @@ class DocumentJsonView extends React.Component<DocumentJsonViewProps> {
       return (
         <li className={listItemStyles} data-testid="document-json-item" key={i}>
           <KeylineCard className={keylineCardCSS}>
-            <JSONEditor
-              namespace={this.props.namespace}
+            <RenderInView
               key={doc.uuid}
-              doc={doc}
-              editable={this.props.isEditable}
-              isTimeSeries={this.props.isTimeSeries}
-              copyToClipboard={this.props.copyToClipboard}
-              removeDocument={this.props.removeDocument}
-              replaceDocument={this.props.replaceDocument}
-              updateDocument={this.props.updateDocument}
-              openInsertDocumentDialog={this.props.openInsertDocumentDialog}
-            />
+              estimatedHeight={estimateDocumentHeight(doc.elements.size)}
+            >
+              {() => (
+                <ScrolledJSONEditor
+                  namespace={this.props.namespace}
+                  doc={doc}
+                  editable={this.props.isEditable}
+                  isTimeSeries={this.props.isTimeSeries}
+                  copyToClipboard={this.props.copyToClipboard}
+                  removeDocument={this.props.removeDocument}
+                  replaceDocument={this.props.replaceDocument}
+                  updateDocument={this.props.updateDocument}
+                  openInsertDocumentDialog={this.props.openInsertDocumentDialog}
+                />
+              )}
+            </RenderInView>
           </KeylineCard>
         </li>
       );

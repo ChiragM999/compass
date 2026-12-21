@@ -31,6 +31,7 @@ type InsertDocumentEditorProps = {
   editorRef: React.RefObject<EditorRef>;
   shellSyntax?: boolean;
   namespace: string;
+  readOnly?: boolean;
 };
 
 const InsertDocumentEditor: React.FunctionComponent<
@@ -42,6 +43,7 @@ const InsertDocumentEditor: React.FunctionComponent<
   shellSyntax,
   safeIntegerLinter,
   namespace,
+  readOnly,
 }) => {
   const darkMode = useDarkMode();
   const completer = useDocumentAutocompleter(namespace);
@@ -55,6 +57,7 @@ const InsertDocumentEditor: React.FunctionComponent<
         data-testid="insert-document-editor"
         language={shellSyntax ? 'javascript-expression' : 'json'}
         text={editorText}
+        readOnly={readOnly}
         onChangeText={onChangeText}
         initialJSONFoldAll={false}
         minLines={MIN_LINES}

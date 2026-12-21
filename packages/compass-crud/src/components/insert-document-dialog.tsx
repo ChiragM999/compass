@@ -11,12 +11,15 @@ import { Element } from '@mongodb-js/hadron-document';
 import {
   Banner,
   css,
+  cx,
   DocumentList,
   FormModal,
   Icon,
+  palette,
   SegmentedControl,
   SegmentedControlOption,
   spacing,
+  useDarkMode,
   useSyncStateOnPropChange,
   useParsedShellValue,
   InfoSprinkle,
@@ -86,6 +89,15 @@ const documentViewContainer = css({
   overflow: 'auto',
 });
 
+// Match the surrounding surface so scrolling can reuse painted content.
+const documentViewContainerLightStyles = css({
+  backgroundColor: palette.white,
+});
+
+const documentViewContainerDarkStyles = css({
+  backgroundColor: palette.black,
+});
+
 const insertDocumentStyles = css({
   paddingBottom: spacing[400],
 });
@@ -117,6 +129,7 @@ export type InsertDocumentDialogProps = InsertCSFLEWarningBannerProps & {
   insertDocument: () => void;
   insertMany: () => void;
   isOpen: boolean;
+  inProgress?: boolean;
   error: WriteError;
   mode: 'modifying' | 'error';
   version: string;
@@ -140,6 +153,7 @@ const DocumentOrJsonView: React.FC<{
   safeIntegerLinter: Extension;
   editorRef: React.RefObject<EditorRef>;
   namespace: string;
+  inProgress: boolean;
 }> = ({
   insertView,
   doc,
@@ -149,6 +163,7 @@ const DocumentOrJsonView: React.FC<{
   safeIntegerLinter,
   editorRef,
   namespace,
+  inProgress,
 }) => {
   useDocumentEditsTelemetry(
     useMemo(() => (doc ? [doc] : []), [doc]),
@@ -164,6 +179,7 @@ const DocumentOrJsonView: React.FC<{
         editorRef={editorRef}
         shellSyntax={insertView === 'shell'}
         namespace={namespace}
+        readOnly={inProgress}
       />
     );
   }
@@ -184,7 +200,11 @@ const DocumentOrJsonView: React.FC<{
 
   return (
     <div className={insertDocumentStyles} data-testid="insert-document-modal">
-      <DocumentList.Document value={doc} editable editing />
+      <DocumentList.Document
+        value={doc}
+        editable={!inProgress}
+        editing={!inProgress}
+      />
     </div>
   );
 };
@@ -194,6 +214,7 @@ const DocumentOrJsonView: React.FC<{
  */
 const InsertDocumentDialog: React.FC<InsertDocumentDialogProps> = ({
   isOpen,
+  inProgress: insertInProgress = false,
   insertView,
   editorText: editorTextFromStore,
   doc,
@@ -213,7 +234,6 @@ const InsertDocumentDialog: React.FC<InsertDocumentDialogProps> = ({
   const [invalidElements, setInvalidElements] = useState<Document['uuid'][]>(
     []
   );
-  const [insertInProgress, setInsertInProgress] = useState(false);
 
   // The store is updated via Reflux actions, which are dispatched async,
   // so the text coming from it lags behind the editor while typing.
@@ -221,10 +241,17 @@ const InsertDocumentDialog: React.FC<InsertDocumentDialogProps> = ({
   // every edit land in the same tick as the keystroke, so the editor is never
   // reset to a stale value (which would also reset the cursor position).
   const [editorText, setEditorText] = useState(editorTextFromStore);
+  const darkMode = useDarkMode();
 
   useSyncStateOnPropChange(() => {
     setEditorText(editorTextFromStore);
   }, [insertView, isOpen]);
+
+  useSyncStateOnPropChange(() => {
+    if (documentWriteError) {
+      setEditorText(editorTextFromStore);
+    }
+  }, [documentWriteError]);
 
   const onChangeText = useCallback(
     (text: string) => {
@@ -278,12 +305,12 @@ const InsertDocumentDialog: React.FC<InsertDocumentDialogProps> = ({
    */
   const documentValidationError = useMemo(() => {
     if (insertView !== 'list') {
-      return parseResult.error;
+      return isTextParsePending ? null : parseResult.error;
     }
     return invalidElements.length > 0
       ? new Error(INSERT_INVALID_MESSAGE)
       : null;
-  }, [insertView, parseResult, invalidElements]);
+  }, [insertView, parseResult, invalidElements, isTextParsePending]);
 
   const handleInvalid = useCallback(
     (el: Element) => {
@@ -337,15 +364,13 @@ const InsertDocumentDialog: React.FC<InsertDocumentDialogProps> = ({
   }, [doc, handleInvalid, handleValid]);
 
   const handleInsert = useCallback(() => {
-    if (isTextParsePending) {
+    if (
+      isTextParsePending ||
+      insertInProgress ||
+      documentWriteError?.retryDisabled
+    ) {
       return;
     }
-    setInsertInProgress(true);
-    // This is kinda silly: the banner shows up for just a blip and immediately
-    // disappears. There's probably a better way to deal with that state
-    setTimeout(() => {
-      setInsertInProgress(false);
-    }, 0);
     if (isManyDocuments) {
       insertMany();
     } else {
@@ -353,7 +378,8 @@ const InsertDocumentDialog: React.FC<InsertDocumentDialogProps> = ({
     }
   }, [
     isTextParsePending,
-    setInsertInProgress,
+    insertInProgress,
+    documentWriteError?.retryDisabled,
     insertMany,
     insertDocument,
     isManyDocuments,
@@ -460,6 +486,8 @@ const InsertDocumentDialog: React.FC<InsertDocumentDialogProps> = ({
       onCancel={closeInsertDocumentDialog}
       submitButtonText="Insert"
       submitDisabled={Boolean(
+        insertInProgress ||
+        documentWriteError?.retryDisabled ||
         isTextParsePending ||
         documentValidationError ||
         safeIntegerViolations.length > 0
@@ -527,7 +555,15 @@ const InsertDocumentDialog: React.FC<InsertDocumentDialogProps> = ({
           {tooltipLabel}
         </Tooltip>
       </div>
-      <div className={documentViewContainer} id={documentViewId}>
+      <div
+        className={cx(
+          documentViewContainer,
+          darkMode
+            ? documentViewContainerDarkStyles
+            : documentViewContainerLightStyles
+        )}
+        id={documentViewId}
+      >
         <DocumentOrJsonView
           insertView={insertView}
           doc={doc}
@@ -537,6 +573,7 @@ const InsertDocumentDialog: React.FC<InsertDocumentDialogProps> = ({
           safeIntegerLinter={safeIntegerLinter}
           editorRef={editorRef}
           namespace={ns}
+          inProgress={insertInProgress}
         />
       </div>
       {insertView === 'shell' && (
