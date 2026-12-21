@@ -521,7 +521,13 @@ module.exports = (CodeGenerationVisitor) =>
         }
       }
       const dargs = `Date(${
-        date ? this.Types._string.template(date.toUTCString()) : ''
+        date
+          ? this.Types._string.template(
+              date.getUTCMilliseconds()
+                ? date.toISOString()
+                : date.toUTCString()
+            )
+          : ''
       })`;
       return this.generateCall(
         ctx,

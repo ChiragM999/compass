@@ -189,7 +189,7 @@ tests:
         javascript: ObjectId.createFromTime
         python: ObjectId.from_datetime
         java: new ObjectId
-        csharp: new ObjectId.GenerateNewId
+        csharp: 'ObjectId.GenerateNewId'
         php: new ObjectId
         ruby: 'BSON::ObjectId.from_time'
         go: primitive.NewObjectIDFromTimestamp
@@ -209,7 +209,7 @@ tests:
         javascript: new ObjectId().toString
         python: str(ObjectId())
         java: new ObjectId().toHexString()
-        csharp: new ObjectId().ToString()
+        csharp: 'ObjectId.GenerateNewId().ToString()'
         php: (string) new ObjectId()
         ruby: 'BSON::ObjectId.new.to_s'
         go: primitive.NewObjectID().String()
@@ -220,7 +220,7 @@ tests:
         javascript: new ObjectId().getTimestamp
         python: ObjectId().generation_time
         java: new ObjectId().getTimestamp()
-        csharp: new ObjectId().Timestamp
+        csharp: 'ObjectId.GenerateNewId().Timestamp'
         php: (new ObjectId())->getTimestamp()
         ruby: 'BSON::ObjectId.new.to_time'
         go: primitive.NewObjectID().Timestamp()
@@ -231,7 +231,7 @@ tests:
         javascript: new ObjectId().equals
         python: ObjectId() ==
         java: new ObjectId().equals
-        csharp: new ObjectId().Equals
+        csharp: 'ObjectId.GenerateNewId().Equals'
         php: new ObjectId() ==
         ruby: 'BSON::ObjectId.new =='
         go: ''
@@ -535,7 +535,7 @@ tests:
     - input:
         shell: 'Timestamp(1, 100).toString'
       output:
-        javascript: 'new Timestamp(1, 100).toString'
+        javascript: 'new Timestamp({ t: 1, i: 100 }).toString'
         python: str
         java: 'new BSONTimestamp(1, 100).toString'
         csharp: 'new BsonTimestamp(1, 100).ToString'
@@ -546,7 +546,7 @@ tests:
     - input:
         shell: 'Timestamp(1, 100).equals'
       output:
-        javascript: 'new Timestamp(1, 100).equals'
+        javascript: 'new Timestamp({ t: 1, i: 100 }).equals'
         python: 'Timestamp(1, 100) =='
         java: 'new BSONTimestamp(1, 100).equals'
         csharp: 'new BsonTimestamp(1, 100).Equals'
@@ -557,7 +557,7 @@ tests:
     - input:
         shell: 'Timestamp(1, 100).compare'
       output:
-        javascript: 'new Timestamp(1, 100).compare'
+        javascript: 'new Timestamp({ t: 1, i: 100 }).compare'
         python: '(Timestamp(1, 100).as_datetime() -'
         java: 'new BSONTimestamp(1, 100).compareTo'
         csharp: 'new BsonTimestamp(1, 100).CompareTo'
@@ -568,7 +568,7 @@ tests:
     - input:
         shell: 'Timestamp(1, 100).notEquals'
       output:
-        javascript: 'new Timestamp(1, 100).notEquals'
+        javascript: 'new Timestamp({ t: 1, i: 100 }).notEquals'
         python: 'Timestamp(1, 100) !='
         java: 'new BSONTimestamp(1, 100).compareTo'
         csharp: 'new BsonTimestamp(1, 100) !='
@@ -579,7 +579,7 @@ tests:
     - input:
         shell: 'Timestamp(1, 100).greaterThan'
       output:
-        javascript: 'new Timestamp(1, 100).greaterThan'
+        javascript: 'new Timestamp({ t: 1, i: 100 }).greaterThan'
         python: 'Timestamp(1, 100) >'
         java: 'new BSONTimestamp(1, 100).compareTo'
         csharp: 'new BsonTimestamp(1, 100) >'
@@ -590,7 +590,7 @@ tests:
     - input:
         shell: 'Timestamp(1, 100).greaterThanOrEqual'
       output:
-        javascript: 'new Timestamp(1, 100).greaterThanOrEqual'
+        javascript: 'new Timestamp({ t: 1, i: 100 }).greaterThanOrEqual'
         python: 'Timestamp(1, 100) >='
         java: 'new BSONTimestamp(1, 100).compareTo'
         csharp: 'new BsonTimestamp(1, 100) >='
@@ -601,7 +601,7 @@ tests:
     - input:
         shell: 'Timestamp(1, 100).lessThan'
       output:
-        javascript: 'new Timestamp(1, 100).lessThan'
+        javascript: 'new Timestamp({ t: 1, i: 100 }).lessThan'
         python: 'Timestamp(1, 100) <'
         java: 'new BSONTimestamp(1, 100).compareTo'
         csharp: 'new BsonTimestamp(1, 100) <'
@@ -612,7 +612,7 @@ tests:
     - input:
         shell: 'Timestamp(1, 100).lessThanOrEqual'
       output:
-        javascript: 'new Timestamp(1, 100).lessThanOrEqual'
+        javascript: 'new Timestamp({ t: 1, i: 100 }).lessThanOrEqual'
         python: 'Timestamp(1, 100) <='
         java: 'new BSONTimestamp(1, 100).compareTo'
         csharp: 'new BsonTimestamp(1, 100) <='
@@ -623,7 +623,7 @@ tests:
     - input:
         shell: 'Timestamp(1, 100).getLowBits'
       output:
-        javascript: 'new Timestamp(1, 100).getLowBits'
+        javascript: 'new Timestamp({ t: 1, i: 100 }).getLowBits'
         python: 'Timestamp(1, 100).time'
         java: 'new BSONTimestamp(1, 100).getTime'
         csharp: 'new BsonTimestamp(1, 100).ToUniversalTime'
@@ -634,7 +634,7 @@ tests:
     - input:
         shell: 'Timestamp(1, 100).getHighBits'
       output:
-        javascript: 'new Timestamp(1, 100).getHighBits'
+        javascript: 'new Timestamp({ t: 1, i: 100 }).getHighBits'
         python: 'Timestamp(1, 100).inc'
         java: 'new BSONTimestamp(1, 100).getInc'
         csharp: 'new BsonTimestamp(1, 100).Increment'

@@ -55,6 +55,14 @@ BsonSymbols:
         attr: {}
         template: *BinarySymbolTemplate
         argsTemplate: *BinarySymbolArgsTemplate
+    HexData:
+        <<: *BinarySymbol
+        id: "HexData"
+    UUID:
+        <<: *BinarySymbol
+        id: "UUID"
+        args:
+            - [ *StringType ]
     DBRef:
         id: "DBRef"
         code: 103
@@ -201,8 +209,8 @@ BsonSymbols:
         code: 106
         callable: *constructor
         args:
-            - [ *IntegerType ]
-            - [ *IntegerType ]
+            - [ *IntegerType, *StringType ]
+            - [ *IntegerType, null ]
         type: *LongType
         attr:
             MAX_VALUE:

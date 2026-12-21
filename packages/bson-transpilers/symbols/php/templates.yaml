@@ -395,12 +395,7 @@ Templates:
         return 'new Binary';
     }
   BinarySymbolArgsTemplate: !!js/function &BinarySymbolArgsTemplate >
-    (lhs, bytes, type) => {
-        if (type === null) {
-            type = 'Binary::TYPE_GENERIC';
-        }
-        return `(${this.utils.stringifyWithSingleQuotes(bytes)}, ${type})`;
-    }
+    (lhs, binary) => binary ? `new Binary(hex2bin(${JSON.stringify(binary.toString('hex'))}), ${binary.sub_type})` : '(function () { $data = random_bytes(16); $data[6] = chr((ord($data[6]) & 0x0f) | 0x40); $data[8] = chr((ord($data[8]) & 0x3f) | 0x80); return new Binary($data, Binary::TYPE_UUID); })()'
   BinarySymbolSubtypeDefaultTemplate:
     !!js/function &BinarySymbolSubtypeDefaultTemplate >
     () => {
@@ -1266,6 +1261,7 @@ Templates:
     }
   113ImportTemplate: &113ImportTemplate null
   114ImportTemplate: &114ImportTemplate null
+  115ImportTemplate: &115ImportTemplate null
   200ImportTemplate: !!js/function &200ImportTemplate >
     () => {
         return `use MongoDB\\BSON\\UTCDateTime;`;

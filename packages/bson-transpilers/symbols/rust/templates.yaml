@@ -192,14 +192,9 @@ Templates:
     }
   RegexTypeTemplate: !!js/function &RegexTypeTemplate >
     (pattern, flags) => {
-        // Double-quote stringify
-        let newPat = pattern;
-        if (
-            (pattern.charAt(0) === '\'' && pattern.charAt(pattern.length - 1) === '\'') ||
-            (pattern.charAt(0) === '"' && pattern.charAt(pattern.length - 1) === '"')) {
-                newPat = pattern.substr(1, pattern.length - 2);
-        }
-        return `Regex { pattern: "${newPat.replace(/\\([\s\S])|(")/g, '\\$1$2')}".to_string(), options: "${flags}".to_string() }`;
+        const quoted = JSON.stringify(pattern.replace(/\\[\\nrt]/g, (token) => ({ '\\n': '\n', '\\r': '\r', '\\t': '\t' }[token] || token))).replace(/\\(?:\\|b|f|u[\da-f]{4})/g, (escape) =>
+            escape === '\\\\' ? escape : `\\u{${escape === '\\b' ? '0008' : escape === '\\f' ? '000c' : escape.slice(2)}}`);
+        return `Regex { pattern: ${quoted}.to_string(), options: "${flags}".to_string() }`;
     }
   BoolTypeTemplate: !!js/function &BoolTypeTemplate >
     (literal) => {
@@ -327,7 +322,8 @@ Templates:
         return `::parse_str(${newArg})?`;
     }
   BinarySymbolTemplate: &BinarySymbolTemplate null
-  BinarySymbolArgsTemplate: &BinarySymbolArgsTemplate null
+  BinarySymbolArgsTemplate: !!js/function &BinarySymbolArgsTemplate >
+    (lhs, binary) => binary ? `Binary { subtype: mongodb::bson::spec::BinarySubtype::from(${binary.sub_type}u8), bytes: vec![${Array.from(binary.value()).join(', ')}] }` : 'mongodb::bson::Uuid::new()'
   BinarySymbolSubtypeDefaultTemplate:
     !!js/function &BinarySymbolSubtypeDefaultTemplate >
     () => 'BinarySubtype::Generic'
@@ -421,8 +417,10 @@ Templates:
         }
         return ` { pattern: "${newPat.replace(/\\([\s\S])|(")/g, '\\$1$2')}", flags: "${flags}" }`;
     }
-  Decimal128SymbolTemplate: &Decimal128SymbolTemplate null # No args
-  Decimal128SymbolArgsTemplate: &Decimal128SymbolArgsTemplate null # Args: lhs, arg
+  Decimal128SymbolTemplate: !!js/function &Decimal128SymbolTemplate >
+    () => ''
+  Decimal128SymbolArgsTemplate: !!js/function &Decimal128SymbolArgsTemplate >
+    (lhs, arg) => `${JSON.stringify(arg)}.parse::<mongodb::bson::Decimal128>()?`
   MinKeySymbolTemplate: !!js/function &MinKeySymbolTemplate >
     () => 'Bson::MinKey'
   MinKeySymbolArgsTemplate: !!js/function &MinKeySymbolArgsTemplate >
@@ -872,6 +870,7 @@ Templates:
     () => 'use mongodb::bson::JavaScriptCodeWithScope;'
   114ImportTemplate: !!js/function &114ImportTemplate >
     () => 'use mongodb::bson::spec::BinarySubtype;'
+  115ImportTemplate: &115ImportTemplate null
   200ImportTemplate: !!js/function &200ImportTemplate >
     () => 'use mongodb::bson::DateTime;'
   201ImportTemplate: &201ImportTemplate null

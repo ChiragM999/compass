@@ -121,6 +121,17 @@ module.exports = (CodeGenerationVisitor) =>
       return this.leafHelper(this.Types._string, ctx);
     }
 
+    emitEscapedString(ctx, escapeForTarget) {
+      const literal = ctx.getText();
+      if (
+        !/^(['"])(?:\\[\s\S]|(?!\1)[^\\])*\1$/.test(literal) ||
+        !/\\[^\x27]/.test(literal)
+      ) {
+        return this.Types._string.template(literal);
+      }
+      return escapeForTarget(JSON.stringify(this.executeJavascript(literal)));
+    }
+
     visitRegularExpressionLiteral(ctx) {
       return this.leafHelper(this.Types._regex, ctx);
     }
@@ -429,6 +440,12 @@ module.exports = (CodeGenerationVisitor) =>
      * @return {String}
      */
     processLong(ctx) {
+      if (
+        this.getArguments(ctx).length === 1 &&
+        /^['"]/.test(this.getArgumentAt(ctx, 0).getText())
+      ) {
+        return this.generateNumericClass(ctx);
+      }
       ctx.type = this.Types.Long;
       const symbolType = this.Symbols.Long;
       let longstr;
@@ -540,7 +557,13 @@ module.exports = (CodeGenerationVisitor) =>
       const argsList = this.getArguments(ctx);
       let date = null;
 
-      if (argsList.length !== 0) {
+      const relativeDate =
+        argsList.length === 1 &&
+        /^Date\.now\(\)([+-])(\d+)$/.exec(argsList[0].getText());
+
+      if (relativeDate) {
+        date = new Date(Date.now() + Number(relativeDate[1] + relativeDate[2]));
+      } else if (argsList.length !== 0) {
         try {
           this.checkArguments(this.Symbols.Date.args, argsList, 'Date');
         } catch (e) {
@@ -558,7 +581,13 @@ module.exports = (CodeGenerationVisitor) =>
         }
       }
       const dargs = `Date(${
-        date ? this.Types._string.template(date.toUTCString()) : ''
+        date
+          ? this.Types._string.template(
+              date.getUTCMilliseconds()
+                ? date.toISOString()
+                : date.toUTCString()
+            )
+          : ''
       })`;
       return this.generateCall(
         ctx,

@@ -54,6 +54,37 @@ Templates:
     AggregateIterable<Document> result = collection.aggregate(${spec.aggregation});`;
         }
 
+        if (exportMode === 'Delete Query' && 'collation' in spec) {
+            const { collation } = spec;
+            if (!collation || typeof collation.locale !== 'string') {
+                throw new Error('A collation locale is required');
+            }
+            const model = 'com.mongodb.client.model.';
+            const enumOptions = new Map([
+                ['caseFirst', 'CollationCaseFirst'],
+                ['alternate', 'CollationAlternate'],
+                ['maxVariable', 'CollationMaxVariable'],
+            ]);
+            const fields = Object.entries(collation).map(([key, value]) => {
+                if (key === 'strength' && Number.isInteger(value)) {
+                    return `.collationStrength(${model}CollationStrength.fromInt(${value}))`;
+                }
+                if (enumOptions.has(key) && typeof value === 'string') {
+                    const type = enumOptions.get(key);
+                    return `.${type[0].toLowerCase() + type.slice(1)}(${model}${type}.fromString(${JSON.stringify(value)}))`;
+                }
+                if ((key === 'locale' && typeof value === 'string') ||
+                    (['caseLevel', 'numericOrdering', 'normalization', 'backwards'].includes(key) &&
+                     typeof value === 'boolean')) {
+                    return `.${key}(${JSON.stringify(value)})`;
+                }
+                throw new Error(`Cannot translate collation option ${key} to Java`);
+            });
+            const builder = `${model}Collation.builder()${fields.join('')}.build()`;
+            const options = `, new ${model}DeleteOptions().collation(${builder})`;
+            return `${comment}\n */\n\nBson filter = ${spec.filter};\n\n${connection}\n\nDeleteResult result = collection.deleteMany(filter${options});`;
+        }
+
         let warning = '';
         const defs = Object.keys(spec).reduce((s, k) => {
             if (!spec[k]) return s;
@@ -170,19 +201,8 @@ Templates:
     }
   RegexTypeTemplate: !!js/function &RegexTypeTemplate >
     (pattern, flags) => {
-        flags = flags === '' ? '' : `(?${flags})`;
-        // Double escape characters except for slashes
-        const escaped = pattern.replace(/\\/, '\\\\');
-
-        // Double-quote stringify
-        const str = escaped + flags;
-        let newStr = str;
-        if (
-            (str.charAt(0) === '\'' && str.charAt(str.length - 1) === '\'') ||
-            (str.charAt(0) === '"' && str.charAt(str.length - 1) === '"')) {
-                newStr = str.substr(1, str.length - 2);
-        }
-        return `Pattern.compile("${newStr.replace(/\\([\s\S])|(")/g, '\\$1$2')}")`;
+        const prefix = flags ? `(?${flags})` : '';
+        return `Pattern.compile(${JSON.stringify(prefix + pattern)})`;
     }
   BoolTypeTemplate: !!js/function &BoolTypeTemplate >
     (literal) => {
@@ -198,6 +218,9 @@ Templates:
     }
   LongBasicTypeTemplate: !!js/function &LongBasicTypeTemplate >
     (literal, type) => {
+        if (/[eE]/.test(literal)) {
+            return literal;
+        }
         if (type === '_integer' || type === '_long') {
             return `${literal}L`;
         }
@@ -700,21 +723,7 @@ Templates:
     }
   BinarySymbolTemplate: &BinarySymbolTemplate null
   BinarySymbolArgsTemplate: !!js/function &BinarySymbolArgsTemplate >
-    (lhs, bytes, type) => {
-        const str = bytes;
-        let newStr = str;
-        if (
-          (str.charAt(0) === '\'' && str.charAt(str.length - 1) === '\'') ||
-          (str.charAt(0) === '"' && str.charAt(str.length - 1) === '"')) {
-            newStr = str.substr(1, str.length - 2);
-        }
-        bytes = `"${newStr.replace(/\\([\s\S])|(")/g, '\\$1$2')}"`;
-
-        if (type === null) {
-            return `(${bytes}.getBytes("UTF-8"))`;
-        }
-        return `(${type}, ${bytes}.getBytes("UTF-8"))`;
-    }
+    (lhs, binary) => binary ? `new Binary((byte)${binary.sub_type}, new byte[] {${Array.from(binary.value(), (byte) => `(byte)${byte}`).join(', ')}})` : 'new org.bson.BsonBinary(java.util.UUID.randomUUID())'
   BinarySymbolSubtypeDefaultTemplate:
     !!js/function &BinarySymbolSubtypeDefaultTemplate >
     () => {
@@ -872,8 +881,12 @@ Templates:
         return 'BSONTimestamp';
     }
   TimestampSymbolArgsTemplate: !!js/function &TimestampSymbolArgsTemplate >
-    (lhs, arg1, arg2) => {
-        return `(${arg1 === undefined ? 0 : arg1}, ${arg2 === undefined ? 0 : arg2})`;
+    (lhs, t, i) => {
+        const int = (input) => {
+            const value = String(input == null ? 0 : input).replace(/L$/, '');
+            return Number(value) > 0x7fffffff ? `(int) ${value}L` : value;
+        };
+        return `(${int(t)}, ${int(i)})`;
     }
   SymbolSymbolTemplate: !!js/function &SymbolSymbolTemplate >
     () => {
@@ -1096,6 +1109,7 @@ Templates:
     () => {
         return 'import org.bson.BsonBinarySubType;';
     }
+  115ImportTemplate: &115ImportTemplate null
   200ImportTemplate: &200ImportTemplate null
   201ImportTemplate: !!js/function &201ImportTemplate >
     () => {

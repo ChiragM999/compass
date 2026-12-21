@@ -318,7 +318,8 @@ Templates:
         return !id ? '.new' : `(${singleStringify(id)})`;
     }
   BinarySymbolTemplate: &BinarySymbolTemplate null
-  BinarySymbolArgsTemplate: &BinarySymbolArgsTemplate null
+  BinarySymbolArgsTemplate: !!js/function &BinarySymbolArgsTemplate >
+    (lhs, binary) => binary ? `BSON::Binary.new([${JSON.stringify(binary.toString('hex'))}].pack('H*'), ${binary.sub_type})` : 'BSON::Binary.from_uuid(SecureRandom.uuid)'
   BinarySymbolSubtypeDefaultTemplate: &BinarySymbolSubtypeDefaultTemplate null
   BinarySymbolSubtypeFunctionTemplate: &BinarySymbolSubtypeFunctionTemplate null
   BinarySymbolSubtypeByteArrayTemplate: &BinarySymbolSubtypeByteArrayTemplate null
@@ -496,7 +497,9 @@ Templates:
             date.getUTCDate(),
             date.getUTCHours(),
             date.getUTCMinutes(),
-            date.getUTCSeconds()
+            date.getUTCMilliseconds()
+                ? `${date.getUTCSeconds()}.${String(date.getUTCMilliseconds()).padStart(3, '0')}r`
+                : date.getUTCSeconds()
         ].join(', ');
 
         return `${lhs}.utc(${dateStr})${toStr}`;
@@ -1091,7 +1094,11 @@ Templates:
   ImportTemplate: !!js/function &ImportTemplate >
     (args) => {
         let set = new Set(Object.values(args))
-        if (set.has(`require 'mongo'`)) return `require 'mongo'`
+        if (set.has("require 'mongo'")) {
+            return set.has("require 'securerandom'")
+                ? "require 'mongo'\nrequire 'securerandom'"
+                : "require 'mongo'";
+        }
         return [...set].sort().join('\n');
     }
   DriverImportTemplate: !!js/function &DriverImportTemplate >
@@ -1150,6 +1157,8 @@ Templates:
     }
   113ImportTemplate: &113ImportTemplate null
   114ImportTemplate: &114ImportTemplate null
+  115ImportTemplate: !!js/function &115ImportTemplate >
+    () => "require 'securerandom'"
   200ImportTemplate: &200ImportTemplate null
   201ImportTemplate: &201ImportTemplate null
   300ImportTemplate: &300ImportTemplate null

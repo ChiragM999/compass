@@ -4,7 +4,9 @@
  */
 module.exports = (Visitor) =>
   class Generator extends Visitor {
-    constructor() {
-      super();
+    emit_string(ctx) {
+      return this.emitEscapedString(ctx, (value) =>
+        value.replace(/#(?=[{@$])/g, '\\#')
+      );
     }
   };

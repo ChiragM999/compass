@@ -4,7 +4,7 @@ const vm = require('node:vm');
 const bson = require('bson');
 const {
   BsonTranspilersRuntimeError,
-  BsonTranspilersUnimplementedError,
+  BsonTranspilersArgumentError,
 } = require('../../helper/error');
 
 /**
@@ -78,14 +78,113 @@ module.exports = (JavascriptVisitor) =>
       return res;
     }
 
-    /**
-     * BinData needs extra processing because we need to check that the arg is
-     * valid base64.
-     *
-     * TODO: figure out if it ever makes sense to support Binary.
-     */
-    processBinData() {
-      throw new BsonTranspilersUnimplementedError('BinData type not supported');
+    processTimestamp(ctx) {
+      const args = this.getArguments(ctx);
+      const object = args.length === 1 && this.getObject(args[0]);
+      const symbol = this.Symbols.Timestamp;
+      ctx.type = this.Types.Timestamp;
+      if (!object) {
+        const values = this.checkArguments(symbol.args, args, 'Timestamp');
+        return this.returnTimestamp(ctx, symbol, values);
+      }
+      const values = new Map();
+      for (const entry of this.getKeyValueList(object)) {
+        const key = this.getKeyStr(entry);
+        const value = Number(this.getValue(entry).getText());
+        if (
+          !['t', 'i'].includes(key) ||
+          values.has(key) ||
+          !Number.isInteger(value) ||
+          value < 0 ||
+          value > 0xffffffff
+        ) {
+          throw new BsonTranspilersArgumentError(
+            'Expected Timestamp({ t, i }) with unsigned 32-bit integers'
+          );
+        }
+        values.set(key, value);
+      }
+      if (values.size !== 2) {
+        throw new BsonTranspilersArgumentError(
+          'Timestamp requires both t and i'
+        );
+      }
+      return this.returnTimestamp(ctx, symbol, [
+        values.get('t'),
+        values.get('i'),
+      ]);
+    }
+
+    returnTimestamp(ctx, symbol, values) {
+      return this.generateCall(
+        ctx,
+        symbol,
+        values,
+        'Timestamp',
+        `(${values.join(', ')})`
+      );
+    }
+
+    processBinData(ctx) {
+      return this.processBinaryLiteral(ctx, 'BinData');
+    }
+
+    processHexData(ctx) {
+      return this.processBinaryLiteral(ctx, 'HexData');
+    }
+
+    processUUID(ctx) {
+      if (this.getArguments(ctx).length > 0) {
+        return this.processBinaryLiteral(ctx, 'UUID');
+      }
+      ctx.type = this.Types.BinData;
+      this.requiredImports[115] = true;
+      return this.generateCall(
+        ctx,
+        this.Symbols.UUID,
+        [null],
+        '',
+        '',
+        true,
+        true
+      );
+    }
+
+    processBinaryLiteral(ctx, name) {
+      const symbol = this.Symbols[name];
+      const args = this.getArguments(ctx);
+      this.checkArguments(symbol.args, args, name);
+      const encoded = args[args.length - 1].getText();
+      const text = encoded.slice(1, -1);
+      if (!/^(['"])[a-z\d+\/_=-]*\1$/i.test(encoded)) {
+        throw new BsonTranspilersArgumentError(
+          `${name} requires a binary string literal`
+        );
+      }
+      const subtype = name === 'UUID' ? 4 : Number(args[0].getText());
+      if (!Number.isInteger(subtype) || subtype < 0 || subtype > 255) {
+        throw new BsonTranspilersArgumentError(
+          'Binary subtype must be an integer between 0 and 255'
+        );
+      }
+
+      let binary;
+      try {
+        if (name === 'UUID') {
+          binary = new bson.UUID(text);
+        } else if (name === 'HexData') {
+          if (!/^(?:[\da-f]{2})*$/i.test(text)) {
+            throw new Error('Expected hexadecimal byte pairs');
+          }
+          binary = bson.Binary.createFromHexString(text, subtype);
+        } else {
+          binary = bson.Binary.createFromBase64(text, subtype);
+        }
+      } catch (error) {
+        throw new BsonTranspilersArgumentError(error.message);
+      }
+      ctx.type = this.Types.BinData;
+      return this.generateCall(ctx, symbol, [binary], '', '', true, true);
     }
 
     /**

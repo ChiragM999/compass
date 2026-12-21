@@ -72,7 +72,7 @@ Templates:
         // Add classes that don't use "new" to array
         // So far: [Symbol, Decimal128/NumberDecimal, Long/NumberLong, MinKey, MaxKey, Date.now, Double, Int32, Number, Date]
         noNew = [111, 112, 106, 107, 108, 200.1, 104, 105, 2, 200];
-        if (skip || (code && noNew.indexOf(code) !== -1)) {
+        if (skip || expr === 'ObjectId.GenerateNewId()' || (code && noNew.indexOf(code) !== -1)) {
             return expr;
         }
         return `new ${expr}`;
@@ -91,16 +91,8 @@ Templates:
     }
   RegexTypeTemplate: !!js/function &RegexTypeTemplate >
     (pattern, flags) => {
-        flags = flags === '' ? '' : `(?${flags})`;
-        // Double-quote stringify
-        const str = flags + pattern;
-        let newStr = str;
-        if (
-            (str.charAt(0) === '\'' && str.charAt(str.length - 1) === '\'') ||
-            (str.charAt(0) === '"' && str.charAt(str.length - 1) === '"')) {
-                newStr = str.substr(1, str.length - 2);
-        }
-        return `Regex("${newStr.replace(/\\([\s\S])|(")/g, '\\$1$2')}")`;
+        const prefix = flags ? `(?${flags})` : '';
+        return `Regex(${JSON.stringify(prefix + pattern.replace(/\\[\\nrt]/g, (token) => ({ '\\n': '\n', '\\r': '\r', '\\t': '\t' }[token] || token)))})`;
     }
   BoolTypeTemplate: !!js/function &BoolTypeTemplate >
     (literal) => {
@@ -623,7 +615,7 @@ Templates:
   ObjectIdSymbolArgsTemplate: !!js/function &ObjectIdSymbolArgsTemplate >
     (lhs, str) => {
         if (!str || str.length === 0) {
-            return '()';
+            return '.GenerateNewId()';
         }
         let newStr = str;
         if (
@@ -638,21 +630,7 @@ Templates:
         return 'BsonBinaryData';
     }
   BinarySymbolArgsTemplate: !!js/function &BinarySymbolArgsTemplate >
-    (lhs, bytes, type) => {
-        const str = bytes;
-        let newStr = str;
-        if (
-          (str.charAt(0) === '\'' && str.charAt(str.length - 1) === '\'') ||
-          (str.charAt(0) === '"' && str.charAt(str.length - 1) === '"')) {
-            newStr = str.substr(1, str.length - 2);
-        }
-        bytes = `"${newStr.replace(/\\([\s\S])|(")/g, '\\$1$2')}"`;
-
-        if (type === null) {
-            return `(System.Text.Encoding.ASCII.GetBytes(${bytes}))`;
-        }
-        return `(System.Text.Encoding.ASCII.GetBytes(${bytes}), ${type})`;
-    }
+    (lhs, binary) => binary ? `new BsonBinaryData(System.Convert.FromBase64String(${JSON.stringify(binary.toString('base64'))}), (BsonBinarySubType)${binary.sub_type})` : 'new BsonBinaryData(System.Guid.NewGuid(), GuidRepresentation.Standard)'
   BinarySymbolSubtypeDefaultTemplate:
     !!js/function &BinarySymbolSubtypeDefaultTemplate >
     () => {
@@ -886,7 +864,7 @@ Templates:
   ObjectIdCreateFromTimeTemplate:
     !!js/function &ObjectIdCreateFromTimeTemplate >
     () => {
-        return `new ObjectId.GenerateNewId`;
+        return `ObjectId.GenerateNewId`;
     }
   ObjectIdCreateFromTimeArgsTemplate:
     !!js/function &ObjectIdCreateFromTimeArgsTemplate >
@@ -931,7 +909,7 @@ Templates:
         let toStr = isString? '.ToString("ddd MMM dd yyyy HH\':\'mm\':\'ss UTC")' : '';
 
         if (date === null) {
-            return `${lhs}.Now${toStr}`;
+            return `${lhs}.UtcNow${toStr}`;
         }
 
         const dateStr = [
@@ -940,19 +918,19 @@ Templates:
             date.getUTCDate(),
             date.getUTCHours(),
             date.getUTCMinutes(),
-            date.getUTCSeconds()
+            date.getUTCSeconds(),
+            date.getUTCMilliseconds(),
+            "DateTimeKind.Utc"
         ].join(', ');
 
         return `new ${lhs}(${dateStr})${toStr}`;
     }
   DateSymbolNowTemplate: !!js/function &DateSymbolNowTemplate >
     () => {
-        return 'DateTime.Now';
+        return 'DateTimeOffset.UtcNow.ToUnixTimeMilliseconds';
     }
   DateSymbolNowArgsTemplate: !!js/function &DateSymbolNowArgsTemplate >
-    () => {
-        return '';
-    }
+    () => '()'
   RegExpSymbolTemplate:
     !!js/function &RegExpSymbolTemplate > # Also has process method
     () => {
@@ -997,6 +975,7 @@ Templates:
   112ImportTemplate: &112ImportTemplate null
   113ImportTemplate: &113ImportTemplate null
   114ImportTemplate: &114ImportTemplate null
+  115ImportTemplate: &115ImportTemplate null
   200ImportTemplate: !!js/function &200ImportTemplate >
     () => {
         return 'using System;';

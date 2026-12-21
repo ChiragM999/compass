@@ -683,7 +683,7 @@ tests:
             'mongodb://localhost:27017'
           );
           const coll = client.db('db').collection('collection');
-          const result = coll.deleteMany(filter);
+          const result = await coll.deleteMany(filter);
           await client.close();
         php: |-
           // Requires the MongoDB PHP Driver

@@ -9,6 +9,7 @@ const JavascriptANTLRVisitor =
 
 const ErrorListener = require('./codegeneration/ErrorListener.js');
 const {
+  BsonTranspilersArgumentError,
   BsonTranspilersInternalError,
   BsonTranspilersUnimplementedError,
 } = require('./helper/error');
@@ -38,6 +39,57 @@ const shellgosymbols = require('./lib/symbol-table/shelltogo');
 const shellrustsymbols = require('./lib/symbol-table/shelltorust');
 const shellphpsymbols = require('./lib/symbol-table/shelltophp');
 
+const createLexer = (input) => {
+  const lexer = new ECMAScriptLexer.ECMAScriptLexer(
+    new antlr4.InputStream(input)
+  );
+  lexer.strictMode = false;
+  return lexer;
+};
+
+function normalizeBigIntLiterals(input) {
+  if (!/[\da-f]n\b/i.test(input)) {
+    return input;
+  }
+
+  // This lexer predates BigInt. Use token boundaries so strings, comments,
+  // and regular expressions are passed through unchanged.
+  const stream = new antlr4.CommonTokenStream(createLexer(input));
+  stream.fill();
+  const tokens = stream.tokens.filter((token) => token.channel === 0);
+  const unaryContexts = new Set(['[', '(', ':', ',', 'return']);
+  let output = '';
+  let end = 0;
+  for (let i = 0; i + 1 < tokens.length; i++) {
+    const number = tokens[i];
+    const suffix = tokens[i + 1];
+    if (
+      number.stop + 1 !== suffix.start ||
+      !/^(?:0|[1-9]\d*|0x[\da-f]+|0o[0-7]+)$/i.test(number.text) ||
+      suffix.text !== 'n'
+    ) {
+      continue;
+    }
+    const sign = tokens[i - 1];
+    const previous = tokens[i - 2];
+    const negative =
+      sign?.text === '-' && (!previous || unaryContexts.has(previous.text));
+    const magnitude = BigInt(number.text);
+    const value = negative ? -magnitude : magnitude;
+    if (BigInt.asIntN(64, value) !== value) {
+      throw new BsonTranspilersArgumentError(
+        'BigInt is outside the BSON int64 range'
+      );
+    }
+    output +=
+      input.slice(end, negative ? sign.start : number.start) +
+      `NumberLong("${value}")`;
+    end = suffix.stop + 1;
+    i++;
+  }
+  return output + input.slice(end);
+}
+
 /**
  * Constructs the parse tree from the JS or Shell code given by the user.
  *
@@ -47,11 +99,9 @@ const shellphpsymbols = require('./lib/symbol-table/shelltophp');
  * @return {antlr4.ParserRuleContext} - The parse tree.
  */
 const loadJSTree = (input, start) => {
-  const chars = new antlr4.InputStream(input);
-  const lexer = new ECMAScriptLexer.ECMAScriptLexer(chars);
-  lexer.strictMode = false;
-
-  const tokens = new antlr4.CommonTokenStream(lexer);
+  const tokens = new antlr4.CommonTokenStream(
+    createLexer(normalizeBigIntLiterals(input))
+  );
   const parser = new ECMAScriptParser.ECMAScriptParser(tokens);
   parser.buildParseTrees = true;
 
@@ -125,7 +175,11 @@ const createTranspiler = (loadTree, visitor, generator, symbols) => {
         result[k] =
           k === 'options' || k === 'exportMode'
             ? input[k]
-            : compile(input[k], idiomatic, true);
+            : k === 'collation' &&
+                input.exportMode === 'Delete Query' &&
+                symbols === shelljavasymbols
+              ? module.exports.shell.object.compile(input[k])
+              : compile(input[k], idiomatic, true);
       });
       if (
         !('options' in result) ||

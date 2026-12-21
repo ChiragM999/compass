@@ -143,7 +143,7 @@ tests:
       output:
         python: "DBRef('coll', ObjectId(), 'db').database"
         java: 'new DBRef("db", "coll", new ObjectId()).getDatabaseName()'
-        csharp: 'new MongoDBRef("coll", new ObjectId(), "db").DatabaseName'
+        csharp: 'new MongoDBRef("coll", ObjectId.GenerateNewId(), "db").DatabaseName'
         php: "['$ref' => 'coll', '$id' => new ObjectId(), '$db' => 'db']['$db']"
         ruby: |-
           BSON::DBRef.new(
@@ -156,7 +156,7 @@ tests:
       output:
         python: "DBRef('coll', ObjectId(), 'db').database"
         java: 'new DBRef("db", "coll", new ObjectId()).getDatabaseName()'
-        csharp: 'new MongoDBRef("coll", new ObjectId(), "db").DatabaseName'
+        csharp: 'new MongoDBRef("coll", ObjectId.GenerateNewId(), "db").DatabaseName'
         php: "['$ref' => 'coll', '$id' => new ObjectId(), '$db' => 'db']['$db']"
         ruby: |-
           BSON::DBRef.new(
@@ -200,7 +200,7 @@ tests:
       output:
         python: "DBRef('coll', ObjectId()).collection"
         java: 'new DBRef("coll", new ObjectId()).getCollectionName()'
-        csharp: 'new MongoDBRef("coll", new ObjectId()).CollectionName'
+        csharp: 'new MongoDBRef("coll", ObjectId.GenerateNewId()).CollectionName'
         php: "['$ref' => 'coll', '$id' => new ObjectId(), '$db' => null]['$ref']"
         ruby: |-
           BSON::DBRef.new(
@@ -266,7 +266,7 @@ tests:
           ObjectId.createFromTime(new Date('Thu, 03 Feb 1972 00:00:00
           GMT').getTime() / 1000)
         java: new ObjectId(new java.util.Date(65923200000L))
-        csharp: 'new ObjectId.GenerateNewId(new DateTime(1972, 2, 3, 0, 0, 0))'
+        csharp: 'ObjectId.GenerateNewId(new DateTime(1972, 2, 3, 0, 0, 0, 0, DateTimeKind.Utc))'
         php: >-
           new ObjectId(\str_pad(\bin2hex(\pack('N', (new
           UTCDateTime(65923200000))->toDateTime()->getTimestamp())), 24, '0'))

@@ -210,6 +210,10 @@ module.exports = (Visitor) =>
       return bson.Long.fromBits(...rhs);
     }
 
+    emitUUID(ctx, binary) {
+      return binary ?? new bson.UUID();
+    }
+
     emitRegex(ctx, pattern, flags) {
       return new bson.BSONRegExp(pattern, flags);
     }

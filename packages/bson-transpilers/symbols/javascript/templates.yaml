@@ -39,11 +39,17 @@ Templates:
         let defs;
         if (exportMode == 'Delete Query') {
             defs = `const filter = ${args.filter};\n`;
-            cmd = `const result = coll.deleteMany(filter);`;
+            if (args.collation) {
+                defs += `const collation = ${args.collation};\n`;
+            }
+            cmd = `const result = await coll.deleteMany(filter${args.collation ? ', { collation }' : ''});`;
         }
         if ('aggregation' in spec) {
             const agg = spec.aggregation;
-            cmd = `const cursor = coll.aggregate(agg);\nconst result = await cursor.toArray();`;
+            const options = ['collation', 'maxTimeMS']
+                .filter((key) => key in args)
+                .map((key) => `${key}: ${args[key]}`);
+            cmd = `const cursor = coll.aggregate(agg${options.length ? `, { ${options.join(', ')} }` : ''});\nconst result = await cursor.toArray();`;
             defs = `const agg = ${agg};\n`;
         } else if (!cmd) {
             let opts = '';
@@ -145,15 +151,11 @@ Templates:
     }
   RegexTypeTemplate: !!js/function &RegexTypeTemplate >
     (pattern, flags) => {
-        const str = pattern;
-        let newStr = str;
-        if (
-          (str.charAt(0) === '\'' && str.charAt(str.length - 1) === '\'') ||
-          (str.charAt(0) === '"' && str.charAt(str.length - 1) === '"')) {
-            newStr = str.substr(1, str.length - 2);
-        }
-        pattern = `'${newStr.replace(/\\([\s\S])|(')/g, '\\$1$2')}'`;
-        return `RegExp(${pattern}${flags ? ', ' + '\'' + flags + '\'': ''})`;
+        const escaped = pattern.replace(/\\[\s\S]|'/g, (token) =>
+            /^\\[nrt/]$/.test(token) ? token : '\\' + token
+        );
+        const quoted = "'" + escaped + "'";
+        return `RegExp(${quoted}${flags ? ", '" + flags + "'" : ''})`;
     }
   BoolTypeTemplate: !!js/function &BoolTypeTemplate >
     (literal) => {
@@ -405,9 +407,7 @@ Templates:
         return 'Binary';
     }
   BinarySymbolArgsTemplate: !!js/function &BinarySymbolArgsTemplate >
-    (lhs, buffer, subtype) => {
-        return `(${buffer.toString('base64')}, '${subtype}')`;
-    }
+    (lhs, binary) => binary ? `Binary.createFromBase64(${JSON.stringify(binary.toString('base64'))}, ${binary.sub_type})` : 'new UUID()'
   BinarySymbolSubtypeDefaultTemplate: &BinarySymbolSubtypeDefaultTemplate null
   BinarySymbolSubtypeFunctionTemplate: &BinarySymbolSubtypeFunctionTemplate null
   BinarySymbolSubtypeByteArrayTemplate: &BinarySymbolSubtypeByteArrayTemplate null
@@ -467,9 +467,7 @@ Templates:
   MaxKeySymbolArgsTemplate: &MaxKeySymbolArgsTemplate null
   TimestampSymbolTemplate: &TimestampSymbolTemplate null
   TimestampSymbolArgsTemplate: !!js/function &TimestampSymbolArgsTemplate >
-    (lhs, arg1, arg2) => {
-        return `(${arg1 === undefined ? 0 : arg1}, ${arg2 === undefined ? 0 : arg2})`;
-    }
+    (lhs, t, i) => `({ t: ${t == null ? 0 : t}, i: ${i == null ? 0 : i} })`
   SymbolSymbolTemplate: !!js/function &SymbolSymbolTemplate >
     () => {
         return 'BSONSymbol';
@@ -643,6 +641,8 @@ Templates:
     }
   113ImportTemplate: &113ImportTemplate null
   114ImportTemplate: &114ImportTemplate null
+  115ImportTemplate: !!js/function &115ImportTemplate >
+    () => 'UUID'
   200ImportTemplate: &200ImportTemplate null
   201ImportTemplate: &201ImportTemplate null
   300ImportTemplate: &300ImportTemplate null

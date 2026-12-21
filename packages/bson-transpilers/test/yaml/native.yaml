@@ -950,7 +950,7 @@ tests:
         ruby: "'2'.to_f"
         rust: '"2".parse::<i32>()?'
         go: |-
-          var parseInt = func(str string) int64 {
+          var parseInt64 = func(str string) int64 {
             i64, err := strconv.ParseInt(str, 10, 64)
             if err != nil {
               log.Fatal(err)
@@ -1147,7 +1147,7 @@ tests:
         javascript: new Date()
         python: datetime.utcnow()
         java: new java.util.Date()
-        csharp: DateTime.Now
+        csharp: 'DateTime.UtcNow'
         php: new UTCDateTime()
         ruby: Time.new.utc
         rust: 'DateTime::now()'
@@ -1159,7 +1159,7 @@ tests:
         javascript: Date.now()
         python: datetime.utcnow()
         java: new java.util.Date().getTime()
-        csharp: DateTime.Now
+        csharp: 'DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()'
         php: new UTCDateTime()
         ruby: Time.now.utc
         rust: 'DateTime::now()'
@@ -1170,7 +1170,7 @@ tests:
         javascript: "new Date('Sun, 17 Dec 1995 00:00:00 GMT')"
         python: 'datetime(1995, 12, 17, 0, 0, 0, tzinfo=timezone.utc)'
         java: new java.util.Date(819158400000L)
-        csharp: 'new DateTime(1995, 12, 17, 0, 0, 0)'
+        csharp: 'new DateTime(1995, 12, 17, 0, 0, 0, 0, DateTimeKind.Utc)'
         php: new UTCDateTime(819158400000)
         ruby: 'Time.utc(1995, 12, 17, 0, 0, 0)'
         rust: 'DateTime::parse_rfc3339_str("1995-12-17T00:00:00.000Z")?'
@@ -1181,7 +1181,7 @@ tests:
         javascript: "new Date('Sun, 17 Dec 1995 03:24:00 GMT')"
         python: 'datetime(1995, 12, 17, 3, 24, 0, tzinfo=timezone.utc)'
         java: new java.util.Date(819170640000L)
-        csharp: 'new DateTime(1995, 12, 17, 3, 24, 0)'
+        csharp: 'new DateTime(1995, 12, 17, 3, 24, 0, 0, DateTimeKind.Utc)'
         php: new UTCDateTime(819170640000)
         ruby: 'Time.utc(1995, 12, 17, 3, 24, 0)'
         rust: 'DateTime::parse_rfc3339_str("1995-12-17T03:24:00.000Z")?'
@@ -1192,7 +1192,7 @@ tests:
         javascript: "new Date('Sun, 17 Dec 1995 03:24:55 GMT')"
         python: 'datetime(1995, 12, 17, 3, 24, 55, tzinfo=timezone.utc)'
         java: new java.util.Date(819170695000L)
-        csharp: 'new DateTime(1995, 12, 17, 3, 24, 55)'
+        csharp: 'new DateTime(1995, 12, 17, 3, 24, 55, 0, DateTimeKind.Utc)'
         php: new UTCDateTime(819170695000)
         ruby: 'Time.utc(1995, 12, 17, 3, 24, 55)'
         rust: 'DateTime::parse_rfc3339_str("1995-12-17T03:24:55.000Z")?'
@@ -1202,7 +1202,7 @@ tests:
       output:
         python: 'datetime(1995, 12, 17, 3, 24, 0, tzinfo=timezone.utc)'
         java: new java.util.Date(819170640000L)
-        csharp: 'new DateTime(1995, 12, 17, 3, 24, 0)'
+        csharp: 'new DateTime(1995, 12, 17, 3, 24, 0, 0, DateTimeKind.Utc)'
         javascript: "new Date('Sun, 17 Dec 1995 03:24:00 GMT')"
         php: new UTCDateTime(819170640000)
         ruby: 'Time.utc(1995, 12, 17, 3, 24, 0)'
@@ -1214,7 +1214,7 @@ tests:
         javascript: "new Date('Sun, 17 Dec 1995 02:24:00 GMT')"
         python: 'datetime(1995, 12, 17, 2, 24, 0, tzinfo=timezone.utc)'
         java: new java.util.Date(819167040000L)
-        csharp: 'new DateTime(1995, 12, 17, 2, 24, 0)'
+        csharp: 'new DateTime(1995, 12, 17, 2, 24, 0, 0, DateTimeKind.Utc)'
         php: new UTCDateTime(819167040000)
         ruby: 'Time.utc(1995, 12, 17, 2, 24, 0)'
         rust: 'DateTime::parse_rfc3339_str("1995-12-17T02:24:00.000Z")?'
@@ -1229,9 +1229,7 @@ tests:
         java: >-
           new SimpleDateFormat("EEE MMMMM dd yyyy HH:mm:ss").format(new
           java.util.Date(819170640000L))
-        csharp: >-
-          new DateTime(1995, 12, 17, 3, 24, 0).ToString("ddd MMM dd yyyy
-          HH':'mm':'ss UTC")
+        csharp: 'new DateTime(1995, 12, 17, 3, 24, 0, 0, DateTimeKind.Utc).ToString("ddd MMM dd yyyy HH'':''mm'':''ss UTC")'
         javascript: "Date('Sun, 17 Dec 1995 03:24:00 GMT')"
         php: >-
           (new
@@ -1250,9 +1248,7 @@ tests:
         java: >-
           new SimpleDateFormat("EEE MMMMM dd yyyy HH:mm:ss").format(new
           java.util.Date(819167040000L))
-        csharp: >-
-          new DateTime(1995, 12, 17, 2, 24, 0).ToString("ddd MMM dd yyyy
-          HH':'mm':'ss UTC")
+        csharp: 'new DateTime(1995, 12, 17, 2, 24, 0, 0, DateTimeKind.Utc).ToString("ddd MMM dd yyyy HH'':''mm'':''ss UTC")'
         php: >-
           (new
           UTCDateTime(819167040000))->toDateTime()->format(\DateTimeInterface::RFC3339_EXTENDED)
@@ -1270,9 +1266,7 @@ tests:
         java: >-
           new SimpleDateFormat("EEE MMMMM dd yyyy HH:mm:ss").format(new
           java.util.Date(819158400000L))
-        csharp: >-
-          new DateTime(1995, 12, 17, 0, 0, 0).ToString("ddd MMM dd yyyy
-          HH':'mm':'ss UTC")
+        csharp: 'new DateTime(1995, 12, 17, 0, 0, 0, 0, DateTimeKind.Utc).ToString("ddd MMM dd yyyy HH'':''mm'':''ss UTC")'
         php: >-
           (new
           UTCDateTime(819158400000))->toDateTime()->format(\DateTimeInterface::RFC3339_EXTENDED)
@@ -1286,7 +1280,7 @@ tests:
       output:
         python: 'datetime(1995, 12, 17, 3, 24, 0, tzinfo=timezone.utc)'
         java: new java.util.Date(819170640000L)
-        csharp: 'new DateTime(1995, 12, 17, 3, 24, 0)'
+        csharp: 'new DateTime(1995, 12, 17, 3, 24, 0, 0, DateTimeKind.Utc)'
         javascript: "new Date('Sun, 17 Dec 1995 03:24:00 GMT')"
         php: new UTCDateTime(819170640000)
         ruby: 'Time.utc(1995, 12, 17, 3, 24, 0)'
@@ -1297,7 +1291,7 @@ tests:
       output:
         python: 'datetime(1995, 12, 17, 3, 24, 0, tzinfo=timezone.utc)'
         java: new java.util.Date(819170640000L)
-        csharp: 'new DateTime(1995, 12, 17, 3, 24, 0)'
+        csharp: 'new DateTime(1995, 12, 17, 3, 24, 0, 0, DateTimeKind.Utc)'
         javascript: "new Date('Sun, 17 Dec 1995 03:24:00 GMT')"
         php: new UTCDateTime(819170640000)
         ruby: 'Time.utc(1995, 12, 17, 3, 24, 0)'
@@ -1310,7 +1304,7 @@ tests:
         javascript: new Date()
         python: datetime.utcnow()
         java: new java.util.Date()
-        csharp: DateTime.Now
+        csharp: 'DateTime.UtcNow'
         php: new UTCDateTime()
         ruby: Time.new.utc
         rust: 'DateTime::now()'
@@ -1322,7 +1316,7 @@ tests:
         javascript: new Date()
         python: datetime.utcnow()
         java: new java.util.Date()
-        csharp: DateTime.Now
+        csharp: 'DateTime.UtcNow'
         php: new UTCDateTime()
         ruby: Time.new.utc
         rust: 'DateTime::now()'
@@ -1357,8 +1351,8 @@ tests:
         shell: "new RegExp('ab+c', 'im')"
       output:
         javascript: "new RegExp('ab+c', 'im')"
-        python: re.compile(r"ab+c(?im)")
-        java: Pattern.compile("ab+c(?im)")
+        python: 're.compile(r"(?im)ab+c")'
+        java: 'Pattern.compile("(?im)ab+c")'
         csharp: new Regex("(?im)ab+c")
         php: 'new Regex("ab+c", "im")'
         ruby: /ab+c/im
@@ -1369,8 +1363,8 @@ tests:
         shell: "new RegExp('ab+c', 'ig')"
       output:
         javascript: "new RegExp('ab+c', 'gi')"
-        python: re.compile(r"ab+c(?is)")
-        java: Pattern.compile("ab+c(?i)")
+        python: 're.compile(r"(?is)ab+c")'
+        java: 'Pattern.compile("(?i)ab+c")'
         csharp: new Regex("(?i)ab+c")
         php: 'new Regex("ab+c", "i")'
         ruby: /ab+c/i
@@ -1383,11 +1377,11 @@ tests:
         javascript: new RegExp('ab\/cd')
         python: re.compile(r"ab\/cd")
         java: Pattern.compile("ab\\/cd")
-        csharp: new Regex("ab\/cd")
+        csharp: "new Regex(\"ab\\\\/cd\")"
         php: new Regex("ab\/cd")
         ruby: /ab\/cd/
-        rust: 'Regex { pattern: "ab\/cd".to_string(), options: "".to_string() }'
-        go: 'primitive.Regex{Pattern: "ab\/cd"}'
+        rust: "Regex { pattern: \"ab\\\\/cd\".to_string(), options: \"\".to_string() }"
+        go: "primitive.Regex{Pattern: \"ab\\\\/cd\"}"
     - description: regex object with escaped double quote
       input:
         shell: new RegExp('ab\"ab')
@@ -1453,8 +1447,8 @@ tests:
         shell: /ab+c/ig
       output:
         javascript: "new RegExp('ab+c', 'gi')"
-        python: re.compile(r"ab+c(?is)")
-        java: Pattern.compile("ab+c(?i)")
+        python: 're.compile(r"(?is)ab+c")'
+        java: 'Pattern.compile("(?i)ab+c")'
         csharp: new Regex("(?i)ab+c")
         php: 'new Regex("ab+c", "i")'
         ruby: /ab+c/i
@@ -1465,8 +1459,8 @@ tests:
         shell: "new RegExp(/ab+c/, 'i')"
       output:
         javascript: "new RegExp('ab+c', 'i')"
-        python: re.compile(r"ab+c(?i)")
-        java: Pattern.compile("ab+c(?i)")
+        python: 're.compile(r"(?i)ab+c")'
+        java: 'Pattern.compile("(?i)ab+c")'
         csharp: new Regex("(?i)ab+c")
         php: 'new Regex("ab+c", "i")'
         ruby: /ab+c/i

@@ -51,7 +51,11 @@ Templates:
         }
 
         if ('aggregation' in spec) {
-            return `${comment}\n\n${connect}\nresult = ${coll}.aggregate(${spec.aggregation})`;
+            const options = ['collation', 'maxTimeMS']
+                .filter((key) => key in spec)
+                .map((key) => `, ${key}=${spec[key]}`)
+                .join('');
+            return `${comment}\n\n${connect}\nresult = ${coll}.aggregate(${spec.aggregation}${options})`;
         }
 
         const vars = Object.keys(spec).reduce(
@@ -143,17 +147,9 @@ Templates:
     }
   RegexTypeTemplate: !!js/function &RegexTypeTemplate >
     (pattern, flags) => {
-        flags = flags === '' ? '' : `(?${flags})`;
-
-        // Double-quote stringify
-        const str = pattern + flags;
-        let newStr = str;
-        if (
-            (str.charAt(0) === '\'' && str.charAt(str.length - 1) === '\'') ||
-            (str.charAt(0) === '"' && str.charAt(str.length - 1) === '"')) {
-                newStr = str.substr(1, str.length - 2);
-        }
-        return `re.compile(r"${newStr.replace(/\\([\s\S])|(")/g, '\\$1$2')}")`;
+        const prefix = flags ? `(?${flags})` : '';
+        const escaped = pattern.replace(/\\[\s\S]|"/g, (token) => token === '"' ? '\\"' : token);
+        return `re.compile(r"${prefix}${escaped}")`;
     }
   BoolTypeTemplate: !!js/function &BoolTypeTemplate >
     (str) => {
@@ -694,21 +690,7 @@ Templates:
     }
   BinarySymbolTemplate: &BinarySymbolTemplate null
   BinarySymbolArgsTemplate: !!js/function &BinarySymbolArgsTemplate >
-    (lhs, bytes, type) => {
-        const str = bytes;
-        let newStr = str;
-        if (
-          (str.charAt(0) === '\'' && str.charAt(str.length - 1) === '\'') ||
-          (str.charAt(0) === '"' && str.charAt(str.length - 1) === '"')) {
-            newStr = str.substr(1, str.length - 2);
-        }
-        bytes = `'${newStr.replace(/\\([\s\S])|(')/g, '\\$1$2')}'`;
-
-        if (type === null) {
-            return `(b${bytes})`;
-        }
-        return `(b${bytes}, ${type})`;
-    }
+    (lhs, binary) => binary ? `Binary(bytes.fromhex(${JSON.stringify(binary.toString('hex'))}), ${binary.sub_type})` : 'Binary.from_uuid(uuid4())'
   BinarySymbolSubtypeDefaultTemplate:
     !!js/function &BinarySymbolSubtypeDefaultTemplate >
     () => {
@@ -773,7 +755,8 @@ Templates:
     () => {
         return 'Int64';
     }
-  LongSymbolArgsTemplate: &LongSymbolArgsTemplate null
+  LongSymbolArgsTemplate: !!js/function &LongSymbolArgsTemplate >
+    (lhs, arg, type) => type === '_string' ? `(int(${arg}))` : `(${arg})`
   LongSymbolMaxTemplate: !!js/function &LongSymbolMaxTemplate >
     () => {
         return 'sys.maxsize';
@@ -960,7 +943,8 @@ Templates:
             date.getUTCDate(),
             date.getUTCHours(),
             date.getUTCMinutes(),
-            date.getUTCSeconds()
+            date.getUTCSeconds(),
+            ...(date.getUTCMilliseconds() ? [date.getUTCMilliseconds() * 1000] : [])
         ].join(', ');
 
         return `${lhs}(${dateStr}, tzinfo=timezone.utc)${toStr}`;
@@ -982,7 +966,7 @@ Templates:
         const other = [];
         Object.keys(args).map(
             (m) => {
-                if (m > 99 && m < 200) {
+                if (m > 99 && m < 200 && m !== '115') {
                     bson.push(args[m]);
                 } else {
                     other.push(args[m]);
@@ -1059,6 +1043,8 @@ Templates:
     }
   113ImportTemplate: &113ImportTemplate null
   114ImportTemplate: &114ImportTemplate null
+  115ImportTemplate: !!js/function &115ImportTemplate >
+    () => 'from uuid import uuid4'
   200ImportTemplate: !!js/function &200ImportTemplate >
     () => {
         return 'from datetime import datetime, tzinfo, timezone';

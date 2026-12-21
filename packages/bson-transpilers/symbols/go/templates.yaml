@@ -215,20 +215,8 @@ Templates:
     }
   RegexTypeTemplate: !!js/function &RegexTypeTemplate >
     (pattern, flags) => {
-        // Wrap string in double quotes
-        const doubleStringify = (str) => {
-            const singleQuoted = str.charAt(0) === '\'' && str.charAt(str.length - 1) === '\'';
-            const doubleQuoted = str.charAt(0) === '"' && str.charAt(str.length - 1) === '"';
-            if (singleQuoted || doubleQuoted)
-                str = str.substr(1, str.length - 2);
-            return `"${str.replace(/\\([\s\S])|(")/g, '\\$1$2')}"`;
-        }
-
-        const structParts = [];
-        structParts.push(`Pattern: ${doubleStringify(pattern)}`);
-        if (flags)
-            structParts.push(`Options: ${doubleStringify(flags)}`);
-        return `primitive.Regex{${structParts.join(", ")}}`;
+        const options = flags ? `, Options: ${JSON.stringify(flags)}` : '';
+        return `primitive.Regex{Pattern: ${JSON.stringify(pattern.replace(/\\[\\nrt]/g, (token) => ({ '\\n': '\n', '\\r': '\r', '\\t': '\t' }[token] || token)))}${options}}`;
     }
   BoolTypeTemplate: !!js/function &BoolTypeTemplate >
     (literal) => literal.toLowerCase()
@@ -387,7 +375,14 @@ Templates:
         return `objectIDFromHex(${arg})`
     }
   BinarySymbolTemplate: &BinarySymbolTemplate null
-  BinarySymbolArgsTemplate: &BinarySymbolArgsTemplate null
+  BinarySymbolArgsTemplate: !!js/function &BinarySymbolArgsTemplate >
+    (lhs, binary) => {
+        if (binary) {
+            return `primitive.Binary{Subtype: ${binary.sub_type}, Data: []byte{${Array.from(binary.value()).join(', ')}}}`;
+        }
+
+        return `func() primitive.Binary {\n    data := make([]byte, 16)\n    if _, err := rand.Read(data); err != nil {\n        panic(err)\n    }\n    data[6] = (data[6] & 0x0f) | 0x40\n    data[8] = (data[8] & 0x3f) | 0x80\n    return primitive.Binary{Subtype: 4, Data: data}\n}()`;
+    }
   BinarySymbolSubtypeDefaultTemplate: &BinarySymbolSubtypeDefaultTemplate null
   BinarySymbolSubtypeFunctionTemplate: &BinarySymbolSubtypeFunctionTemplate null
   BinarySymbolSubtypeByteArrayTemplate: &BinarySymbolSubtypeByteArrayTemplate null
@@ -450,7 +445,7 @@ Templates:
         switch(type) {
             case '_string':
                 this.declarations.addFunc([]
-                    .concat('var parseInt = func(str string) int64 {')
+                    .concat('var parseInt64 = func(str string) int64 {')
                     .concat('  i64, err := strconv.ParseInt(str, 10, 64)')
                     .concat('  if err != nil {')
                     .concat('    log.Fatal(err)')
@@ -553,7 +548,7 @@ Templates:
                     return `parseFloat64(${arg})`
                 }
                 this.declarations.addFunc([]
-                    .concat('var parseInt = func(str string) int64 {')
+                    .concat('var parseInt64 = func(str string) int64 {')
                     .concat('  i64, err := strconv.ParseInt(str, 10, 64)')
                     .concat('  if err != nil {')
                     .concat('    log.Fatal(err)')
@@ -580,7 +575,7 @@ Templates:
             date.getUTCHours(),
             date.getUTCMinutes(),
             date.getUTCSeconds(),
-            '0',
+            date.getUTCMilliseconds() * 1000000,
             'time.UTC'
         ].join(', ');
 
@@ -991,7 +986,8 @@ Templates:
     (args) => ['go.mongodb.org/mongo-driver/bson/primitive']
   101ImportTemplate: !!js/function &101ImportTemplate >
     (args) => ['go.mongodb.org/mongo-driver/bson/primitive', 'log']
-  102ImportTemplate: &102ImportTemplate null
+  102ImportTemplate: !!js/function &102ImportTemplate >
+    () => ['go.mongodb.org/mongo-driver/bson/primitive']
   103ImportTemplate: &103ImportTemplate null
   104ImportTemplate: !!js/function &104ImportTemplate >
     (args) => ['log', 'strconv']
@@ -1013,6 +1009,8 @@ Templates:
     (args) => ['go.mongodb.org/mongo-driver/bson/primitive', 'log']
   113ImportTemplate: &113ImportTemplate null
   114ImportTemplate: &114ImportTemplate null
+  115ImportTemplate: !!js/function &115ImportTemplate >
+    () => ['crypto/rand']
   200ImportTemplate: !!js/function &200ImportTemplate >
     (args) => ['time.Time']
   201ImportTemplate: &201ImportTemplate null
