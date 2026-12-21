@@ -10,7 +10,6 @@ import type { Command, KeyBinding } from '@codemirror/view';
 import {
   keymap,
   placeholder as codemirrorPlaceholder,
-  drawSelection,
   highlightActiveLine,
   lineNumbers,
   highlightActiveLineGutter,
@@ -68,7 +67,12 @@ import {
 import { javascriptLanguage, javascript } from '@codemirror/lang-javascript';
 import { json } from '@codemirror/lang-json';
 import type { Extension, TransactionSpec } from '@codemirror/state';
-import { Facet, Compartment, EditorState } from '@codemirror/state';
+import {
+  Annotation as TransactionAnnotation,
+  Facet,
+  Compartment,
+  EditorState,
+} from '@codemirror/state';
 import { tags as t } from '@lezer/highlight';
 import { rgba } from 'polished';
 
@@ -76,6 +80,7 @@ import { prettify as _prettify } from './prettify';
 import type { Action } from './action-button';
 import { ActionsContainer } from './actions-container';
 import type { EditorRef } from './types';
+import { drawSelectionWithCursorBlink } from './codemirror/cursor-blink';
 
 const editorStyle = css({
   fontSize: 13,
@@ -626,6 +631,10 @@ type EditorProps = {
   placeholder?: Parameters<typeof codemirrorPlaceholder>[0];
   commands?: readonly KeyBinding[];
   initialJSONFoldAll?: boolean;
+  /** Read-only document text produced by JSON.stringify with two-space indentation. */
+  generatedJSON?: boolean;
+  /** Parts of the text that are folded from the start, instead of initialJSONFoldAll */
+  initialFolds?: readonly { from: number; to: number }[];
   autoFocus?: boolean;
 } & (
   { text: string; initialText?: never } | { text?: never; initialText: string }
@@ -635,19 +644,28 @@ type EditorProps = {
     'id' | 'className' | 'onFocus' | 'onPaste' | 'onBlur'
   >;
 
+function parseFoldMarker(open: boolean): HTMLElement {
+  const marker = document.createElement('span');
+  marker.className = `foldMarker foldMarker${open ? 'Open' : 'Closed'}`;
+  marker.ariaHidden = 'true';
+  marker.title = open ? 'Fold code block' : 'Unfold code block';
+  marker.innerHTML = open
+    ? `<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 16 16"><path fill="currentColor" d="M8.679 10.796a.554.554 0 0 1-.858 0L4.64 6.976C4.32 6.594 4.582 6 5.069 6h6.362c.487 0 .748.594.43.976l-3.182 3.82z"/></svg>`
+    : `<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 16 16"><path fill="currentColor" d="M10.796 7.321a.554.554 0 0 1 0 .858l-3.82 3.181c-.382.319-.976.058-.976-.429V4.57c0-.487.594-.748.976-.43l3.82 3.182z"/></svg>`;
+  return marker;
+}
+
+// A document shows dozens of markers, copying one is cheaper than parsing it
+const foldMarkers = new Map<boolean, HTMLElement>();
+
+export function createFoldMarker(open: boolean): HTMLElement {
+  const marker = foldMarkers.get(open) ?? parseFoldMarker(open);
+  foldMarkers.set(open, marker);
+  return document.importNode(marker, true);
+}
+
 function createFoldGutterExtension() {
-  return foldGutter({
-    markerDOM(open) {
-      const marker = document.createElement('span');
-      marker.className = `foldMarker foldMarker${open ? 'Open' : 'Closed'}`;
-      marker.ariaHidden = 'true';
-      marker.title = open ? 'Fold code block' : 'Unfold code block';
-      marker.innerHTML = open
-        ? `<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 16 16"><path fill="currentColor" d="M8.679 10.796a.554.554 0 0 1-.858 0L4.64 6.976C4.32 6.594 4.582 6 5.069 6h6.362c.487 0 .748.594.43.976l-3.182 3.82z"/></svg>`
-        : `<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 16 16"><path fill="currentColor" d="M10.796 7.321a.554.554 0 0 1 0 .858l-3.82 3.181c-.382.319-.976.058-.976-.429V4.57c0-.487.594-.748.976-.43l3.82 3.182z"/></svg>`;
-      return marker;
-    },
-  });
+  return foldGutter({ markerDOM: createFoldMarker });
 }
 
 const javascriptExpression = javascriptLanguage.configure({
@@ -718,14 +736,12 @@ function useCodemirrorExtensionCompartment<T>(
   value: T,
   editorViewRef: React.RefObject<EditorView | undefined>
 ): Extension {
-  const extensionCreatorRef = useCurrentValueRef(fn);
-
   const compartment = useInitialValue<Compartment>(() => {
     return new Compartment();
   });
 
   const extensionCompartment = useInitialValue<Extension>(() => {
-    return compartment.of(extensionCreatorRef.current());
+    return compartment.of(fn());
   });
 
   useEffectOnChange(() => {
@@ -738,7 +754,7 @@ function useCodemirrorExtensionCompartment<T>(
     void scheduleDispatch(
       editorViewRef.current,
       {
-        effects: compartment.reconfigure(extensionCreatorRef.current()),
+        effects: compartment.reconfigure(fn()),
       },
       controller.signal
     );
@@ -750,10 +766,225 @@ function useCodemirrorExtensionCompartment<T>(
   return extensionCompartment;
 }
 
-const BaseEditor = React.forwardRef<EditorRef, EditorProps>(function BaseEditor(
+/** Marks the transaction that applies the `text` prop to the editor */
+const textPropSync = TransactionAnnotation.define<boolean>();
+
+type ReportedText = { text: string; at: number };
+
+// Parents that keep the text to themselves never render it, so what was reported
+// has to be forgotten at some point
+function isRecentlyReported({ at }: ReportedText): boolean {
+  return Date.now() - at < 1000;
+}
+
+function createEditorHandle(
+  editorViewRef: { readonly current: EditorView | undefined },
+  generatedJSONRef: { readonly current: boolean }
+): EditorRef {
+  return {
+    foldAll() {
+      if (!editorViewRef.current) {
+        return false;
+      }
+      return foldAll(editorViewRef.current, generatedJSONRef.current);
+    },
+    unfoldAll() {
+      if (!editorViewRef.current) {
+        return false;
+      }
+      return unfoldAll(editorViewRef.current);
+    },
+    copyAll() {
+      if (!editorViewRef.current) {
+        return false;
+      }
+      return copyAll(editorViewRef.current);
+    },
+    prettify() {
+      if (!editorViewRef.current) {
+        return false;
+      }
+      return prettify(editorViewRef.current);
+    },
+    applySnippet(template: string) {
+      if (!editorViewRef.current) {
+        return false;
+      }
+      return applySnippet(editorViewRef.current, template);
+    },
+    focus() {
+      if (!editorViewRef.current) {
+        return false;
+      }
+      editorViewRef.current.focus();
+      return true;
+    },
+    cursorDocEnd() {
+      if (!editorViewRef.current) {
+        return false;
+      }
+      return cursorDocEnd(editorViewRef.current);
+    },
+    startCompletion() {
+      if (!editorViewRef.current) {
+        return false;
+      }
+      return startCompletion(editorViewRef.current);
+    },
+    get editorContents() {
+      if (!editorViewRef.current) {
+        return null;
+      }
+
+      return getEditorContents(editorViewRef.current);
+    },
+    get editor() {
+      return editorViewRef.current ?? null;
+    },
+  };
+}
+
+function createMultilineHandle(
+  editorRef: React.RefObject<EditorRef>,
+  onCopyRef: { readonly current: MultilineEditorProps['onCopy'] }
+): EditorRef {
+  return {
+    foldAll() {
+      return editorRef.current?.foldAll() ?? false;
+    },
+    unfoldAll() {
+      return editorRef.current?.unfoldAll() ?? false;
+    },
+    copyAll() {
+      onCopyRef.current?.();
+      return editorRef.current?.copyAll() ?? false;
+    },
+    prettify() {
+      return editorRef.current?.prettify() ?? false;
+    },
+    focus() {
+      return editorRef.current?.focus() ?? false;
+    },
+    applySnippet(template: string) {
+      return editorRef.current?.applySnippet(template) ?? false;
+    },
+    cursorDocEnd() {
+      return editorRef.current?.cursorDocEnd() ?? false;
+    },
+    startCompletion() {
+      return editorRef.current?.startCompletion() ?? false;
+    },
+    get editorContents() {
+      return editorRef.current?.editorContents ?? null;
+    },
+    get editor() {
+      return editorRef.current?.editor ?? null;
+    },
+  };
+}
+
+// Controlled text usually echoes a CodeMirror transaction. Keep that
+// reconciliation separate from the view and its extension compartments.
+const ControlledEditor = React.forwardRef<EditorRef, EditorProps>(
+  function ControlledEditor(
+    { initialText: _initialText, text, ...props },
+    ref
+  ) {
+    const editorViewRef = useRef<EditorView>();
+    const reportedTextsRef = useRef<ReportedText[]>([]);
+    const initialTextProvided = useRef(!!_initialText);
+    const initialText = useInitialValue(_initialText ?? text);
+
+    useEffect(() => {
+      // Ignore changes to `text` prop if `initialText` was provided
+      if (initialTextProvided.current) {
+        return;
+      }
+
+      // When the outside value is out of sync with the editor value, hard reset
+      // the editor if we are in controlled mode (we might need to account for
+      // cursor position, but currently this sort of update can happen only on
+      // blur so we can ignore this for now)
+      const reported = reportedTextsRef.current.filter(isRecentlyReported);
+      const index = reported.findLastIndex((report) => report.text === text);
+      reportedTextsRef.current = reported.slice(index + 1);
+      // The parent renders the text of an earlier edit, the later one is still on
+      // its way. Resetting the editor now would report the earlier text as one
+      // more edit, and from then on both sides keep replacing each other's text
+      if (index !== -1 && index < reported.length - 1) {
+        return;
+      }
+
+      if (
+        editorViewRef.current &&
+        text !== (editorViewRef.current.state.sliceDoc() ?? '')
+      ) {
+        const controller = new AbortController();
+
+        void scheduleDispatch(
+          editorViewRef.current,
+          {
+            changes: {
+              from: 0,
+              // Replace all the content
+              to: editorViewRef.current.state.doc.length,
+              insert: text,
+            },
+            annotations: textPropSync.of(true),
+          },
+          controller.signal
+        );
+
+        return () => {
+          controller.abort();
+        };
+      }
+    }, [text]);
+
+    const { annotations } = props;
+    useEffect(() => {
+      if (!editorViewRef.current) {
+        return;
+      }
+
+      const controller = new AbortController();
+
+      void scheduleDispatch(
+        editorViewRef.current,
+        {
+          effects: setDiagnosticsEffect.of(annotations ?? []),
+        },
+        controller.signal
+      );
+
+      return () => {
+        controller.abort();
+      };
+    }, [annotations]);
+
+    return (
+      <MemoizedBaseEditor
+        {...props}
+        ref={ref}
+        initialText={initialText}
+        editorViewRef={editorViewRef}
+        reportedTextsRef={reportedTextsRef}
+      />
+    );
+  }
+);
+
+type ViewProps = Omit<EditorProps, 'text' | 'initialText'> & {
+  initialText: string;
+  editorViewRef: React.MutableRefObject<EditorView | undefined>;
+  reportedTextsRef: React.MutableRefObject<ReportedText[]>;
+};
+
+const BaseEditor = React.forwardRef<EditorRef, ViewProps>(function BaseEditor(
   {
-    initialText: _initialText,
-    text,
+    initialText,
+    editorViewRef,
+    reportedTextsRef,
     onChangeText,
     language = 'json',
     showLineNumbers = true,
@@ -787,6 +1018,8 @@ const BaseEditor = React.forwardRef<EditorRef, EditorProps>(function BaseEditor(
     placeholder,
     commands,
     initialJSONFoldAll: _initialJSONFoldAll = true,
+    generatedJSON = false,
+    initialFolds: _initialFolds,
     autoFocus = false,
     ...props
   },
@@ -798,81 +1031,22 @@ const BaseEditor = React.forwardRef<EditorRef, EditorProps>(function BaseEditor(
   const onFocusRef = useCurrentValueRef(onFocus);
   const onBlurRef = useCurrentValueRef(onBlur);
   const onPasteRef = useCurrentValueRef(onPaste);
-  const initialTextProvided = useRef(!!_initialText);
-  const initialText = useRef(_initialText ?? text);
   const initialLanguage = useRef(language);
   const containerRef = useRef<HTMLDivElement>(null);
   const editorContainerRef = useRef<HTMLDivElement | null>(null);
-  const editorViewRef = useRef<EditorView>();
   const [{ height: contentHeight, hasScroll }, setContentHeight] = useState({
     height: 0,
     hasScroll: false,
   });
+  const generatedJSONRef = useCurrentValueRef(generatedJSON);
   const initialJSONFoldAll = useRef(_initialJSONFoldAll);
+  const initialFolds = useRef(_initialFolds);
 
-  useImperativeHandle(ref, () => {
-    return {
-      foldAll() {
-        if (!editorViewRef.current) {
-          return false;
-        }
-        return foldAll(editorViewRef.current);
-      },
-      unfoldAll() {
-        if (!editorViewRef.current) {
-          return false;
-        }
-        return unfoldAll(editorViewRef.current);
-      },
-      copyAll() {
-        if (!editorViewRef.current) {
-          return false;
-        }
-        return copyAll(editorViewRef.current);
-      },
-      prettify() {
-        if (!editorViewRef.current) {
-          return false;
-        }
-        return prettify(editorViewRef.current);
-      },
-      applySnippet(template: string) {
-        if (!editorViewRef.current) {
-          return false;
-        }
-        return applySnippet(editorViewRef.current, template);
-      },
-      focus() {
-        if (!editorViewRef.current) {
-          return false;
-        }
-        editorViewRef.current.focus();
-        return true;
-      },
-      cursorDocEnd() {
-        if (!editorViewRef.current) {
-          return false;
-        }
-        return cursorDocEnd(editorViewRef.current);
-      },
-      startCompletion() {
-        if (!editorViewRef.current) {
-          return false;
-        }
-        return startCompletion(editorViewRef.current);
-      },
-      get editorContents() {
-        if (!editorViewRef.current) {
-          return null;
-        }
-
-        return getEditorContents(editorViewRef.current);
-      },
-      get editor() {
-        return editorViewRef.current ?? null;
-      },
-    };
-  }, []);
+  useImperativeHandle(
+    ref,
+    () => createEditorHandle(editorViewRef, generatedJSONRef),
+    [editorViewRef, generatedJSONRef]
+  );
 
   const languageExtension = useCodemirrorExtensionCompartment(
     () => {
@@ -1031,7 +1205,7 @@ const BaseEditor = React.forwardRef<EditorRef, EditorProps>(function BaseEditor(
         });
       },
     });
-  }, []);
+  }, [editorViewRef]);
 
   useLayoutEffect(() => {
     if (!editorContainerRef.current) {
@@ -1041,7 +1215,7 @@ const BaseEditor = React.forwardRef<EditorRef, EditorProps>(function BaseEditor(
     const domNode = editorContainerRef.current;
 
     const editor = (editorViewRef.current = new EditorView({
-      doc: initialText.current,
+      doc: initialText,
       // Cherry-picked from codemirror basicSetup extensions to match the ones
       // we had with ace-editor. There are many more that we might want to add,
       // but this is good as a starting point
@@ -1052,7 +1226,7 @@ const BaseEditor = React.forwardRef<EditorRef, EditorProps>(function BaseEditor(
         lineNumbersExtension,
         foldGutterExtension,
         history(),
-        drawSelection(),
+        drawSelectionWithCursorBlink,
         indentOnInput(),
         bracketMatching(),
         closeBrackets(),
@@ -1102,9 +1276,16 @@ const BaseEditor = React.forwardRef<EditorRef, EditorProps>(function BaseEditor(
         readOnlyExtension,
         EditorView.updateListener.of((update) => {
           updateEditorContentHeight();
-          const editorText = editor.state.sliceDoc() ?? '';
-
           if (update.docChanged) {
+            const editorText = update.state.sliceDoc();
+            if (
+              !update.transactions.some((tr) => tr.annotation(textPropSync))
+            ) {
+              reportedTextsRef.current = [
+                ...reportedTextsRef.current.filter(isRecentlyReported),
+                { text: editorText, at: Date.now() },
+              ];
+            }
             onChangeTextRef.current?.(editorText, update);
           }
         }),
@@ -1141,27 +1322,13 @@ const BaseEditor = React.forwardRef<EditorRef, EditorProps>(function BaseEditor(
 
     onLoadRef.current(editor);
 
-    if (editor && initialLanguage.current === 'json') {
-      // By default codemirror uses partial parser that will parse only visible
-      // part of the code on the screen. This is extremely performant, but
-      // collides with our folding logic for the json view. For json we collapse
-      // everything but the very top level document. To be able to do that we
-      // need to ensure that the whole syntax tree is available to the fold
-      // extension.
-      //
-      // WARNING: This is a massive performance bottleneck in editor rendering,
-      // we do parsing with a timeout to avoid locking main thread for too long,
-      // but even this is a compromise. If this becomes an issue, we might
-      // consider disabling this folding by default.
-      const docLength = editor.state.doc.length;
-      const isSyntaxTreeAvailable =
-        syntaxTreeAvailable(editor.state, docLength) ||
-        forceParsing(editor, docLength, 150);
-      if (initialJSONFoldAll.current && isSyntaxTreeAvailable) {
-        foldAll(editor);
-      } else {
-        // warn: document is to big to be parsed and folded, this is not a critical issue, just a ui problem
-      }
+    if (initialFolds.current) {
+      applyFolds(editor, initialFolds.current);
+    } else if (
+      initialLanguage.current === 'json' &&
+      initialJSONFoldAll.current
+    ) {
+      foldAll(editor, generatedJSONRef.current);
     }
 
     updateEditorContentHeight();
@@ -1177,11 +1344,15 @@ const BaseEditor = React.forwardRef<EditorRef, EditorProps>(function BaseEditor(
     //
     // All the following values are refs which will not change value after
     // initial render and so will not re-trigger this effect
+    editorViewRef,
+    reportedTextsRef,
+    initialText,
     annotationsGutterExtension,
     foldGutterExtension,
     languageExtension,
     lineNumbersExtension,
     readOnlyExtension,
+    generatedJSONRef,
     themeConfigExtension,
     autocompletionExtension,
     linterExtension,
@@ -1192,61 +1363,6 @@ const BaseEditor = React.forwardRef<EditorRef, EditorProps>(function BaseEditor(
     updateEditorContentHeight,
     customExtensionsCompartment,
   ]);
-
-  useEffect(() => {
-    // Ignore changes to `text` prop if `initialText` was provided
-    if (initialTextProvided.current) {
-      return;
-    }
-
-    // When the outside value is out of sync with the editor value, hard reset
-    // the editor if we are in controlled mode (we might need to account for
-    // cursor position, but currently this sort of update can happen only on
-    // blur so we can ignore this for now)
-    if (
-      editorViewRef.current &&
-      text !== (editorViewRef.current.state.sliceDoc() ?? '')
-    ) {
-      const controller = new AbortController();
-
-      void scheduleDispatch(
-        editorViewRef.current,
-        {
-          changes: {
-            from: 0,
-            // Replace all the content
-            to: editorViewRef.current.state.doc.length,
-            insert: text,
-          },
-        },
-        controller.signal
-      );
-
-      return () => {
-        controller.abort();
-      };
-    }
-  }, [text]);
-
-  useEffect(() => {
-    if (!editorViewRef.current) {
-      return;
-    }
-
-    const controller = new AbortController();
-
-    void scheduleDispatch(
-      editorViewRef.current,
-      {
-        effects: setDiagnosticsEffect.of(annotations ?? []),
-      },
-      controller.signal
-    );
-
-    return () => {
-      controller.abort();
-    };
-  }, [annotations]);
 
   // We wrap editor in a relatively positioned container followed by an absolute
   // one to be able to create a new DOM layer that will prevent component
@@ -1313,6 +1429,8 @@ const BaseEditor = React.forwardRef<EditorRef, EditorProps>(function BaseEditor(
   );
 });
 
+const MemoizedBaseEditor = React.memo(BaseEditor);
+
 function isTopNode(node?: any): boolean {
   return !node
     ? true
@@ -1344,7 +1462,43 @@ const getEditorContents = (
   return editor.state.sliceDoc(from, to) ?? '';
 };
 
-const foldAll: Command = (editor) => {
+// JSON.stringify escapes line breaks in strings. Only direct children of
+// the root can open and close on lines indented by exactly two spaces.
+export function generatedJSONFolds(text: string) {
+  const ranges: { from: number; to: number }[] = [];
+  let start = 0;
+  while (start < text.length) {
+    const end = text.indexOf('\n', start);
+    if (end === -1) break;
+    const open = text[end - 1];
+    if (
+      (open === '{' || open === '[') &&
+      text.startsWith('  ', start) &&
+      text[start + 2] !== ' '
+    ) {
+      const close = text.indexOf(open === '{' ? '\n  }' : '\n  ]', end);
+      if (close === -1) break;
+      ranges.push({ from: end, to: close + 3 });
+      start = close + 1;
+    } else {
+      start = end + 1;
+    }
+  }
+  return ranges;
+}
+
+function foldAll(editor: EditorView, generatedJSON: boolean) {
+  if (generatedJSON && isReadOnly(editor.state)) {
+    return applyFolds(editor, generatedJSONFolds(editor.state.sliceDoc()));
+  }
+  const length = editor.state.doc.length;
+  if (
+    !syntaxTreeAvailable(editor.state, length) &&
+    !forceParsing(editor, length, 150)
+  ) {
+    return false;
+  }
+
   const foldableProperties: { from: number; to: number }[] = [];
   syntaxTree(editor.state).iterate({
     enter(nodeRef) {
@@ -1368,6 +1522,13 @@ const foldAll: Command = (editor) => {
       }
     },
   });
+  return applyFolds(editor, foldableProperties);
+}
+
+function applyFolds(
+  editor: EditorView,
+  foldableProperties: readonly { from: number; to: number }[]
+) {
   if (foldableProperties.length > 0) {
     void scheduleDispatch(editor, {
       effects: foldableProperties.map((range) => {
@@ -1376,7 +1537,7 @@ const foldAll: Command = (editor) => {
     });
   }
   return !!foldableProperties.length;
-};
+}
 
 const copyAll: Command = (editorView) => {
   void navigator.clipboard.writeText(editorView.state.sliceDoc());
@@ -1444,7 +1605,7 @@ const InlineEditor = React.forwardRef<EditorRef, InlineEditorProps>(
     const darkMode = useDarkMode();
 
     return (
-      <BaseEditor
+      <ControlledEditor
         ref={forwardRef}
         maxLines={10}
         showFoldGutter={false}
@@ -1458,7 +1619,7 @@ const InlineEditor = React.forwardRef<EditorRef, InlineEditorProps>(
         )}
         language="javascript-expression"
         {...props}
-      ></BaseEditor>
+      ></ControlledEditor>
     );
   }
 );
@@ -1487,6 +1648,14 @@ const multilineEditorContainerWithExpandStyle = css({
 const multilineEditorContainerDarkModeStyle = css({
   backgroundColor: editorPalette.dark.backgroundColor,
 });
+
+export function multilineEditorContainerStyles(darkMode?: boolean) {
+  return cx(
+    multilineEditorContainerStyle,
+    darkMode && multilineEditorContainerDarkModeStyle,
+    multilineEditorContainerWithActionsStyle
+  );
+}
 
 type MultilineEditorProps = EditorProps & {
   customActions?: Action[];
@@ -1522,41 +1691,11 @@ const MultilineEditor = React.forwardRef<EditorRef, MultilineEditorProps>(
 
     const onCopyRef = useCurrentValueRef(onCopy);
 
-    useImperativeHandle(ref, () => {
-      return {
-        foldAll() {
-          return editorRef.current?.foldAll() ?? false;
-        },
-        unfoldAll() {
-          return editorRef.current?.unfoldAll() ?? false;
-        },
-        copyAll() {
-          onCopyRef.current?.();
-          return editorRef.current?.copyAll() ?? false;
-        },
-        prettify() {
-          return editorRef.current?.prettify() ?? false;
-        },
-        focus() {
-          return editorRef.current?.focus() ?? false;
-        },
-        applySnippet(template: string) {
-          return editorRef.current?.applySnippet(template) ?? false;
-        },
-        cursorDocEnd() {
-          return editorRef.current?.cursorDocEnd() ?? false;
-        },
-        startCompletion() {
-          return editorRef.current?.startCompletion() ?? false;
-        },
-        get editorContents() {
-          return editorRef.current?.editorContents ?? null;
-        },
-        get editor() {
-          return editorRef.current?.editor ?? null;
-        },
-      };
-    }, []);
+    useImperativeHandle(
+      ref,
+      () => createMultilineHandle(editorRef, onCopyRef),
+      [editorRef, onCopyRef]
+    );
 
     const hasCustomActions = customActions && customActions.length > 0;
     const hasActions = copyable || formattable || hasCustomActions;
@@ -1584,22 +1723,33 @@ const MultilineEditor = React.forwardRef<EditorRef, MultilineEditorProps>(
       >
         {/* Separate scrollable container for editor so that action buttons can */}
         {/* stay in one place when scrolling */}
-        <BaseEditor
+        <ControlledEditor
           ref={editorRef}
           className={editorClassName}
           language="javascript-expression"
           minLines={10}
           {...props}
-        ></BaseEditor>
+        ></ControlledEditor>
         {hasActions && (
           <ActionsContainer
             onExpand={onExpand}
             expanded={expanded}
-            copyable={copyable}
-            formattable={formattable}
-            editorRef={editorRef}
+            onCopy={
+              copyable ? () => editorRef.current?.copyAll() ?? false : undefined
+            }
+            onFormat={
+              formattable
+                ? () => editorRef.current?.prettify() ?? false
+                : undefined
+            }
             className={actionsClassName}
-            customActions={customActions}
+            customActions={customActions?.map(({ action, ...button }) => ({
+              ...button,
+              action() {
+                const editor = editorRef.current?.editor;
+                return editor ? action(editor) : false;
+              },
+            }))}
           />
         )}
       </div>
@@ -1654,7 +1804,7 @@ function getCodemirrorEditorValue(element: Element | string | null): string {
   return getEditorContents(editorView);
 }
 
-export { BaseEditor };
+export { ControlledEditor as BaseEditor };
 export { InlineEditor as CodemirrorInlineEditor };
 export { MultilineEditor as CodemirrorMultilineEditor };
 export { setCodemirrorEditorValue };

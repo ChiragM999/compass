@@ -19,45 +19,71 @@ export const createStageAutocompleter = ({
 > & {
   stageOperator?: string;
 } = {}): CompletionSource => {
-  const queryAutocompleter = createQueryAutocompleter(options);
+  // Every stage gets an autocompleter, most are never used
+  let queryAutocompleter: CompletionSource | undefined;
 
-  const fieldsReferenceCompletions = completer('', {
-    ...options,
-    meta: ['field:reference'],
-  });
+  let fieldsReferenceCompletions: ReturnType<typeof completer> | undefined;
+  const getFieldsReferenceCompletions = () => {
+    return (fieldsReferenceCompletions ??= completer('', {
+      ...options,
+      meta: ['field:reference'],
+    }));
+  };
 
-  const stageCompletions = completer('', {
-    ...options,
-    meta: [
-      'expr:*',
-      'conv',
-      'bson',
-      'bson-legacy-uuid',
-      'field:identifier',
-      ...(['$project', '$group'].includes(stageOperator ?? '')
-        ? (['accumulator', 'accumulator:*'] as const)
-        : []),
-    ],
-  }).map((completion) => {
-    if (completion.meta?.startsWith('expr:')) {
-      return {
-        ...completion,
-        description: `<p>${aggLink(completion.value, {
-          utmSource,
-          utmMedium,
-        })} pipeline operator</p>`,
-      };
-    }
+  let systemVariableCompletions: ReturnType<typeof completer> | undefined;
+  const getSystemVariableCompletions = () =>
+    (systemVariableCompletions ??= completer('', {
+      ...options,
+      meta: ['variable:system'],
+    }));
 
-    return completion;
-  });
+  let stageCompletions: ReturnType<typeof completer> | undefined;
+  const getStageCompletions = () => {
+    return (stageCompletions ??= createStageCompletions());
+  };
+  const createStageCompletions = () =>
+    completer('', {
+      ...options,
+      meta: [
+        'expr:*',
+        'conv',
+        'bson',
+        'bson-legacy-uuid',
+        'field:identifier',
+        ...([
+          '$project',
+          '$group',
+          '$bucket',
+          '$bucketAuto',
+          '$setWindowFields',
+        ].includes(stageOperator ?? '')
+          ? (['accumulator', 'accumulator:*'] as const)
+          : []),
+      ],
+    }).map((completion) => {
+      if (completion.meta?.startsWith('expr:')) {
+        return {
+          ...completion,
+          get description() {
+            return `<p>${aggLink(completion.value, {
+              utmSource,
+              utmMedium,
+            })} pipeline operator</p>`;
+          },
+        };
+      }
+
+      return completion;
+    });
 
   return createAceCompatAutocompleter({
     String({ prefix, context }) {
       if (prefix.text.startsWith('$')) {
         return createCompletionResultForIdPrefix({
           prefix,
-          completions: fieldsReferenceCompletions,
+          completions: prefix.text.startsWith('$$')
+            ? getSystemVariableCompletions()
+            : getFieldsReferenceCompletions(),
           // We don't need escaping, we are inside a string
           escape: 'never',
         });
@@ -67,11 +93,12 @@ export const createStageAutocompleter = ({
     },
     IdentifierLike({ prefix, context }) {
       if (stageOperator === '$match') {
+        queryAutocompleter ??= createQueryAutocompleter(options);
         return queryAutocompleter(context);
       }
       return createCompletionResultForIdPrefix({
         prefix,
-        completions: stageCompletions,
+        completions: getStageCompletions(),
       });
     },
   });

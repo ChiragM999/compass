@@ -39,8 +39,18 @@ function isJavaScriptPropertyName(token: Token): boolean {
 export const createDocumentAutocompleter = (
   fields: string[]
 ): CompletionSource => {
-  const completions = completer('', { fields, meta: ['field:identifier'] });
-  const bsonCompletions = completer('', { meta: ['bson'] });
+  // Every document in the JSON view gets an autocompleter, most are never used
+  let completions: ReturnType<typeof completer> | undefined;
+  const getCompletions = () => {
+    return (completions ??= completer('', {
+      fields,
+      meta: ['field:identifier'],
+    }));
+  };
+  let bsonCompletions: ReturnType<typeof completer> | undefined;
+  const getBSONCompletions = () => {
+    return (bsonCompletions ??= completer('', { meta: ['bson'] }));
+  };
 
   return (context) => {
     const token = resolveTokenAtCursor(context);
@@ -56,7 +66,7 @@ export const createDocumentAutocompleter = (
       return {
         from: token.from,
         to: token.to,
-        options: completions
+        options: getCompletions()
           .filter((completion) => {
             return completion.value
               .toLowerCase()
@@ -84,7 +94,7 @@ export const createDocumentAutocompleter = (
       return {
         from: token.from,
         to: token.to,
-        options: bsonCompletions
+        options: getBSONCompletions()
           .filter((completion) => {
             return completion.value
               .toLowerCase()

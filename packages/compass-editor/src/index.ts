@@ -7,6 +7,11 @@ export {
   setCodemirrorEditorValue,
   getCodemirrorEditorValue,
 } from './editor';
+export { JSONPreview } from './json-preview';
+export { JSONText, JSONView, MAX_JSON_VIEW_LENGTH } from './json-view';
+export type { JSONFold } from './json-view';
+export { generatedJSONFolds } from './editor';
+export { ReadOnlyCode } from './read-only-code';
 export type { EditorView, Command, Annotation, Completer } from './editor';
 export type { Extension } from '@codemirror/state';
 export type { Action } from './action-button';

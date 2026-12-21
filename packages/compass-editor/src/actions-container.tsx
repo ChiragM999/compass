@@ -1,15 +1,17 @@
-import React, { type RefObject } from 'react';
+import React from 'react';
 
 import { css, cx, spacing } from '@mongodb-js/compass-components';
 import { type Action, ActionButton, FormatIcon } from './action-button';
-import type { EditorRef } from './types';
+
+export type ContainerAction = Pick<Action, 'icon' | 'label'> & {
+  action: () => boolean | void;
+};
 
 type ActionsContainerProps = {
-  copyable: boolean;
-  formattable: boolean;
-  customActions?: Action[];
+  onCopy?: () => boolean;
+  onFormat?: () => boolean;
+  customActions?: ContainerAction[];
   className?: string;
-  editorRef: RefObject<EditorRef>;
   onExpand?: () => void;
   expanded?: boolean;
 };
@@ -36,11 +38,10 @@ const actionsGroupItemSeparator = css({
 });
 
 export const ActionsContainer = ({
-  copyable,
-  formattable,
+  onCopy,
+  onFormat,
   customActions,
   className,
-  editorRef,
   onExpand,
   expanded,
 }: ActionsContainerProps) => {
@@ -63,16 +64,10 @@ export const ActionsContainer = ({
         </div>
       )}
       <span className={actionsGroupItemSeparator}></span>
-      {copyable && (
-        <ActionButton
-          label="Copy"
-          icon="Copy"
-          onClick={() => {
-            return editorRef.current?.copyAll() ?? false;
-          }}
-        ></ActionButton>
+      {onCopy && (
+        <ActionButton label="Copy" icon="Copy" onClick={onCopy}></ActionButton>
       )}
-      {formattable && (
+      {onFormat && (
         <ActionButton
           label="Format"
           icon={
@@ -81,9 +76,7 @@ export const ActionsContainer = ({
               role="presentation"
             ></FormatIcon>
           }
-          onClick={() => {
-            return editorRef.current?.prettify() ?? false;
-          }}
+          onClick={onFormat}
         ></ActionButton>
       )}
       {customActions &&
@@ -93,12 +86,7 @@ export const ActionsContainer = ({
               key={action.label}
               icon={action.icon}
               label={action.label}
-              onClick={() => {
-                if (!editorRef.current?.editor) {
-                  return false;
-                }
-                return action.action(editorRef.current.editor);
-              }}
+              onClick={() => action.action()}
             ></ActionButton>
           );
         })}

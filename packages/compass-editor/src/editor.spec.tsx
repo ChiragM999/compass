@@ -1,7 +1,11 @@
 import React from 'react';
 import { render, userEvent } from '@mongodb-js/testing-library-compass';
 import { expect } from 'chai';
-import { CodemirrorInlineEditor, CodemirrorMultilineEditor } from './editor';
+import {
+  CodemirrorInlineEditor,
+  CodemirrorMultilineEditor,
+  generatedJSONFolds,
+} from './editor';
 import type { EditorRef } from './types';
 
 function renderCodemirrorInlineEditor(text: string) {
@@ -9,6 +13,33 @@ function renderCodemirrorInlineEditor(text: string) {
   render(<CodemirrorInlineEditor text={text} ref={editorRef} />);
   return editorRef;
 }
+
+describe('generatedJSONFolds', function () {
+  function foldedValues(value: unknown) {
+    const text = JSON.stringify(value, null, 2);
+    return generatedJSONFolds(text).map(({ from, to }) =>
+      JSON.parse(text.slice(from - 1, to + 1))
+    );
+  }
+
+  it('ignores braces, quotes, escapes and newlines inside strings and keys', function () {
+    const tricky = '}"\\\n  ]\n  {\r\n[\u2028}';
+    expect(
+      foldedValues({ string: tricky, [tricky]: [tricky], end: '{' })
+    ).to.deep.equal([[tricky]]);
+  });
+  it('leaves empty objects and arrays unfolded', function () {
+    for (const value of [{}, [], { a: {}, b: [] }, [[], {}]]) {
+      expect(foldedValues(value)).to.deep.equal([]);
+    }
+  });
+  it('folds only nonempty direct children of a document or array', function () {
+    const a = { child: [1, { nested: true }] };
+    const b = [[1], { x: 2 }];
+    expect(foldedValues({ a, b, c: 42 })).to.deep.equal([a, b]);
+    expect(foldedValues([a, false, b])).to.deep.equal([a, b]);
+  });
+});
 
 describe('Editor', function () {
   context('CodemirrorInlineEditor', function () {

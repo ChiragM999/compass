@@ -15,14 +15,8 @@ import {
 export const createQueryAutocompleter = (
   options: Pick<CompletionOptions, 'fields' | 'serverVersion'> = {}
 ): CompletionSource => {
-  const fieldCompletions = completer('', {
-    meta: ['query', 'field:identifier'],
-    ...options,
-  });
-  const valueCompletions = completer('', {
-    meta: ['bson', 'bson-legacy-uuid'],
-    ...options,
-  });
+  let fieldCompletions: ReturnType<typeof completer> | undefined;
+  let valueCompletions: ReturnType<typeof completer> | undefined;
 
   return (context) => {
     const token = resolveTokenAtCursor(context);
@@ -45,7 +39,15 @@ export const createQueryAutocompleter = (
       return completeWordsInString(context) ?? null;
     }
 
-    const completions = isValueCompletion ? valueCompletions : fieldCompletions;
+    const completions = isValueCompletion
+      ? (valueCompletions ??= completer('', {
+          meta: ['bson', 'bson-legacy-uuid'],
+          ...options,
+        }))
+      : (fieldCompletions ??= completer('', {
+          meta: ['query', 'field:identifier'],
+          ...options,
+        }));
 
     return {
       from: token.from,
