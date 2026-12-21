@@ -72,6 +72,20 @@ describe('JSONEditor', function () {
     });
   }
 
+  it('shows the stored text after edits from another view are cancelled', async function () {
+    const doc = new HadronDocument({ name: 'stored' });
+    doc.startEditing();
+    doc.get('name')?.edit('changed');
+    render(<JSONEditor doc={doc} editable namespace="airbnb.listings" />);
+    expect(screen.getByTestId('editable-json')).to.contain.text('changed');
+    doc.cancel();
+    await waitFor(() => {
+      const view = screen.getByTestId('editable-json');
+      expect(view).to.contain.text('stored');
+      expect(view).not.to.contain.text('changed');
+    });
+  });
+
   context('shows error messages', function () {
     it('shows error message for invalid JSON', async function () {
       renderJSONEditor();

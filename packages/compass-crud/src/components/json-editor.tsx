@@ -147,7 +147,7 @@ const JSONEditor: React.FunctionComponent<JSONEditorProps> = ({
   );
   const [writePending, setWritePending] = useState(doc.writePending);
   const [deleting, setDeleting] = useState<boolean>(doc.markedForDeletion);
-  const [initialValue] = useState<string>(() => doc.toEJSON());
+  const [initialValue, setInitialValue] = useState(() => doc.toEJSON());
   const [editBaseline, setEditBaseline] = useState(() =>
     doc.isJSONEditing ? editableJSON(doc) : initialValue
   );
@@ -231,8 +231,17 @@ const JSONEditor: React.FunctionComponent<JSONEditorProps> = ({
   const onEditingFinished = useCallback(() => {
     setEditing(false);
     setFieldsEditing(false);
-    setValue(initialValue);
-  }, [initialValue]);
+    // The first text can include List or Table edits that were cancelled since
+    const text = doc.toEJSON();
+    setValue(text);
+    if (text === initialValue) return;
+    setInitialValue(text);
+    setFolds(
+      doc.expanded || text.length > MAX_JSON_VIEW_LENGTH
+        ? []
+        : generatedJSONFolds(text)
+    );
+  }, [doc, initialValue]);
 
   const onMarkForDeletion = useCallback(() => {
     doc.markForDeletion();
