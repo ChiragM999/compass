@@ -1,5 +1,5 @@
 import type { MongoLogWriter } from 'mongodb-log-writer';
-import { mongoLogId } from 'mongodb-log-writer';
+import { mongoLogId } from 'mongodb-log-writer/mongo-log-writer';
 import _debug from 'debug';
 
 export const debug = _debug('data-service');

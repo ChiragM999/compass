@@ -56,14 +56,14 @@ describe('getConnectionTitle', function () {
     ).to.equal('somehost:12345');
   });
 
-  it('falls back to connection string if it is an invalid connection string', function () {
+  it('uses a generic title if the connection string is invalid', function () {
     expect(
       getConnectionTitle({
         connectionOptions: {
           connectionString: 'pineapple',
         },
       })
-    ).to.equal('pineapple');
+    ).to.equal('Connection');
   });
 
   it('falls back to the default name Connection if there is no connection string', function () {

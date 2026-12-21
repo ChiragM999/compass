@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useState } from 'react';
 import type {
   MongoLogId,
   MongoLogWriter,
@@ -49,11 +49,8 @@ export function useLogger(component: string): Logger {
   if (!context) {
     throw new Error('Logger service is missing from React context');
   }
-  const loggerRef = useRef<Logger>();
-  if (!loggerRef.current) {
-    loggerRef.current = context.createLogger(component);
-  }
-  return loggerRef.current;
+  const [logger] = useState(() => context.createLogger(component));
+  return logger;
 }
 
 type FirstArgument<F> = F extends (...args: [infer A, ...any]) => any

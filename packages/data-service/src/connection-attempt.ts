@@ -72,8 +72,7 @@ export class ConnectionAttempt {
           'Connection Attempt',
           mongoLogId(1_001_000_282),
           'connect',
-          'caught connection attempt closed error',
-          err
+          'caught connection attempt closed error'
         );
         return;
       }
@@ -82,8 +81,7 @@ export class ConnectionAttempt {
         'Connection Attempt',
         mongoLogId(1_001_000_279),
         'connect',
-        'connection attempt failed',
-        err
+        'connection attempt failed'
       );
       throw err;
     }
@@ -114,15 +112,14 @@ export class ConnectionAttempt {
         'close requested',
         'disconnected from connection attempt'
       );
-    } catch (err) {
+    } catch {
       // When the disconnect fails, we free up the ui and we can
       // silently wait for the timeout if it's still attempting to connect.
       this._logger.debug(
         'Connection Attempt',
         mongoLogId(1_001_000_283),
         'close requested',
-        'error while disconnecting from connection attempt',
-        err
+        'error while disconnecting from connection attempt'
       );
     }
   }

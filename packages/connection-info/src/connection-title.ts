@@ -29,8 +29,7 @@ export function getConnectionTitle(info: ConnectionInfoForTitle): string {
       const url = new ConnectionString(info.connectionOptions.connectionString);
       title = url.hosts.join(',');
     } catch {
-      // When parsing a connection for its title fails we default the title.
-      title = info.connectionOptions.connectionString || 'Connection';
+      title = 'Connection';
     }
   }
 

@@ -3,6 +3,8 @@ import { createGenericLogger } from '@mongodb-js/compass-logging';
 import type { Logger } from '@mongodb-js/compass-logging';
 import type { UtilityParentPort } from './ipc.mts';
 
+const SEND_DELAY = 500;
+
 /**
  * Same logger the rest of Compass uses (severities, `mongoLogId`, debug
  * output). Lines are formatted here and posted to the host over `parentPort`:
@@ -23,14 +25,29 @@ export function createUtilityLogger(
 ): Logger {
   // Stringified, not templated: web workers have no `process.pid`, and a bare
   // `undefined` would make the line invalid JSON
-  const tag = `,${JSON.stringify({ utility: name, pid: process.pid }).slice(1)}`;
+  const tag = `,${JSON.stringify({ utility: name, pid: process.pid }).slice(
+    1
+  )}`;
+  // Every message wakes this process and the host, and one database command
+  // logs three lines. Warnings and errors are sent at once
+  let pendingLines = '';
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const send = () => {
+    clearTimeout(timer);
+    timer = undefined;
+    const line = pendingLines;
+    pendingLines = '';
+    parentPort.postMessage({ channel: 'compass:log', data: { line } });
+  };
   const logger = createGenericLogger(
     name.toUpperCase(),
-    (channel, { line }: { line: string }) => {
-      parentPort.postMessage({
-        channel,
-        data: { line: line.replace(/}(\s*)$/, `${tag}$1`) },
-      });
+    (_channel, { line }: { line: string }) => {
+      pendingLines += line.replace(/}(\s*)$/, `${tag}$1`);
+      if (/"s":"[ID]/.test(line)) {
+        timer ??= setTimeout(send, SEND_DELAY);
+      } else {
+        send();
+      }
     }
   );
   logger.log.info(logger.mongoLogId(1_001_000_442), 'Utility', 'Started', {
@@ -38,5 +55,6 @@ export function createUtilityLogger(
     ppid: process.ppid,
     startupMs: performance.now(),
   });
+  send();
   return logger;
 }
