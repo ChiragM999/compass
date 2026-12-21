@@ -15,6 +15,10 @@ import {
   selectCurrentModelFromState,
   type SelectedItems,
 } from '../../store/diagram';
+import {
+  useActiveWorkspace,
+  useIsActiveWorkspaceTab,
+} from '@mongodb-js/compass-workspaces/provider';
 import { getDefaultRelationshipName } from '../../utils';
 import type { FieldPath } from '../../services/data-model-storage';
 import { getFieldFromSchema } from '../../utils/schema-traversal';
@@ -157,7 +161,13 @@ function DiagramEditorSidePanel({
     onDeleteField,
   ]);
 
-  if (!content) {
+  // Two diagrams side by side would fill the same drawer section. Otherwise the
+  // drawer stays open when the other side becomes active
+  const isActiveTab = useIsActiveWorkspaceTab();
+  const isOtherDiagramActive =
+    useActiveWorkspace()?.type === 'Data Modeling' && !isActiveTab;
+
+  if (!content || isOtherDiagramActive) {
     return null;
   }
 

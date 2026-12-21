@@ -4,31 +4,42 @@ import { DataModelStorageServiceProvider } from '../provider';
 import type {
   DataModelStorage,
   MongoDBDataModelDescription,
+  MongoDBDataModelDescriptionSchema,
 } from './data-model-storage';
-import { MongoDBDataModelDescriptionSchema } from './data-model-storage';
 
 class DataModelStorageElectron implements DataModelStorage {
-  private readonly userData: FileUserData<
-    typeof MongoDBDataModelDescriptionSchema
-  >;
+  private userData:
+    FileUserData<typeof MongoDBDataModelDescriptionSchema> | undefined;
+
+  private readonly basePath?: string;
+
   constructor(basePath?: string) {
-    this.userData = new FileUserData(
-      MongoDBDataModelDescriptionSchema,
-      'DataModelDescriptions',
-      {
-        basePath,
-      }
-    );
+    this.basePath = basePath;
   }
-  save(description: MongoDBDataModelDescription) {
-    return this.userData.write(description.id, description);
+
+  private async getUserData() {
+    if (!this.userData) {
+      const { MongoDBDataModelDescriptionSchema } =
+        await import('./data-model-storage.js');
+      this.userData ??= new FileUserData(
+        MongoDBDataModelDescriptionSchema,
+        'DataModelDescriptions',
+        { basePath: this.basePath }
+      );
+    }
+    return this.userData;
   }
-  delete(id: MongoDBDataModelDescription['id']) {
-    return this.userData.delete(id);
+
+  async save(description: MongoDBDataModelDescription) {
+    return (await this.getUserData()).write(description.id, description);
+  }
+  async delete(id: MongoDBDataModelDescription['id']) {
+    return (await this.getUserData()).delete(id);
   }
   async loadAll(): Promise<MongoDBDataModelDescription[]> {
     try {
-      const res = await this.userData.readAll();
+      const userData = await this.getUserData();
+      const res = await userData.readAll();
       return res.data;
     } catch {
       return [];

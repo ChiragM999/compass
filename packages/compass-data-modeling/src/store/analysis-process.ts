@@ -21,7 +21,10 @@ import {
   type Relationship,
   type StaticModel,
 } from '../services/data-model-storage';
-import { inferForeignToLocalRelationshipsForCollection } from './relationships';
+import {
+  inferForeignToLocalRelationshipsForCollection,
+  mapWithLimit,
+} from './relationships';
 import {
   applySetModelEdit,
   getCurrentDiagramFromState,
@@ -602,6 +605,7 @@ async function getInferredRelations({
   dataService,
   abortSignal,
   samplingOptions,
+  onCollectionInferred,
 }: {
   track: TrackFunction;
   logger: Logger;
@@ -612,12 +616,13 @@ async function getInferredRelations({
   dataService: DataService;
   abortSignal?: AbortSignal;
   samplingOptions: SamplingOptions;
+  onCollectionInferred: () => void;
 }): Promise<{
   relations: Relationship[];
   relationsInferencePhaseMs: number;
 }> {
   const relationsInferenceStartTime = Date.now();
-  let relations: Relationship[] = [];
+  const relations: Relationship[] = [];
   try {
     const connectionInfo = connections.getConnectionById(connectionId)?.info;
     track(
@@ -630,44 +635,54 @@ async function getInferredRelations({
       },
       connectionInfo
     );
-    relations = (
-      await Promise.all(
-        collections.map(
-          async ({
+    // Bound outstanding lookups even when every collection has the same _id type.
+    // Progress stops at the first failure so a retried analysis does not receive
+    // updates from this one.
+    let failed = false;
+    const inferred = await mapWithLimit(
+      collections,
+      6,
+      async ({
+        ns,
+        schema,
+        sample,
+      }): Promise<Relationship['relationship'][]> => {
+        abortSignal?.throwIfAborted();
+        try {
+          const relations = await inferForeignToLocalRelationshipsForCollection(
             ns,
             schema,
             sample,
-          }): Promise<Relationship['relationship'][]> => {
-            const relations =
-              await inferForeignToLocalRelationshipsForCollection(
-                ns,
-                schema,
-                sample,
-                collections,
-                dataService,
-                abortSignal,
-                (err) => {
-                  logger.log.warn(
-                    mongoLogId(1_001_000_371),
-                    'DataModeling',
-                    'Failed to identify relationship for collection',
-                    { ns, error: err.message }
-                  );
-                }
+            collections,
+            dataService,
+            abortSignal,
+            (err) => {
+              logger.log.warn(
+                mongoLogId(1_001_000_371),
+                'DataModeling',
+                'Failed to identify relationship for collection',
+                { ns, error: err.message }
               );
-            return relations;
-          }
-        )
-      )
-    ).flatMap((relationships) => {
-      return relationships.map((relationship) => {
-        return {
+            }
+          );
+          abortSignal?.throwIfAborted();
+          if (!failed) onCollectionInferred();
+          return relations;
+        } catch (err) {
+          failed = true;
+          throw err;
+        }
+      }
+    );
+    for (const relationships of inferred) {
+      for (const relationship of relationships) {
+        relations.push({
           id: new UUID().toHexString(),
           relationship,
           isInferred: true,
-        };
-      });
-    });
+        });
+      }
+    }
     return {
       relations,
       relationsInferencePhaseMs: Date.now() - relationsInferenceStartTime,
@@ -803,13 +818,14 @@ export function analyzeCollections({
         dataService,
         abortSignal,
         samplingOptions: options.samplingOptions,
+        onCollectionInferred: () => {
+          dispatch({
+            type: AnalysisProcessActionTypes.NAMESPACE_RELATIONS_INFERRED,
+          });
+        },
       });
       relations = inferenceResult.relations;
       relationsInferencePhaseMs = inferenceResult.relationsInferencePhaseMs;
-
-      dispatch({
-        type: AnalysisProcessActionTypes.NAMESPACE_RELATIONS_INFERRED,
-      });
     }
 
     if (abortSignal?.aborted) {

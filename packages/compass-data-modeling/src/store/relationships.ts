@@ -1,6 +1,6 @@
 import type { DataService } from '@mongodb-js/compass-connections/provider';
-import type { Document } from 'bson';
-import { isEqual } from 'lodash';
+import type { ObjectId, Document } from 'bson';
+import { chunk, isEqual } from 'lodash';
 import type { MongoDBJSONSchema } from '@mongodb-js/mongodb-schema';
 import type { Relationship } from '../services/data-model-storage';
 
@@ -83,7 +83,7 @@ export function getValuesFromPath(doc: Document, path: string[]): Document[] {
     return [doc];
   }
   // Path doesn't exist in this document
-  if (!(currentPath in doc)) {
+  if (doc === null || typeof doc !== 'object' || !(currentPath in doc)) {
     return [];
   }
   const slice = doc[currentPath];
@@ -95,6 +95,78 @@ export function getValuesFromPath(doc: Document, path: string[]): Document[] {
   }
   // Otherwise just continue moving forward through the path
   return getValuesFromPath(slice, restPath);
+}
+
+// Checks the BSON tag rather than the class, so values created by another copy of
+// the bson package still take the batched lookup instead of one count per path.
+function isObjectId(value: unknown): value is ObjectId {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    '_bsontype' in value &&
+    value._bsontype === 'ObjectId'
+  );
+}
+
+/**
+ * Maps items with at most `limit` calls in flight and keeps the result order.
+ * A new call starts as soon as one finishes, so one slow lookup does not hold up
+ * a whole batch. After the first failure no further calls start.
+ */
+export async function mapWithLimit<T, R>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T) => Promise<R>
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  let failed = false;
+  const worker = async () => {
+    while (!failed && next < items.length) {
+      const index = next++;
+      try {
+        results[index] = await fn(items[index]);
+      } catch (err) {
+        failed = true;
+        throw err;
+      }
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(limit, items.length) }, worker)
+  );
+  return results;
+}
+
+// Only ObjectId relationships use an "any match" rule. One indexed lookup
+// can answer multiple paths while retaining which paths matched.
+async function findMatchingObjectIds(
+  dataService: DataService,
+  ns: string,
+  values: Document[],
+  abortSignal?: AbortSignal
+): Promise<Set<string> | undefined> {
+  if (!values.length || !values.every(isObjectId)) {
+    return;
+  }
+  try {
+    const matches = await dataService.find(
+      ns,
+      { _id: { $in: values } },
+      { projection: { _id: 1 }, hint: { _id: 1 }, maxTimeMS: 10_000 },
+      { abortSignal, fallbackReadPreference: 'secondaryPreferred' }
+    );
+    const ids = new Set<string>();
+    for (const { _id } of matches) {
+      if (!isObjectId(_id)) return;
+      ids.add(_id.toHexString());
+    }
+    return ids;
+  } catch {
+    // Fall back to individual counts so one failed batch cannot hide other matches.
+    abortSignal?.throwIfAborted();
+    return;
+  }
 }
 
 /**
@@ -154,65 +226,77 @@ export async function inferForeignToLocalRelationshipsForCollection(
   if (!hasIdIndex) {
     return [];
   }
-  const relationships = await Promise.all(
-    collections.flatMap((localColl) => {
-      if (localColl.ns === foreignNamespace) {
-        return [];
-      }
-      const schemaPaths = findPropertyPathsMatchingSchema(
-        localColl.schema,
-        idSchema
-      );
-      return schemaPaths.map(
-        async (propPath): Promise<Relationship['relationship'] | null> => {
+  const candidates = collections.flatMap((local) => {
+    if (local.ns === foreignNamespace) {
+      return [];
+    }
+    return findPropertyPathsMatchingSchema(local.schema, idSchema).map(
+      (path) => ({ local, path })
+    );
+  });
+  const isObjectIdKey = idSchema.bsonType === 'objectId';
+  // At most 1,600 ObjectIds in a lookup and 4 lookups (or 64 fallback counts) in
+  // flight per collection.
+  const batches = await mapWithLimit(
+    chunk(candidates, 16),
+    4,
+    async (batch) => {
+      abortSignal?.throwIfAborted();
+      const samples = batch.map(({ local, path }) => {
+        const values: Document[] = [];
+        for (const doc of local.sample) {
+          for (const value of getValuesFromPath(doc, path)) {
+            if (value !== undefined && value !== null) values.push(value);
+            if (values.length === 100) break;
+          }
+          if (values.length === 100) break;
+        }
+        return values;
+      });
+      const matches = isObjectIdKey
+        ? await findMatchingObjectIds(
+            dataService,
+            foreignNamespace,
+            samples.flat(),
+            abortSignal
+          )
+        : undefined;
+      const confirmed = await Promise.all(
+        samples.map(async (values) => {
+          if (!values.length) return false;
+          if (matches) {
+            return values.some(
+              (value) => isObjectId(value) && matches.has(value.toHexString())
+            );
+          }
           try {
-            const sampleDocs = localColl.sample
-              .flatMap((doc) => {
-                return getValuesFromPath(doc, propPath);
-              })
-              .filter((doc) => {
-                // remove missing values from the data sample
-                return doc !== undefined && doc !== null;
-              })
-              // in case sample data is an array that contains a lot of values,
-              // we limit the amount of samples to reduce the matching time
-              .slice(0, 100);
-            if (sampleDocs.length === 0) {
-              return null;
-            }
-            // For high cardinality values like ObjectId we will consider
-            // relationship existing even if a single matching documet was found
-            // for any of the used sample values. Otherwise, to reduce the risk
-            // of erroneously identifined relations, we will always expect an
-            // exact match
-            const expectedCount =
-              idSchema.bsonType === 'objectId' ? 1 : sampleDocs.length;
-            const matchingDocCount = await dataService.count(
+            const expectedCount = isObjectIdKey ? 1 : values.length;
+            const filter: Document = { _id: { $in: values } };
+            const count = await dataService.count(
               foreignNamespace,
-              {
-                _id: {
-                  $in: sampleDocs as any[], // driver wants this to be an ObjectId unless a generic type for the filter is provided, we don't currently support passing this generic value on data service level
-                },
-              },
+              filter,
               { hint: { _id: 1 }, maxTimeMS: 10_000, limit: expectedCount },
               { abortSignal, fallbackReadPreference: 'secondaryPreferred' }
             );
-            if (matchingDocCount !== expectedCount) {
-              return null;
-            }
-            return [
-              { ns: localColl.ns, fields: propPath, cardinality: 1 },
-              { ns: foreignNamespace, fields: ['_id'], cardinality: 1 },
-            ] as const;
+            return count === expectedCount;
           } catch (err) {
             onError?.(err);
-            return null;
+            return false;
           }
-        }
+        })
       );
-    })
+      return batch.flatMap(
+        ({ local, path }, i): Relationship['relationship'][] =>
+          confirmed[i]
+            ? [
+                [
+                  { ns: local.ns, fields: path, cardinality: 1 },
+                  { ns: foreignNamespace, fields: ['_id'], cardinality: 1 },
+                ],
+              ]
+            : []
+      );
+    }
   );
-  return relationships.filter((val): val is Relationship['relationship'] => {
-    return !!val;
-  });
+  return batches.flat();
 }

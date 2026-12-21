@@ -1,6 +1,5 @@
 import type { Reducer } from 'redux';
 import { UUID } from 'bson';
-import { memoize } from 'lodash';
 import {
   getCoordinatesForNewNode,
   type openToast as _openToast,
@@ -1048,12 +1047,27 @@ export function getCurrentDiagramFromState(
   return { id, connectionId, name, database, edits, createdAt, updatedAt };
 }
 
-const selectCurrentDiagramFromState = memoize(getCurrentDiagramFromState);
+// The result goes away together with the state or the edits it was made from
+function memoizeByObject<K extends object, V>(compute: (key: K) => V) {
+  const results = new WeakMap<K, { value: V }>();
+  return (key: K): V => {
+    let result = results.get(key);
+    if (!result) {
+      result = { value: compute(key) };
+      results.set(key, result);
+    }
+    return result.value;
+  };
+}
+
+const selectCurrentDiagramFromState = memoizeByObject(
+  getCurrentDiagramFromState
+);
 
 /**
  * Memoised method to return computed model
  */
-export const selectCurrentModel = memoize(getCurrentModel);
+export const selectCurrentModel = memoizeByObject(getCurrentModel);
 
 export const selectCurrentModelFromState = (state: DataModelingState) => {
   return selectCurrentModel(selectCurrentDiagramFromState(state).edits);
@@ -1071,7 +1085,9 @@ function getFieldsForCurrentModel(
   return fields;
 }
 
-export const selectFieldsForCurrentModel = memoize(getFieldsForCurrentModel);
+export const selectFieldsForCurrentModel = memoizeByObject(
+  getFieldsForCurrentModel
+);
 
 export function getRelationshipForCurrentModel(
   edits: MongoDBDataModelDescription['edits'],

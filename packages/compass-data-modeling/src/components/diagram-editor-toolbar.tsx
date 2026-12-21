@@ -17,7 +17,10 @@ import {
   Menu,
   MenuItem,
 } from '@mongodb-js/compass-components';
-import { useOpenWorkspace } from '@mongodb-js/compass-workspaces/provider';
+import {
+  useIsActiveWorkspaceTab,
+  useOpenWorkspace,
+} from '@mongodb-js/compass-workspaces/provider';
 import { useApplicationMenu } from '@mongodb-js/compass-electron-menu';
 import { showExportModal } from '../store/export-diagram';
 import { redoEdit, undoEdit } from '../store/diagram';
@@ -110,26 +113,23 @@ export const DiagramEditorToolbar: React.FunctionComponent<{
 
   // macOS: Cmd+Shift+Z = Redo, Cmd+Z = Undo
   // Windows/Linux: Ctrl+Z = Undo, Ctrl+Y = Redo
-  useHotkeys('mod+z', undoHotkey, { enabled: step === 'EDITING' }, [
-    undoHotkey,
-  ]);
-  useHotkeys('mod+shift+z', redoHotkey, { enabled: step === 'EDITING' }, [
-    redoHotkey,
-  ]);
-  useHotkeys('mod+y', redoHotkey, { enabled: step === 'EDITING' }, [
-    redoHotkey,
-  ]);
+  const isActiveTab = useIsActiveWorkspaceTab();
+  const enabled = step === 'EDITING' && isActiveTab;
+  useHotkeys('mod+z', undoHotkey, { enabled }, [undoHotkey]);
+  useHotkeys('mod+shift+z', redoHotkey, { enabled }, [redoHotkey]);
+  useHotkeys('mod+y', redoHotkey, { enabled }, [redoHotkey]);
 
   // Take over the undo/redo functionality in the application menu
   // if either no element is focused or a child of the data modeling editor
   // view is focused.
   useApplicationMenu({
-    roles: diagramEditorHasFocus
-      ? {
-          undo: undoAppMenu,
-          redo: redoAppMenu,
-        }
-      : {},
+    roles:
+      diagramEditorHasFocus && isActiveTab
+        ? {
+            undo: undoAppMenu,
+            redo: redoAppMenu,
+          }
+        : {},
   });
 
   if (step !== 'EDITING') {

@@ -29,6 +29,7 @@ import {
   useFocusStateIncludingUnfocused,
   FocusStates,
 } from '@mongodb-js/compass-components';
+import { useIsActiveWorkspaceTab } from '@mongodb-js/compass-workspaces/provider';
 import toNS from '@mongodb-js/mongodb-ns';
 import type { DataModelingState } from '../store/reducer';
 import {
@@ -446,13 +447,17 @@ const DiagramContent: React.FunctionComponent<{
         break;
     }
   }, [selectedItems, onDeleteCollection, onDeleteRelationship, onDeleteField]);
-  useHotkeys('Backspace', deleteItem, [deleteItem]);
-  useHotkeys('Delete', deleteItem, [deleteItem]);
+  // The hotkeys work in the whole window: don't delete anything here when the
+  // key was pressed on the other side of a split
+  const isActiveTab = useIsActiveWorkspaceTab();
+  useHotkeys('Backspace', deleteItem, { enabled: isActiveTab }, [deleteItem]);
+  useHotkeys('Delete', deleteItem, { enabled: isActiveTab }, [deleteItem]);
   useHotkeys(
     'Escape',
     () => {
       onDiagramBackgroundClicked();
     },
+    { enabled: isActiveTab },
     [onDiagramBackgroundClicked]
   );
 
