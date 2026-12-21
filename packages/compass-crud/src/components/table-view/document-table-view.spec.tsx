@@ -142,6 +142,79 @@ describe('<DocumentTableView />', function () {
   }
 
   describe('virtual scrolling', function () {
+    it('uses row overscan across scripted scrollend events and settles after scrolling stops', function () {
+      renderTable(documents(100));
+      const isMounted = (index: number) =>
+        rows().some((el) => el.dataset.documentIndex === String(index));
+      const clock = sinon.useFakeTimers();
+      try {
+        const frame = (top: number) => {
+          scrollGrid(0, top);
+          fireEvent(grid(), new Event('scrollend'));
+          act(() => {
+            clock.tick(30);
+          });
+        };
+        for (let top = 10; top < 80; top += 10) {
+          frame(top);
+          expect(isMounted(20)).to.equal(false);
+          for (
+            let index = Math.floor(top / 28);
+            index <= Math.floor((top + 279) / 28);
+            index++
+          ) {
+            expectField(index, 0);
+          }
+        }
+        frame(80);
+        expectField(22, 0);
+        frame(90);
+        expect(isMounted(23)).to.equal(false);
+        act(() => {
+          clock.tick(150);
+        });
+        expectField(23, 0);
+      } finally {
+        clock.restore();
+      }
+    });
+
+    it('covers the visible nested rows during fast flings in both directions', function () {
+      const docs = Array.from(
+        { length: 100 },
+        (_, i) =>
+          new HadronDocument({
+            _id: i,
+            outer: { inner: { name: 'nested-' + i } },
+          })
+      );
+      renderTable(docs, ['outer', 'inner'], {
+        pinnedColumns: ['name'],
+        compactDocuments: true,
+      });
+      const viewport = grid();
+      viewport.scrollBy = (x?: number | ScrollToOptions, y?: number) => {
+        if (typeof x === 'number' && typeof y === 'number') {
+          viewport.scrollTop += y;
+        }
+      };
+      const pinnedHeader = header('name');
+      expect(pinnedHeader.style.position).to.equal('sticky');
+      for (const [deltaY, top] of [
+        [26 * 75, 75],
+        [-26 * 75, 0],
+      ]) {
+        expect(fireEvent.wheel(viewport, { deltaY })).to.equal(false);
+        expect(header('name')).to.equal(pinnedHeader);
+        for (let i = top; i <= top + 10; i++) {
+          const pinned = cell(i, 'name');
+          expect(pinned.style.position).to.equal('absolute');
+          expect(pinned.style.left).to.equal(pinnedHeader.style.left);
+          expect(pinned.textContent).to.include('nested-' + i);
+        }
+      }
+    });
+
     it('bounds the mounted rows and renders the correct page lines after a large jump', function () {
       renderTable(documents(650), [], { start: 101, isEditable: false });
       expect(grid().getAttribute('aria-rowcount')).to.equal('651');

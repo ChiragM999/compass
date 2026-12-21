@@ -181,6 +181,7 @@ function useGridViewport(box: React.RefObject<HTMLDivElement>) {
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [direction, setDirection] = useState(0);
   const position = useRef({ x: 0, y: 0 });
+  const publishedTop = useRef(0);
   const settleTimer = useRef<ReturnType<typeof setTimeout>>();
   const horizontal = useRef<OffsetListener>();
   const vertical = useRef<OffsetListener>();
@@ -209,7 +210,16 @@ function useGridViewport(box: React.RefObject<HTMLDivElement>) {
       if (fastX) setDirection(Math.sign(dx));
       else if (!scrolling) setDirection(0);
       horizontal.current?.(x, false);
-      vertical.current?.(y, false);
+      // Small steps can use three of the ten overscan rows before moving
+      // the virtual window. Keep jumps, resize and settle exact.
+      if (
+        !scrolling ||
+        Math.abs(dy) >= 26 ||
+        Math.abs(y - publishedTop.current) >= 3 * 26
+      ) {
+        publishedTop.current = y;
+        vertical.current?.(y, false);
+      }
     };
     // Commit both ranges together before paint on jumps. Ordinary small
     // steps stay inside the existing overscan and can use React batching.
@@ -260,8 +270,8 @@ function useGridViewport(box: React.RefObject<HTMLDivElement>) {
       event.preventDefault();
       update(node, true);
     };
-    // Chromium can emit scrollend for every scrollLeft assignment. Keep the
-    // fling buffer until scrolling is idle, or each frame remounts it.
+    // Chromium can emit scrollend for each scripted scroll update. Settle
+    // both virtual windows after scrolling goes idle.
     const onScrollEnd = () => {
       clearTimeout(settleTimer.current);
       settleTimer.current = setTimeout(measure, 150);
