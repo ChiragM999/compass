@@ -1,7 +1,6 @@
-import React from 'react';
+import React, { lazy, Suspense } from 'react';
 import {
   Body,
-  Code,
   css,
   Link,
   showConfirmation,
@@ -16,6 +15,11 @@ import type { ConnectionInfo } from '@mongodb-js/connection-info';
 import { getConnectionTitle } from '@mongodb-js/connection-info';
 import ConnectionString from 'mongodb-connection-string-url';
 
+const loadDeviceAuthCode = () => import('./device-auth-code.js');
+const DeviceAuthCode = lazy(async () => ({
+  default: (await loadDeviceAuthCode()).DeviceAuthCode,
+}));
+
 export function isOIDCAuth(connectionString: string): boolean {
   const authMechanismString = (
     new ConnectionString(connectionString).searchParams.get('authMechanism') ||
@@ -28,6 +32,9 @@ export function isOIDCAuth(connectionString: string): boolean {
 export function getConnectingStatusText(connectionInfo: ConnectionInfo) {
   const connectionTitle = getConnectionTitle(connectionInfo);
   const isOIDC = isOIDCAuth(connectionInfo.connectionOptions.connectionString);
+  if (isOIDC) {
+    void loadDeviceAuthCode().catch(() => undefined);
+  }
   return {
     title: `Connecting to ${connectionTitle}`,
     description: isOIDC ? 'Go to the browser to complete authentication' : '',
@@ -99,6 +106,13 @@ const debugActionStyles = css({
   },
 });
 
+function getFailedConnectionTitle(info: ConnectionInfo): string {
+  const title = getConnectionTitle(info);
+  return title === info.connectionOptions.connectionString
+    ? 'Connection'
+    : title;
+}
+
 function ConnectionErrorToastBody({
   info,
   error,
@@ -112,7 +126,7 @@ function ConnectionErrorToastBody({
           data-testid="connection-error-title"
           className={connectionErrorTitleStyles}
         >
-          {info ? getConnectionTitle(info) : 'Connection failed'}
+          {info ? getFailedConnectionTitle(info) : 'Connection failed'}
         </span>
         <span data-testid="connection-error-text">{error.message}</span>
       </span>
@@ -266,7 +280,9 @@ const openNotifyDeviceAuthModal = (
         <br></br>
         <Body>Enter the following code on that page:</Body>
         <Body as="div">
-          <Code language="none">{userCode}</Code>
+          <Suspense fallback={userCode}>
+            <DeviceAuthCode userCode={userCode} />
+          </Suspense>
         </Body>
       </div>
     ),

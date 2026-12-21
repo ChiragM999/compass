@@ -8,6 +8,7 @@ import { getDataServiceForConnection } from './stores/connections-store-redux';
 
 export type { DataService, TopologySummaryChangedEvent };
 export { useConnectionsWithStatus } from './hooks/use-connections-with-status';
+export { prepareToConnect } from '@mongodb-js/mongodb-data-service';
 export { useActiveConnections } from './hooks/use-active-connections';
 
 export type DataServiceLocator<

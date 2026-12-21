@@ -30,7 +30,7 @@ export function createInstancesStore(
     globalAppRegistry: AppRegistry;
     preferences: PreferencesAccess;
   },
-  { on, cleanup, addCleanup }: ActivateHelpers
+  { on, cleanup }: ActivateHelpers
 ) {
   const instancesManager = new MongoDBInstancesManager();
 
@@ -47,11 +47,14 @@ export function createInstancesStore(
       // It is possible to get here before the databases finished loading. We have
       // to wait for the databases, otherwise it will load all the collections for
       // 0 databases.
+      if (instance.databasesStatus === 'error') {
+        return;
+      }
       await instance.fetchDatabases({ dataService });
       await Promise.all(
-        instance.databases.map((db) => {
-          return db.fetchCollections({ dataService });
-        })
+        instance.databases
+          .filter((db) => db.collectionsStatus === 'initial')
+          .map((db) => db.fetchCollections({ dataService }))
       );
     } catch (error) {
       log.warn(
@@ -65,6 +68,24 @@ export function createInstancesStore(
       );
     }
   };
+
+  async function retryFailedNamespaceReads(
+    instance: MongoDBInstance,
+    dataService: DataService
+  ) {
+    if (instance.databasesStatus === 'error') {
+      try {
+        await instance.fetchDatabases({ dataService });
+      } catch {
+        return;
+      }
+    }
+    await Promise.allSettled(
+      instance.databases
+        .filter((db) => db.collectionsStatus === 'error')
+        .map((db) => db.fetchCollections({ dataService }))
+    );
+  }
 
   const refreshInstance = async (
     refreshOptions: Omit<
@@ -132,9 +153,9 @@ export function createInstancesStore(
       const dataService = connections.getDataServiceForConnection(connectionId);
       await instance.fetchDatabases({ dataService, force: true });
       await Promise.allSettled(
-        instance.databases.map((db) =>
-          db.fetchCollections({ dataService, force: true })
-        )
+        instance.databases
+          .filter((db) => db.collectionsStatus !== 'initial')
+          .map((db) => db.fetchCollections({ dataService, force: true }))
       );
     } catch (err: any) {
       log.warn(
@@ -326,10 +347,6 @@ export function createInstancesStore(
         initialInstanceProps as MongoDBInstanceProps
       );
 
-      addCleanup(() => {
-        instance.removeAllListeners();
-      });
-
       void refreshInstance(
         {
           fetchDatabases: true,
@@ -344,8 +361,21 @@ export function createInstancesStore(
       on(
         dataService,
         'topologyDescriptionChanged',
-        ({ newDescription }: TopologySummaryChangedEvent) => {
+        ({
+          previousDescription,
+          newDescription,
+        }: TopologySummaryChangedEvent) => {
           instance.set({ topologyDescription: newDescription });
+          const recovered =
+            (!previousDescription.servers.some(
+              ({ type }) => type !== 'Unknown'
+            ) &&
+              newDescription.servers.some(({ type }) => type !== 'Unknown')) ||
+            (previousDescription.type === 'ReplicaSetNoPrimary' &&
+              newDescription.type === 'ReplicaSetWithPrimary');
+          if (recovered) {
+            void retryFailedNamespaceReads(instance, dataService);
+          }
         }
       );
     }
@@ -354,40 +384,50 @@ export function createInstancesStore(
   on(
     globalAppRegistry,
     'sidebar-expand-database',
-    (databaseId: string, { connectionId }: { connectionId?: string } = {}) => {
-      try {
-        if (!connectionId) {
-          throw new Error('connectionId is not provided');
-        }
-        const instance =
-          instancesManager.getMongoDBInstanceForConnection(connectionId);
-        const dataService =
-          connections.getDataServiceForConnection(connectionId);
-        void instance.databases
-          .get(databaseId)
-          ?.fetchCollections({ dataService });
-      } catch (error) {
-        log.warn(
-          mongoLogId(1_001_000_323),
-          'Instance Store',
-          'Failed to respond to sidebar-expand-database',
-          {
-            message: (error as Error).message,
-            connectionId: connectionId,
-          }
-        );
-      }
+    (databaseId: string, options: { connectionId?: string } = {}) => {
+      void fetchExpandedDatabase(databaseId, options);
     }
   );
 
-  on(globalAppRegistry, 'sidebar-filter-navigation-list', () => {
-    const connectedConnectionIds = Array.from(
-      instancesManager.listMongoDBInstances().keys()
-    );
-    for (const id of connectedConnectionIds) {
-      void fetchAllCollections({ connectionId: id });
+  async function fetchExpandedDatabase(
+    databaseId: string,
+    { connectionId }: { connectionId?: string }
+  ) {
+    try {
+      if (!connectionId) {
+        throw new Error('connectionId is not provided');
+      }
+      const instance =
+        instancesManager.getMongoDBInstanceForConnection(connectionId);
+      const dataService = connections.getDataServiceForConnection(connectionId);
+      await instance.databases
+        .get(databaseId)
+        ?.fetchCollections({ dataService });
+    } catch (error) {
+      log.warn(
+        mongoLogId(1_001_000_323),
+        'Instance Store',
+        'Failed to respond to sidebar-expand-database',
+        {
+          message: (error as Error).message,
+          connectionId: connectionId,
+        }
+      );
     }
-  });
+  }
+
+  on(
+    globalAppRegistry,
+    'sidebar-filter-navigation-list',
+    ({ connectionId }: { connectionId?: string } = {}) => {
+      const connectedConnectionIds = connectionId
+        ? [connectionId]
+        : instancesManager.listMongoDBInstances().keys();
+      for (const id of connectedConnectionIds) {
+        void fetchAllCollections({ connectionId: id });
+      }
+    }
+  );
 
   on(
     globalAppRegistry,
@@ -549,33 +589,39 @@ export function createInstancesStore(
   on(
     globalAppRegistry,
     'view-edited',
-    (namespace: string, { connectionId }: { connectionId?: string } = {}) => {
-      try {
-        if (!connectionId) {
-          throw new Error('No connectionId provided in the event parameters');
-        }
-        const instance =
-          instancesManager.getMongoDBInstanceForConnection(connectionId);
-        const dataService =
-          connections.getDataServiceForConnection(connectionId);
-        const { database } = toNS(namespace);
-        void instance.databases
-          .get(database)
-          ?.collections.get(namespace, '_id')
-          ?.fetch({ dataService, force: true });
-      } catch (error) {
-        log.warn(
-          mongoLogId(1_001_000_321),
-          'Instance Store',
-          'Failed to respond to view-edited',
-          {
-            message: (error as Error).message,
-            connectionId: connectionId,
-          }
-        );
-      }
+    (namespace: string, options: { connectionId?: string } = {}) => {
+      void refreshEditedView(namespace, options);
     }
   );
+
+  async function refreshEditedView(
+    namespace: string,
+    { connectionId }: { connectionId?: string }
+  ) {
+    try {
+      if (!connectionId) {
+        throw new Error('No connectionId provided in the event parameters');
+      }
+      const instance =
+        instancesManager.getMongoDBInstanceForConnection(connectionId);
+      const dataService = connections.getDataServiceForConnection(connectionId);
+      const { database } = toNS(namespace);
+      await instance.databases
+        .get(database)
+        ?.collections.get(namespace, '_id')
+        ?.fetch({ dataService, force: true });
+    } catch (error) {
+      log.warn(
+        mongoLogId(1_001_000_321),
+        'Instance Store',
+        'Failed to respond to view-edited',
+        {
+          message: (error as Error).message,
+          connectionId: connectionId,
+        }
+      );
+    }
+  }
 
   return {
     state: { instancesManager }, // Using LegacyRefluxProvider here to pass state to provider

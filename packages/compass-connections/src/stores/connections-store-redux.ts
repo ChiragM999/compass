@@ -5,6 +5,7 @@ import { createStore, applyMiddleware } from 'redux';
 import type { ThunkAction } from 'redux-thunk';
 import thunk from 'redux-thunk';
 import {
+  extractSecrets,
   getConnectionTitle,
   type ConnectionInfo,
 } from '@mongodb-js/connection-info';
@@ -15,6 +16,7 @@ import {
 import type {
   ConnectionStorage,
   Folder,
+  FolderOrganization,
   FolderStorage,
   ImportConnectionOptions,
 } from '@mongodb-js/connection-storage/provider';
@@ -142,15 +144,15 @@ export const connectionsEventEmitter: ConnectionsEventEmitter = {
     return connectionsEventEmitter;
   },
   off: (event, listener) => {
-    emitter.on(event, listener);
+    emitter.off(event, listener);
     return connectionsEventEmitter;
   },
   removeListener: (event, listener) => {
-    emitter.on(event, listener);
+    emitter.off(event, listener);
     return connectionsEventEmitter;
   },
   once: (event, listener) => {
-    emitter.on(event, listener);
+    emitter.once(event, listener);
     return connectionsEventEmitter;
   },
 };
@@ -281,7 +283,6 @@ export const ActionTypes = {
   // Opens a special favorite editing modal form. Only applicable for single
   // connection mode where the special form is accessible
   EditConnectionFavoriteInfo: 'EditConnectionFavoriteInfo',
-  ToggleFavoriteConnection: 'ToggleFavoriteConnection',
   CancelEditConnection: 'CancelEditConnection',
   SaveEditedConnection: 'SaveEditedConnection',
   // When connection info is actually updated in storage. Can be a result of
@@ -405,11 +406,6 @@ type EditConnectionAction = {
   connectionId: ConnectionId;
 };
 
-type ToggleFavoriteConnectionAction = {
-  type: typeof ActionTypes.ToggleFavoriteConnection;
-  connectionId: ConnectionId;
-};
-
 type CancelEditConnectionAction = {
   type: typeof ActionTypes.CancelEditConnection;
   connectionId: ConnectionId;
@@ -432,6 +428,7 @@ type RemoveConnectionAction = {
 
 type RemoveAllRecentConnectionsActions = {
   type: typeof ActionTypes.RemoveAllRecentConnections;
+  ids: ConnectionId[];
 };
 
 type FoldersLoadSuccessAction = {
@@ -484,6 +481,7 @@ const ConnectionAttemptForConnection = new Map<
 >();
 
 const DataServiceForConnection = new Map<ConnectionId, DataService>();
+const ConnectionsBeingDeleted = new Set<ConnectionId>();
 
 export function getDataServiceForConnection(connectionId: ConnectionId) {
   const ds = DataServiceForConnection.get(connectionId);
@@ -1068,29 +1066,6 @@ const reducer: Reducer<State, Action> = (state = INITIAL_STATE, action) => {
     };
   }
   if (
-    isAction<ToggleFavoriteConnectionAction>(
-      action,
-      ActionTypes.ToggleFavoriteConnection
-    )
-  ) {
-    return {
-      ...state,
-      connections: mergeConnectionStateById(
-        state.connections,
-        action.connectionId,
-        {
-          info: {
-            savedConnectionType:
-              state.connections.byId[action.connectionId].info
-                .savedConnectionType === 'favorite'
-                ? 'recent'
-                : 'favorite',
-          },
-        }
-      ),
-    };
-  }
-  if (
     isAction<CancelEditConnectionAction>(
       action,
       ActionTypes.CancelEditConnection
@@ -1220,13 +1195,7 @@ const reducer: Reducer<State, Action> = (state = INITIAL_STATE, action) => {
       ActionTypes.RemoveAllRecentConnections
     )
   ) {
-    const idsToRemove = Object.values(state.connections.byId)
-      .filter((connection) => {
-        return isRecentConnection(connection);
-      })
-      .map((connection) => {
-        return connection.info.id;
-      });
+    const idsToRemove = action.ids;
 
     if (idsToRemove.length === 0) {
       return state;
@@ -1439,6 +1408,34 @@ export const refreshConnections = (): ConnectionsThunkAction<
   };
 };
 
+function redactConnectionMessage(
+  message: string,
+  info?: ConnectionInfo | null
+): string {
+  let result = message.replace(
+    /mongodb(?:\+srv)?:\/\/[^\s"'<>]+/gi,
+    '<connection string>'
+  );
+  if (!info) {
+    return result;
+  }
+  try {
+    const { secrets } = extractSecrets(info);
+    for (const secret of Object.values(secrets)) {
+      if (typeof secret !== 'string' || !secret) continue;
+      result = result.replaceAll(secret, '<credentials>');
+      try {
+        result = result.replaceAll(decodeURIComponent(secret), '<credentials>');
+      } catch {
+        // Secrets outside the URI may contain literal percent signs.
+      }
+    }
+  } catch {
+    // An invalid URI can still be removed from the message above.
+  }
+  return result;
+}
+
 const connectionAttemptError = (
   connectionInfo: ConnectionInfo | null,
   err: any
@@ -1450,10 +1447,13 @@ const connectionAttemptError = (
   ) => {
     const { openConnectionFailedToast } = getNotificationTriggers();
 
+    const error = err instanceof Error ? err : new Error(String(err));
+    const message = redactConnectionMessage(error.message, connectionInfo);
+    const displayError = message === error.message ? error : new Error(message);
     const showReviewButton = !!connectionInfo && !connectionInfo.atlasMetadata;
     openConnectionFailedToast({
       connectionInfo,
-      error: err,
+      error: displayError,
       onReviewClick: showReviewButton
         ? () => {
             if (connectionInfo) {
@@ -1494,7 +1494,7 @@ const connectionAttemptError = (
     dispatch({
       type: ActionTypes.ConnectionAttemptError,
       connectionId: connectionInfo?.id ?? null,
-      error: err,
+      error: displayError,
     });
   };
 };
@@ -1653,8 +1653,9 @@ const openConnectionClosedWithNonRetryableErrorToast = (
 ) => {
   openToast(`non-retryable-error-encountered--${connectionInfo.id}`, {
     title: `Unable to connect to ${getConnectionTitle(connectionInfo)}`,
-    description: `Reason: ${getDescriptionForNonRetryableError(
-      error
+    description: `Reason: ${redactConnectionMessage(
+      getDescriptionForNonRetryableError(error),
+      connectionInfo
     )}. To continue to use this connection either disconnect and reconnect, or refresh your page.`,
     variant: 'warning',
   });
@@ -1676,11 +1677,7 @@ export const connect = (
   folderId: string | null = null
 ): ConnectionsThunkAction<
   Promise<void>,
-  | ConnectionAttemptStartAction
-  | ConnectionAttemptErrorAction
-  | ConnectionAttemptSuccessAction
-  | ConnectionAttemptCancelledAction
-  | MoveConnectionsToFolderAction
+  ConnectWithOptionsActions | MoveConnectionsToFolderAction
 > => {
   return async (dispatch) => {
     await dispatch(
@@ -1697,11 +1694,7 @@ export const saveAndConnect = (
   folderId: string | null = null
 ): ConnectionsThunkAction<
   Promise<void>,
-  | ConnectionAttemptStartAction
-  | ConnectionAttemptErrorAction
-  | ConnectionAttemptSuccessAction
-  | ConnectionAttemptCancelledAction
-  | MoveConnectionsToFolderAction
+  ConnectWithOptionsActions | MoveConnectionsToFolderAction
 > => {
   return async (dispatch) => {
     await dispatch(ensureSingleConnection(connectionInfo, { forceSave: true }));
@@ -1715,14 +1708,16 @@ type ConnectWithOptionsActions =
   | ConnectionAttemptStartAction
   | ConnectionAttemptErrorAction
   | ConnectionAttemptSuccessAction
-  | ConnectionAttemptCancelledAction;
+  | ConnectionAttemptCancelledAction
+  | DisconnectAction;
 
 /**
  * @internal Do not call directly outside of ensureSingleConnection.
  */
 const performConnection = (
   connectionInfo: ConnectionInfo,
-  options: { forceSave: boolean }
+  options: { forceSave: boolean },
+  owner: PromiseLike<void>
 ): ConnectionsThunkAction<Promise<void>, ConnectWithOptionsActions> => {
   return async (
     dispatch,
@@ -1737,6 +1732,10 @@ const performConnection = (
     }
   ) => {
     const deviceAuthAbortController = new AbortController();
+    let connectionAttempt: ConnectionAttempt | undefined;
+    let published = false;
+    const ownsAttempt = () =>
+      InFlightConnections.get(connectionInfo.id) === owner;
 
     try {
       if (!connectable(connectionInfo)) {
@@ -1788,7 +1787,7 @@ const performConnection = (
         connectionInfo
       );
 
-      debug('connecting with connectionInfo', connectionInfo);
+      debug('connecting', connectionInfo.id);
 
       log.info(
         mongoLogId(1_001_000_004),
@@ -1807,12 +1806,19 @@ const performConnection = (
         dispatch(disconnect(connectionInfo.id));
       });
 
-      const connectionAttempt = createConnectionAttempt({
+      connectionAttempt = createConnectionAttempt({
         logger: log.unbound,
         proxyOptions: proxyPreferenceToProxyOptions(
           preferences.getPreferences().proxy
         ),
-        connectFn: connectFn ?? connectInUtility,
+        connectFn: async (connectOptions) => {
+          const service = await (connectFn ?? connectInUtility)(connectOptions);
+          if (connectOptions.signal?.aborted) {
+            void service.disconnect().catch(() => {});
+            connectOptions.signal.throwIfAborted();
+          }
+          return service;
+        },
       });
 
       // Registered before the async option adjustments below so that cancelling
@@ -1837,6 +1843,9 @@ const performConnection = (
               telemetryAnonymousId,
             },
             notifyDeviceFlow: (deviceFlowInfo) => {
+              if (!ownsAttempt()) {
+                return;
+              }
               connectionProgress.openNotifyDeviceAuthModal(
                 connectionInfo,
                 deviceFlowInfo.verificationUrl,
@@ -1870,15 +1879,16 @@ const performConnection = (
         }
       );
 
-      const isAttemptActive = () =>
-        ConnectionAttemptForConnection.get(connectionInfo.id) ===
-          connectionAttempt && !connectionAttempt.isClosed();
+      if (!ownsAttempt()) {
+        return;
+      }
 
-      const dataService = isAttemptActive()
-        ? await connectionAttempt.connect(
-            adjustedConnectionInfoForConnection.connectionOptions
-          )
-        : undefined;
+      const dataService = await connectionAttempt.connect(
+        adjustedConnectionInfoForConnection.connectionOptions
+      );
+      if (!ownsAttempt()) {
+        return;
+      }
 
       // This is how connection attempt indicates that the connection was
       // aborted
@@ -1900,15 +1910,36 @@ const performConnection = (
         return;
       }
 
-      // We're trying to optimise the initial Compass loading times here: to
-      // make sure that the driver connection pool doesn't immediately get
-      // overwhelmed with requests, we fetch instance info only once and then
-      // pass it down to telemetry and instance model. This is a relatively
-      // expensive dataService operation so we're trying to keep the usage
-      // very limited
-      const instanceInfo = await dataService.instance();
-
+      let serviceClosed = false;
       let showedNonRetryableErrorToast = false;
+      dataService.on('close', () => {
+        serviceClosed = true;
+        if (DataServiceForConnection.get(connectionInfo.id) === dataService) {
+          dispatch(cleanupConnection(connectionInfo.id));
+          dispatch({
+            type: ActionTypes.Disconnect,
+            connectionId: connectionInfo.id,
+          });
+          if (!showedNonRetryableErrorToast) {
+            openToast(`transport-closed-${connectionInfo.id}`, {
+              title: 'Connection closed unexpectedly',
+              description: 'Use the sidebar to reconnect.',
+              variant: 'warning',
+            });
+          }
+        }
+      });
+
+      // Share the initial metadata read with telemetry and the instance model
+      // to avoid making the driver pool service the same batch twice.
+      const instanceInfo = await dataService.instance();
+      if (!ownsAttempt()) {
+        return;
+      }
+      if (serviceClosed) {
+        throw new Error('Connection closed before it was ready');
+      }
+
       // Listen for non-retry-able errors on failed server heartbeats.
       // These can happen on compass web when:
       // - A user's session has ended.
@@ -1938,7 +1969,7 @@ const performConnection = (
           title: `Failed to authenticate for ${getConnectionTitle(
             connectionInfo
           )}`,
-          description: error,
+          description: redactConnectionMessage(error, connectionInfo),
           variant: 'important',
         });
       });
@@ -1946,8 +1977,19 @@ const performConnection = (
       dataService.on('connectionInfoSecretsChanged', () => {
         void dataService.getUpdatedSecrets().then(
           (secrets) => {
+            const isPublished =
+              DataServiceForConnection.get(connectionInfo.id) === dataService;
+            if (
+              (!isPublished && !ownsAttempt()) ||
+              ConnectionsBeingDeleted.has(connectionInfo.id)
+            ) {
+              return;
+            }
             SecretsForConnection.set(connectionInfo.id, secrets);
-            if (!preferences.getPreferences().persistOIDCTokens) {
+            if (
+              !isPublished ||
+              !preferences.getPreferences().persistOIDCTokens
+            ) {
               return;
             }
             const info = getCurrentConnectionInfo(
@@ -1973,9 +2015,14 @@ const performConnection = (
         return showOIDCReauthModal(connectionInfo);
       });
 
-      DataServiceForConnection.set(connectionInfo.id, dataService);
-
+      let connectionSecrets: Partial<ConnectionOptions> | undefined;
       try {
+        if (preferences.getPreferences().persistOIDCTokens) {
+          connectionSecrets = await dataService.getUpdatedSecrets();
+        }
+        if (!ownsAttempt()) {
+          return;
+        }
         await dispatch(
           saveConnectionInfo(
             merge(
@@ -1989,18 +2036,29 @@ const performConnection = (
               {
                 // Update lastUsed and secrets if connection was successful
                 lastUsed: new Date(),
-                ...(preferences.getPreferences().persistOIDCTokens
-                  ? {
-                      connectionOptions: await dataService.getUpdatedSecrets(),
-                    }
-                  : {}),
+                ...(connectionSecrets && {
+                  connectionOptions: connectionSecrets,
+                }),
               }
-            )
+            ),
+            () => ownsAttempt() && !serviceClosed
           )
         );
-      } catch (err) {
-        debug('failed to update connection info after successful connect', err);
+      } catch {
+        debug(
+          'failed to update connection info after successful connect',
+          connectionInfo.id
+        );
       }
+
+      if (!ownsAttempt()) {
+        return;
+      }
+      if (serviceClosed) {
+        throw new Error('Connection closed before it was ready');
+      }
+      DataServiceForConnection.set(connectionInfo.id, dataService);
+      published = true;
 
       track(
         'New Connection',
@@ -2047,10 +2105,7 @@ const performConnection = (
         connectionInfo
       );
 
-      debug(
-        'connection attempt succeeded with connection info',
-        connectionInfo
-      );
+      debug('connection attempt succeeded', connectionInfo.id);
 
       // This is used for Data Explorer connection latency tracing
       log.info(
@@ -2073,6 +2128,9 @@ const performConnection = (
         instanceInfo
       );
 
+      if (!ownsAttempt()) {
+        return;
+      }
       dispatch({
         type: ActionTypes.ConnectionAttemptSuccess,
         connectionId: connectionInfo.id,
@@ -2087,6 +2145,9 @@ const performConnection = (
           debug
         )
       ) {
+        if (!ownsAttempt()) {
+          return;
+        }
         dispatch(
           showEndOfLifeMongoDBWarningModal(
             connectionInfo.id,
@@ -2095,6 +2156,9 @@ const performConnection = (
         );
       }
     } catch (err) {
+      if (!ownsAttempt()) {
+        return;
+      }
       log.info(
         mongoLogId(1_001_000_008),
         'Compass Connection Attempt Failed',
@@ -2102,14 +2166,19 @@ const performConnection = (
         {
           clusterName: connectionInfo.atlasMetadata?.clusterName,
           connectionId: connectionInfo.id,
-          error: (err as Error).message,
+          error: err instanceof Error ? err.name : undefined,
         }
       );
       dispatch(connectionAttemptError(connectionInfo, err));
     } finally {
       deviceAuthAbortController.abort();
-      ConnectionAttemptForConnection.delete(connectionInfo.id);
-      InFlightConnections.delete(connectionInfo.id);
+      if (!published) {
+        connectionAttempt?.cancelConnectionAttempt();
+      }
+      if (ownsAttempt()) {
+        ConnectionAttemptForConnection.delete(connectionInfo.id);
+        InFlightConnections.delete(connectionInfo.id);
+      }
     }
   };
 };
@@ -2140,7 +2209,7 @@ const ensureSingleConnection = (
     } = Promise.withResolvers<void>();
     inflightConnection = promise;
     InFlightConnections.set(connectionInfo.id, inflightConnection);
-    dispatch(performConnection(connectionInfo, options)).then(
+    dispatch(performConnection(connectionInfo, options, promise)).then(
       resolveInflightConnection,
       rejectInflightConnection
     );
@@ -2149,19 +2218,30 @@ const ensureSingleConnection = (
 };
 
 function ensureWellFormedConnectionString(connectionString: string) {
-  new ConnectionString(connectionString);
+  try {
+    new ConnectionString(connectionString);
+  } catch {
+    throw new Error('Invalid MongoDB connection string');
+  }
 }
 
-function openSaveConnectionErrorToast(connectionId: ConnectionId, err: Error) {
-  openToast(`save-connection-error-${connectionId}`, {
+function openSaveConnectionErrorToast(
+  connectionInfo: ConnectionInfo,
+  err: unknown
+) {
+  openToast(`save-connection-error-${connectionInfo.id}`, {
     title: 'An error occurred while saving the connection',
-    description: err.message,
+    description: redactConnectionMessage(
+      err instanceof Error ? err.message : String(err),
+      connectionInfo
+    ),
     variant: 'warning',
   });
 }
 
 const saveConnectionInfo = (
-  connectionInfo: ConnectionInfo
+  connectionInfo: ConnectionInfo,
+  isCurrent: () => boolean = () => true
 ): ConnectionsThunkAction<
   Promise<ConnectionInfo | null>,
   SaveConnectionInfoAction
@@ -2171,8 +2251,11 @@ const saveConnectionInfo = (
     getState,
     { connectionStorage, track, logger: { debug } }
   ) => {
-    // Never save autoconnection info
-    if (isAutoconnectInfo(getState(), connectionInfo.id)) {
+    if (
+      !isCurrent() ||
+      ConnectionsBeingDeleted.has(connectionInfo.id) ||
+      isAutoconnectInfo(getState(), connectionInfo.id)
+    ) {
       return null;
     }
 
@@ -2185,6 +2268,9 @@ const saveConnectionInfo = (
       const savedConnectionInfo =
         (await connectionStorage.save?.({ connectionInfo })) ?? connectionInfo;
 
+      if (!isCurrent() || ConnectionsBeingDeleted.has(connectionInfo.id)) {
+        return null;
+      }
       if (isNewConnection(getState(), connectionInfo.id)) {
         track(
           'Connection Created',
@@ -2198,8 +2284,8 @@ const saveConnectionInfo = (
       });
       return savedConnectionInfo;
     } catch (err) {
-      debug(`error saving connection with id ${connectionInfo.id}`, err);
-      openSaveConnectionErrorToast(connectionInfo.id, err as Error);
+      debug(`error saving connection with id ${connectionInfo.id}`);
+      openSaveConnectionErrorToast(connectionInfo, err);
       return null;
     }
   };
@@ -2213,7 +2299,9 @@ export const saveEditedConnectionInfo = (
   SaveEditedConnectionAction | MoveConnectionsToFolderAction
 > => {
   return async (dispatch) => {
-    await dispatch(saveConnectionInfo(connectionInfo));
+    if (!(await dispatch(saveConnectionInfo(connectionInfo)))) {
+      return;
+    }
     dispatch({
       type: ActionTypes.SaveEditedConnection,
       connectionId: connectionInfo.id,
@@ -2332,7 +2420,13 @@ const cleanupConnection = (
     const connectionAttempt = ConnectionAttemptForConnection.get(connectionId);
     const dataService = DataServiceForConnection.get(connectionId);
 
-    connectionAttempt?.cancelConnectionAttempt();
+    InFlightConnections.delete(connectionId);
+    ConnectionAttemptForConnection.delete(connectionId);
+    DataServiceForConnection.delete(connectionId);
+
+    if (connectionAttempt && !dataService) {
+      connectionAttempt.cancelConnectionAttempt();
+    }
 
     void dataService?.disconnect().then(
       () => {
@@ -2347,9 +2441,6 @@ const cleanupConnection = (
         );
       }
     );
-
-    ConnectionAttemptForConnection.delete(connectionId);
-    DataServiceForConnection.delete(connectionId);
 
     connectionsEventEmitter.emit('disconnected', connectionId, connectionInfo!);
   };
@@ -2370,23 +2461,34 @@ export const disconnect = (
 
 export const removeConnection = (
   connectionId: ConnectionId
-): ConnectionsThunkAction<void, RemoveConnectionAction> => {
-  return (
+): ConnectionsThunkAction<Promise<void>, RemoveConnectionAction> => {
+  return async (
     dispatch,
     getState,
     { connectionStorage, track, logger: { debug } }
   ) => {
     const connectionInfo = getCurrentConnectionInfo(getState(), connectionId);
 
-    if (!connectionInfo) {
+    if (!connectionInfo || ConnectionsBeingDeleted.has(connectionId)) {
       return;
     }
 
-    dispatch(cleanupConnection(connectionInfo.id));
+    ConnectionsBeingDeleted.add(connectionId);
+    try {
+      await connectionStorage.delete?.({ id: connectionId });
+    } catch {
+      debug('failed to delete connection', connectionId);
+      openToast(`delete-connection-error-${connectionId}`, {
+        title: 'An error occurred while deleting the connection',
+        variant: 'warning',
+      });
+      return;
+    } finally {
+      ConnectionsBeingDeleted.delete(connectionId);
+    }
 
-    void connectionStorage.delete?.({ id: connectionId }).catch((err) => {
-      debug('failed to delete connection', err);
-    });
+    dispatch(cleanupConnection(connectionInfo.id));
+    SecretsForConnection.delete(connectionId);
 
     dispatch({
       type: ActionTypes.RemoveConnection,
@@ -2399,32 +2501,21 @@ export const removeConnection = (
 
 export const toggleConnectionFavoritedStatus = (
   connectionId: ConnectionId
-): ConnectionsThunkAction<void, ToggleFavoriteConnectionAction> => {
-  return (dispatch, getState) => {
+): ConnectionsThunkAction<Promise<void>, SaveConnectionInfoAction> => {
+  return async (dispatch, getState) => {
     if (isAutoconnectInfo(getState(), connectionId)) {
       return;
     }
-
-    if (!hasConnectionForId(getState(), connectionId)) {
-      return;
+    const info = getCurrentConnectionInfo(getState(), connectionId);
+    if (info) {
+      await dispatch(
+        saveConnectionInfo({
+          ...info,
+          savedConnectionType:
+            info.savedConnectionType === 'favorite' ? 'recent' : 'favorite',
+        })
+      );
     }
-
-    dispatch({ type: ActionTypes.ToggleFavoriteConnection, connectionId });
-
-    // After ToggleFavoriteConnection was dispatched, connectionInfo in state
-    // was already updated to toggle the value, we can use it now to save the
-    // connection in storage
-    const newConnectionInfo = getCurrentConnectionInfo(
-      getState(),
-      connectionId
-    );
-
-    // Making TS happy, should never end up here
-    if (!newConnectionInfo) {
-      throw new Error('No connection info to save');
-    }
-
-    void dispatch(saveConnectionInfo(newConnectionInfo));
   };
 };
 
@@ -2443,28 +2534,43 @@ function isRecentConnection(connection: ConnectionState) {
 }
 
 export const removeAllRecentConnections = (): ConnectionsThunkAction<
-  void,
+  Promise<void>,
   RemoveAllRecentConnectionsActions
 > => {
-  return (dispatch, getState, { connectionStorage, track }) => {
+  return async (dispatch, getState, { connectionStorage, track }) => {
     const toRemove = Object.values(getState().connections.byId).filter(
-      (connection) => {
-        return isRecentConnection(connection);
-      }
+      (connection) =>
+        isRecentConnection(connection) &&
+        !ConnectionsBeingDeleted.has(connection.info.id)
     );
 
-    void Promise.allSettled(
-      toRemove.map((connection) => {
-        dispatch(cleanupConnection(connection.info.id));
-        track('Connection Removed', {}, connection.info);
-        return (
-          connectionStorage.delete?.({ id: connection.info.id }) ??
-          Promise.resolve()
-        );
+    const results = await Promise.all(
+      toRemove.map(async ({ info }) => {
+        ConnectionsBeingDeleted.add(info.id);
+        try {
+          await connectionStorage.delete?.({ id: info.id });
+          dispatch(cleanupConnection(info.id));
+          SecretsForConnection.delete(info.id);
+          track('Connection Removed', {}, info);
+          return info.id;
+        } catch {
+          return null;
+        } finally {
+          ConnectionsBeingDeleted.delete(info.id);
+        }
       })
     );
 
-    dispatch({ type: ActionTypes.RemoveAllRecentConnections });
+    if (results.some((id) => id === null)) {
+      openToast('delete-recent-connections-error', {
+        title: 'Some recent connections could not be deleted',
+        variant: 'warning',
+      });
+    }
+    dispatch({
+      type: ActionTypes.RemoveAllRecentConnections,
+      ids: results.filter((id) => id !== null),
+    });
   };
 };
 
@@ -2637,6 +2743,13 @@ function getFolderNames(
     .map((id) => state.folders.byId[id].name);
 }
 
+function getFolderOrganization(state: State) {
+  return {
+    folders: state.folders.ids.map((id) => state.folders.byId[id]),
+    assignments: state.folderAssignments,
+  };
+}
+
 export const loadFolders = (): ConnectionsThunkAction<
   Promise<void>,
   FoldersLoadSuccessAction
@@ -2686,6 +2799,7 @@ export const createFolder = (
         throw new Error(error);
       }
       await folderStorage.save({
+        previousOrganization: getFolderOrganization(state),
         folderOrganization: {
           folders: [
             ...state.folders.ids.map((id) => state.folders.byId[id]),
@@ -2752,6 +2866,7 @@ export const renameFolder = (
       );
 
       await folderStorage.save({
+        previousOrganization: getFolderOrganization(state),
         folderOrganization: { folders, assignments: state.folderAssignments },
       });
     } catch (err) {
@@ -2809,6 +2924,7 @@ export const setFolderColor = (
     );
     try {
       await folderStorage.save({
+        previousOrganization: getFolderOrganization(state),
         folderOrganization: { folders, assignments: state.folderAssignments },
       });
     } catch (err) {
@@ -2834,6 +2950,7 @@ export const setFolderColor = (
           .filter(
             (id) =>
               folderAssignments[id] === folderId &&
+              !ConnectionsBeingDeleted.has(id) &&
               connections.byId[id].info.favorite?.color !== color
           )
           .map(async (id) => {
@@ -2845,8 +2962,8 @@ export const setFolderColor = (
               await connectionStorage.save?.({ connectionInfo });
               connectionIds.push(id);
             } catch (err) {
-              debug(`error saving connection with id ${id}`, err);
-              openSaveConnectionErrorToast(id, err as Error);
+              debug(`error saving connection with id ${id}`);
+              openSaveConnectionErrorToast(connectionInfo, err);
             }
           })
       );
@@ -2890,6 +3007,7 @@ export const deleteFolder = (
 
     try {
       await folderStorage.save({
+        previousOrganization: getFolderOrganization(state),
         folderOrganization: { folders, assignments },
       });
     } catch (err) {
@@ -2977,6 +3095,7 @@ export const moveConnectionsToFolder = (
 
     try {
       await folderStorage.save({
+        previousOrganization: getFolderOrganization(state),
         folderOrganization: {
           folders: state.folders.ids.map((id) => state.folders.byId[id]),
           assignments,
@@ -3050,7 +3169,8 @@ export const moveConnectionsToNewFolder = (
 
 export function configureStore(
   preloadConnectionInfos: ConnectionInfo[] | undefined,
-  thunkArg: ThunkExtraArg
+  thunkArg: ThunkExtraArg,
+  preloadFolderOrganization?: FolderOrganization
 ) {
   return createStore(
     // (state, action) => {
@@ -3065,6 +3185,10 @@ export function configureStore(
       connections: getInitialConnectionsStateForConnectionInfos(
         preloadConnectionInfos
       ),
+      ...(preloadFolderOrganization && {
+        folders: foldersToNormalizedState(preloadFolderOrganization.folders),
+        folderAssignments: preloadFolderOrganization.assignments,
+      }),
     },
     applyMiddleware(thunk.withExtraArgument(thunkArg))
   );

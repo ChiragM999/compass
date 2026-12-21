@@ -6,6 +6,7 @@ import type {
   Folder,
 } from '@mongodb-js/connection-storage/provider';
 import { usePreference } from '@mongodb-js/compass-preferences-model/provider';
+import { prepareToConnect } from '@mongodb-js/mongodb-data-service';
 import { connect as reduxConnect } from '../stores/store-context';
 import {
   connect,
@@ -147,6 +148,7 @@ const ConnectionModal: React.FunctionComponent<ConnectionModalProps> = ({
       {...formPreferences}
       enableOidc={true}
       folders={folderOptions}
+      onPrepareToConnect={prepareToConnect}
       onDisconnectClicked={() => disconnect(editingConnectionInfoId)}
       setOpen={(newOpen) => {
         // This is how leafygreen propagates `X` button click

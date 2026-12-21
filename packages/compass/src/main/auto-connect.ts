@@ -33,14 +33,14 @@ export function resetForTesting(): void {
 }
 
 async function hasUserConfirmedConnectionAttempt(
-  connectionString: string
+  displayConnectionString: string
 ): Promise<boolean> {
   log.info(
     mongoLogId(1_001_000_292),
     'validation',
     'Asking for confirmation on whether to automatically connect with connection string',
     {
-      connectionString: redactConnectionString(connectionString),
+      connectionString: displayConnectionString,
     }
   );
   const answer = await dialog.showMessageBox({
@@ -48,7 +48,7 @@ async function hasUserConfirmedConnectionAttempt(
     title: 'Connect to a MongoDB deployment',
     icon: COMPASS_ICON,
     message: 'Are you sure that you want to proceed?',
-    detail: `This MongoDB connection string contains options that are typically not set by default and may present a security risk. Are you sure that you want to connect to this cluster?\n\n${connectionString}`,
+    detail: `This MongoDB connection string contains options that are typically not set by default and may present a security risk. Are you sure that you want to connect to this cluster?\n\n${displayConnectionString}`,
     buttons: ['Connect', 'Cancel'],
     defaultId: 1,
   });
@@ -58,7 +58,7 @@ async function hasUserConfirmedConnectionAttempt(
     'validation',
     'Received confirmation on whether to automatically connect with connection string',
     {
-      connectionString: redactConnectionString(connectionString),
+      connectionString: displayConnectionString,
       positive,
     }
   );
@@ -66,23 +66,33 @@ async function hasUserConfirmedConnectionAttempt(
 }
 
 export function registerMongoDbUrlForBrowserWindow(
-  bw: Pick<BrowserWindow, 'id'> | undefined | null,
+  bw:
+    | (Pick<BrowserWindow, 'id'> & Partial<Pick<BrowserWindow, 'once'>>)
+    | undefined
+    | null,
   url: string
 ): void {
   if (!bw) {
     return;
   }
-  browserWindowStates.set(bw.id, { url });
+  const { id } = bw;
+  bw.once?.('closed', () => browserWindowStates.delete(id));
+  browserWindowStates.set(id, { url });
 }
 
 export function registerConnectionIdForBrowserWindow(
-  bw: Pick<BrowserWindow, 'id'> | undefined | null,
+  bw:
+    | (Pick<BrowserWindow, 'id'> & Partial<Pick<BrowserWindow, 'once'>>)
+    | undefined
+    | null,
   connectionId: string
 ): void {
   if (!bw) {
     return;
   }
-  browserWindowStates.set(bw.id, { connectionId });
+  const { id } = bw;
+  bw.once?.('closed', () => browserWindowStates.delete(id));
+  browserWindowStates.set(id, { connectionId });
 }
 
 export const getConnectionStringFromArgs = (args?: string[]) => args?.[0];
@@ -97,24 +107,28 @@ const shouldPreventAutoConnect = async ({
   if (!connectionString) {
     return false;
   }
-  const { withinPolicy, flaggedOptions } =
+  const { withinPolicy, unparseable } =
     checkConnectionStringPolicy(connectionString);
   if (trustedConnectionString || withinPolicy) return false;
 
+  const displayConnectionString = unparseable
+    ? '<invalid connection string>'
+    : redactConnectionString(connectionString)
+        .replace(/^mongodb(?:\+srv)?:\/\//i, '')
+        .split(/[/?]/, 1)[0];
   log.warn(
     mongoLogId(1_001_000_291),
     'validation',
     'Connection string contains disallowed options',
     {
-      options: flaggedOptions,
-      connectionString: redactConnectionString(connectionString),
+      connectionString: displayConnectionString,
     }
   );
 
   process.stderr.write(
-    `The "${connectionString}" connection string contains options that are typically not set by default and may present a security risk. You are required to confirm this connection attempt. Set --trustedConnectionString to allow connecting to any connection string without confirmation. Do not use this flag if you do not trust the source of the connection string.\n`
+    `The "${displayConnectionString}" connection string contains options that are typically not set by default and may present a security risk. You are required to confirm this connection attempt. Set --trustedConnectionString to allow connecting to any connection string without confirmation. Do not use this flag if you do not trust the source of the connection string.\n`
   );
-  return !(await hasUserConfirmedConnectionAttempt(connectionString));
+  return !(await hasUserConfirmedConnectionAttempt(displayConnectionString));
 };
 
 export async function getWindowAutoConnectPreferences(

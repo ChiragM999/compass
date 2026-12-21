@@ -6,7 +6,7 @@ import {
   useDarkMode,
   TabThemeProvider,
 } from '@mongodb-js/compass-components';
-import { useConnectionsColorList } from '../stores/store-context';
+import { useConnectionColorForId } from '../stores/store-context';
 
 export const ConnectionThemeProvider: React.FunctionComponent<{
   children: React.ReactNode;
@@ -14,13 +14,10 @@ export const ConnectionThemeProvider: React.FunctionComponent<{
 }> = ({ children, connectionId }) => {
   const { connectionColorToHex, connectionColorToHexActive } =
     useConnectionColor();
-  const connectionColorsList = useConnectionsColorList();
+  const color = useConnectionColorForId(connectionId);
   const darkMode = useDarkMode();
 
   const theme = useMemo(() => {
-    const color = connectionColorsList.find((connection) => {
-      return connection.id === connectionId;
-    })?.color;
     const bgColor = connectionColorToHex(color);
     const activeBgColor = connectionColorToHexActive(color);
 
@@ -53,13 +50,7 @@ export const ConnectionThemeProvider: React.FunctionComponent<{
           : palette.blue.base,
       },
     };
-  }, [
-    connectionId,
-    connectionColorsList,
-    connectionColorToHex,
-    connectionColorToHexActive,
-    darkMode,
-  ]);
+  }, [color, connectionColorToHex, connectionColorToHexActive, darkMode]);
 
   return <TabThemeProvider theme={theme}>{children}</TabThemeProvider>;
 };

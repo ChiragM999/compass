@@ -41,22 +41,28 @@ const CompassConnectionsPlugin = registerCompassPlugin(
       },
       { addCleanup, cleanup }
     ) {
-      const store = configureStore(initialProps.preloadStorageConnectionInfos, {
-        logger,
-        preferences,
-        connectionStorage,
-        folderStorage,
-        track,
-        getExtraConnectionData: initialProps.onExtraConnectionDataRequest,
-        appName: initialProps.appName,
-        connectFn: initialProps.connectFn,
-        globalAppRegistry,
-        compassAssistant,
-      });
+      const store = configureStore(
+        initialProps.preloadStorageConnectionInfos,
+        {
+          logger,
+          preferences,
+          connectionStorage,
+          folderStorage,
+          track,
+          getExtraConnectionData: initialProps.onExtraConnectionDataRequest,
+          appName: initialProps.appName,
+          connectFn: initialProps.connectFn,
+          globalAppRegistry,
+          compassAssistant,
+        },
+        initialProps.preloadFolderOrganization
+      );
 
       setTimeout(() => {
         void store.dispatch(loadConnections());
-        void store.dispatch(loadFolders());
+        if (!initialProps.preloadFolderOrganization) {
+          void store.dispatch(loadFolders());
+        }
         if (initialProps.onAutoconnectInfoRequest) {
           void store.dispatch(
             autoconnectCheck(

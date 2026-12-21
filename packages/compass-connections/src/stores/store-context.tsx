@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useRef, useState } from 'react';
+import React, { createContext, useContext, useState } from 'react';
 import type {
   MapStateToProps,
   ReactReduxContextValue,
@@ -96,6 +96,18 @@ export const connect = ((
   });
 }) as typeof reduxConnect;
 
+type BeforeDisconnectHandler = (
+  connectionId: ConnectionId
+) => boolean | Promise<boolean>;
+const beforeDisconnectHandlers = new Set<BeforeDisconnectHandler>();
+
+function addBeforeDisconnectHandler(handler: BeforeDisconnectHandler) {
+  beforeDisconnectHandlers.add(handler);
+  return () => {
+    beforeDisconnectHandlers.delete(handler);
+  };
+}
+
 function getConnectionsActions(dispatch: ConnectionsStore['dispatch']) {
   return {
     connect: (connectionInfo: ConnectionInfo) => {
@@ -107,8 +119,21 @@ function getConnectionsActions(dispatch: ConnectionsStore['dispatch']) {
     saveAndConnect: (connectionInfo: ConnectionInfo) => {
       return dispatch(saveAndConnect(connectionInfo));
     },
-    disconnect: (connectionId: ConnectionId) => {
-      return dispatch(disconnect(connectionId));
+    disconnect: async (connectionId: ConnectionId) => {
+      const getConnection = () =>
+        dispatch(
+          (_dispatch, getState) => getState().connections.byId[connectionId]
+        );
+      const connection = getConnection();
+      for (const handler of beforeDisconnectHandlers) {
+        const result = handler(connectionId);
+        if (typeof result === 'boolean' ? !result : !(await result)) {
+          return;
+        }
+      }
+      if (getConnection() === connection) {
+        dispatch(disconnect(connectionId));
+      }
     },
     createNewConnection: () => {
       return dispatch(createNewConnection());
@@ -222,46 +247,54 @@ export function useConnectionActions() {
   return actions;
 }
 
-export function useConnectionsListRef(): {
-  getConnectionById(
-    this: void,
-    connectionId: string
-  ): (ConnectionState & { title: string }) | undefined;
-  current: readonly (ConnectionState & { title: string })[];
-} {
-  const storeRef = useRef(useStore());
-  const [ref] = useState(() => {
-    return {
-      getConnectionById(connectionId: string) {
-        const conn = storeRef.current.getState().connections.byId[connectionId];
-        if (conn) {
-          return { ...conn, title: getConnectionTitle(conn.info) };
-        }
-        return undefined;
-      },
-      get current() {
-        return Object.values(storeRef.current.getState().connections.byId).map(
-          (conn) => {
-            return { ...conn, title: getConnectionTitle(conn.info) };
-          }
-        );
-      },
-    };
-  });
+function createConnectionsListRef(store: ReturnType<typeof useStore>) {
+  return {
+    getConnectionById(connectionId: string) {
+      const conn = store.getState().connections.byId[connectionId];
+      if (conn) {
+        return { ...conn, title: getConnectionTitle(conn.info) };
+      }
+      return undefined;
+    },
+    get current(): readonly (ConnectionState & { title: string })[] {
+      return Object.values(store.getState().connections.byId).map((conn) => ({
+        ...conn,
+        title: getConnectionTitle(conn.info),
+      }));
+    },
+  };
+}
+
+export function useConnectionsListRef() {
+  const store = useStore();
+  const [ref] = useState(() => createConnectionsListRef(store));
   return ref;
+}
+
+function createConnectionsService(
+  actions: ReturnType<typeof useConnectionActions>,
+  connectionsListRef: ReturnType<typeof useConnectionsListRef>
+) {
+  return {
+    ...actions,
+    get current() {
+      return connectionsListRef.current;
+    },
+    getConnectionById: connectionsListRef.getConnectionById,
+    getDataServiceForConnection,
+    addBeforeDisconnectHandler,
+    on: connectionsEventEmitter.on,
+    off: connectionsEventEmitter.off,
+    removeListener: connectionsEventEmitter.removeListener,
+  };
 }
 
 function useConnections() {
   const actions = useConnectionActions();
   const connectionsListRef = useConnectionsListRef();
-  return useInitialValue({
-    ...actions,
-    ...connectionsListRef,
-    getDataServiceForConnection,
-    on: connectionsEventEmitter.on,
-    off: connectionsEventEmitter.off,
-    removeListener: connectionsEventEmitter.removeListener,
-  });
+  return useInitialValue(() =>
+    createConnectionsService(actions, connectionsListRef)
+  );
 }
 
 export type ConnectionsService = ReturnType<typeof useConnections>;
@@ -387,39 +420,36 @@ export function useConnectionInfoForId(
   );
 }
 
+function createConnectionInfoRef(
+  store: ReturnType<typeof useStore>,
+  connectionId: ConnectionId
+) {
+  return {
+    get current(): (ConnectionInfo & { title: string }) | null {
+      const connection = store.getState().connections.byId[connectionId];
+      return connection
+        ? { ...connection.info, title: getConnectionTitle(connection.info) }
+        : null;
+    },
+  };
+}
+
 /**
  * Returns a stable reference for the connection info when you need to access
  * the value without triggering the render
  */
-export function useConnectionInfoRefForId(connectionId: ConnectionId): {
-  current: (ConnectionInfo & { title: string }) | null;
-} {
+export function useConnectionInfoRefForId(connectionId: ConnectionId) {
   const store = useStore();
-  const [ref] = useState(() => {
-    return {
-      get current() {
-        const connection = store.getState().connections.byId[connectionId];
-        return connection
-          ? { ...connection.info, title: getConnectionTitle(connection.info) }
-          : null;
-      },
-    };
-  });
+  const [ref] = useState(() => createConnectionInfoRef(store, connectionId));
   return ref;
 }
 
-export function useConnectionsColorList(): {
-  id: ConnectionId;
-  color: string | undefined;
-}[] {
-  return useSelector((state) => {
-    return Object.values(state.connections.byId).map((connection) => {
-      return {
-        id: connection.info.id,
-        color: connection.info.favorite?.color,
-      };
-    });
-  }, isEqual);
+export function useConnectionColorForId(connectionId?: ConnectionId) {
+  return useSelector((state) =>
+    connectionId === undefined
+      ? undefined
+      : state.connections.byId[connectionId]?.info.favorite?.color
+  );
 }
 
 export function useConnectionsListLoadingStatus() {
