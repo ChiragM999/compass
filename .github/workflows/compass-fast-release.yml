@@ -1,0 +1,110 @@
+name: Compass Fast release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing v* tag to package
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+concurrency:
+  group: compass-fast-release-${{ inputs.tag || github.ref_name }}
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            container: node:24-bookworm
+          - os: macos-latest
+          - os: windows-latest
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
+    env:
+      HADRON_DISTRIBUTION: compass
+      COMPASS_FAST_UNSIGNED: '1'
+      COMPASS_REACT_COMPILER: '1'
+      NODE_OPTIONS: --max-old-space-size=6144
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24.24.0
+          cache: npm
+      - name: Set installer version from tag
+        shell: bash
+        run: |
+          [[ "$TAG" == v?* ]] || exit 1
+          if [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(beta|dev)\.[0-9]+)?$ ]]; then
+            echo "HADRON_APP_VERSION=${TAG#v}" >> "$GITHUB_ENV"
+          else
+            echo "Using the package version for this custom tag."
+          fi
+      - name: Install Linux packaging tools
+        if: runner.os == 'Linux'
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends fakeroot rpm libkrb5-dev libsecret-1-dev
+      - name: Locate WiX 3 and use Bash for npm scripts
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (!(Get-Command candle.exe -ErrorAction SilentlyContinue)) {
+            if (!$env:WIX) { choco install wixtoolset --version=3.14.1 -y }
+            $wix = Get-ChildItem "${env:ProgramFiles(x86)}\WiX Toolset v3*\bin\candle.exe" | Select-Object -Last 1
+            if (!$wix) { throw 'WiX 3 is required' }
+            $wix.DirectoryName >> $env:GITHUB_PATH
+          }
+          "npm_config_script_shell=$env:ProgramFiles\Git\bin\bash.exe" >> $env:GITHUB_ENV
+      - run: npm install --global npm@11.16.0
+      - name: Install from lockfile and bootstrap workspaces
+        run: npm run bootstrap-ci
+      - run: npm run package-compass
+      - name: Collect installers
+        shell: bash
+        run: |
+          mkdir installers
+          cd packages/compass/dist
+          case "$RUNNER_OS" in
+            Linux) cp compass-fast_*.deb compass-fast-*.rpm ../../../installers/ ;;
+            macOS) cp compass-fast-*.dmg ../../../installers/ ;;
+            Windows) cp compass-fast-*.exe compass-fast-*.msi ../../../installers/ ;;
+          esac
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: installers-${{ runner.os }}
+          path: installers/
+          if-no-files-found: error
+
+  draft:
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: installers-*
+          merge-multiple: true
+          path: installers
+      - name: Create a draft for the existing tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$TAG" installers/* --verify-tag --draft \
+            --title "Compass Fast $TAG" --notes "Unsigned installers for Linux, macOS and Windows."
