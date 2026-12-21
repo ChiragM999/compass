@@ -5,7 +5,10 @@ import type {
   FolderStorage,
   ImportConnectionOptions,
 } from '@mongodb-js/connection-storage/main';
-import { importFolders } from '@mongodb-js/connection-storage/main';
+import {
+  importFolders,
+  writePrivateFile,
+} from '@mongodb-js/connection-storage/main';
 
 export type ImportExportStorages = {
   connectionStorage: Required<
@@ -29,7 +32,7 @@ export async function doExportConnections(
   const json = await connectionStorage.exportConnections({
     options: { ...options, folderOrganization: await folderStorage?.load() },
   });
-  await fs.writeFile(filename, json);
+  await writePrivateFile(filename, json);
 }
 
 export async function doImportConnections(

@@ -12,7 +12,6 @@ import {
 } from '@mongodb-js/compass-components';
 import { usePreference } from '@mongodb-js/compass-preferences-model/provider';
 import type { ImportExportResult } from '../hooks/common';
-import { useOpenModalThroughIpc } from '../hooks/common';
 import { useImportConnections } from '../hooks/use-import-connections';
 import { Passphrase } from './passphrase';
 import { FileInput } from './file-input';
@@ -62,16 +61,6 @@ export function ImportConnectionsModal({
       }
     },
     [setOpen]
-  );
-
-  const openModalThroughIpc = useCallback(() => {
-    setOpen(true, { context: 'menuBar' });
-  }, [setOpen]);
-
-  useOpenModalThroughIpc(
-    open,
-    openModalThroughIpc,
-    'compass:open-import-connections'
   );
 
   const {

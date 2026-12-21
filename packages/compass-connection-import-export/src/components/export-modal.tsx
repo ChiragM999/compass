@@ -14,7 +14,6 @@ import {
 import { usePreference } from '@mongodb-js/compass-preferences-model/provider';
 import { useFolders } from '@mongodb-js/compass-connections/provider';
 import type { ImportExportResult } from '../hooks/common';
-import { useOpenModalThroughIpc } from '../hooks/common';
 import { useExportConnections } from '../hooks/use-export-connections';
 import { FileInput } from './file-input';
 import { Passphrase } from './passphrase';
@@ -65,16 +64,6 @@ export function ExportConnectionsModal({
       }
     },
     [afterExport, setOpen]
-  );
-
-  const openModalThroughIpc = useCallback(() => {
-    setOpen(true, { context: 'menuBar' });
-  }, [setOpen]);
-
-  useOpenModalThroughIpc(
-    open,
-    openModalThroughIpc,
-    'compass:open-export-connections'
   );
 
   const protectConnectionStrings = !!usePreference('protectConnectionStrings');

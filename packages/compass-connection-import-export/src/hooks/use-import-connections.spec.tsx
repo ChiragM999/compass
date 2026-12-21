@@ -154,10 +154,10 @@ describe('useImportConnections', function () {
 
     await waitFor(() => {
       expect(result.current.state.error).to.equal('');
+      expect(result.current.state.connectionList).to.have.lengthOf(1);
     });
 
     expect(result.current.state.passphraseRequired).to.equal(true);
-    expect(result.current.state.connectionList).to.have.lengthOf(1);
   });
 
   it('does not select existing favorites by default', async function () {

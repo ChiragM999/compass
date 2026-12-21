@@ -1,5 +1,4 @@
-// eslint-disable-next-line @typescript-eslint/no-restricted-imports
-import { promises as fs } from 'node:fs';
+import { writePrivateFile } from '@mongodb-js/connection-storage/renderer';
 import type React from 'react';
 import { useCallback, useEffect, useState } from 'react';
 import {
@@ -134,7 +133,7 @@ export function useExportConnections({
             folderOrganization,
           },
         });
-        await fs.writeFile(filename, fileContents);
+        await writePrivateFile(filename, fileContents);
       } catch (err: any) {
         setState((prevState) => {
           return {

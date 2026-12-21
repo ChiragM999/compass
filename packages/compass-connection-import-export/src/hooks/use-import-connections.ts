@@ -1,6 +1,6 @@
 // eslint-disable-next-line @typescript-eslint/no-restricted-imports
 import { promises as fs } from 'node:fs';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   type ConnectionStorage,
   type ExportedFolders,
@@ -29,6 +29,7 @@ type ConnectionImportInfo = ConnectionShortInfo & {
 
 type ImportConnectionsState = CommonImportExportState<ConnectionImportInfo> & {
   passphraseRequired: boolean;
+  inputGeneration: number;
   fileContents: string;
   fileFolders: ExportedFolders;
 };
@@ -36,6 +37,7 @@ type ImportConnectionsState = CommonImportExportState<ConnectionImportInfo> & {
 const INITIAL_STATE: Readonly<ImportConnectionsState> = Object.freeze({
   ...COMMON_INITIAL_STATE,
   passphraseRequired: false,
+  inputGeneration: 0,
   fileContents: '',
   fileFolders: { folders: [], folderAssignments: {} },
 });
@@ -64,7 +66,11 @@ async function loadFile(
     });
 
     for (const info of connections) {
-      const name = getConnectionTitle(info);
+      const title = getConnectionTitle(info);
+      const name =
+        title === info.connectionOptions?.connectionString
+          ? 'Connection'
+          : title;
       if (name) {
         const isExistingConnection = existingConnectionIds.includes(info.id);
         connectionList.push({
@@ -126,16 +132,19 @@ export function useImportConnections({
   }
 
   const [state, setState] = useState<ImportConnectionsState>(INITIAL_STATE);
+  const generation = useRef(0);
   useEffect(() => {
-    // Reset the form state to initial when modal is open, but keep the list
-    setState((prevState) => {
-      return {
-        ...INITIAL_STATE,
-        connectionList: prevState.connectionList,
-      };
-    });
+    const inputGeneration = ++generation.current;
+    setState({ ...INITIAL_STATE, inputGeneration });
   }, [open]);
-  const { passphrase, filename, fileContents, connectionList } = state;
+  const {
+    passphrase,
+    filename,
+    fileContents,
+    connectionList,
+    inputGeneration,
+    inProgress,
+  } = state;
 
   const existingConnectionIds = existingConnections.map(({ info }) => info.id);
   useEffect(() => {
@@ -143,17 +152,28 @@ export function useImportConnections({
     // displayed in our table.
     setState((prevState) => ({
       ...prevState,
-      connectionList: state.connectionList.map((conn) => ({
+      connectionList: prevState.connectionList.map((conn) => ({
         ...conn,
         isExistingConnection: existingConnectionIds.includes(conn.id),
       })),
     }));
   }, [existingConnectionIds.join(',')]);
 
-  const { onChangeConnectionList, onChangePassphrase, onCancel } =
-    useImportExportConnectionsCommon(setState, finish);
+  const { onChangeConnectionList, onCancel } = useImportExportConnectionsCommon(
+    setState,
+    finish
+  );
 
   const onSubmit = useCallback(() => {
+    if (
+      !open ||
+      inProgress ||
+      inputGeneration !== generation.current ||
+      !fileContents ||
+      !connectionList.some((connection) => connection.selected)
+    ) {
+      return;
+    }
     setState((prevState) => ({ ...prevState, inProgress: true }));
     void (async () => {
       const filterConnectionIds = connectionList
@@ -183,42 +203,68 @@ export function useImportConnections({
       }
       finish('succeeded');
     })();
-  }, [connectionList, fileContents, passphrase, finish]);
+  }, [
+    open,
+    inProgress,
+    inputGeneration,
+    connectionList,
+    fileContents,
+    passphrase,
+    finish,
+    importConnections,
+    trackingProps,
+  ]);
 
   const LOAD_CONNECTIONS_FILE_DEBOUNCE_DELAY = 100;
   useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    timer = setTimeout(() => {
-      timer = undefined;
+    if (!open || !filename) {
+      return;
+    }
+    let active = true;
+    const timer = setTimeout(() => {
       void loadFile(
         { filename, passphrase, existingConnectionIds },
         deserializeConnectionsImpl
       ).then((stateUpdate) => {
-        setState((prevState) => {
-          if (
-            // Only update the state if filename and passphrase haven't changed
-            // while loading the connections list
-            filename === prevState.filename &&
-            passphrase === prevState.passphrase
-          )
-            return { ...prevState, ...stateUpdate };
-          return prevState;
-        });
+        if (active && inputGeneration === generation.current) {
+          setState((prevState) =>
+            prevState.inputGeneration === inputGeneration
+              ? { ...prevState, ...stateUpdate }
+              : prevState
+          );
+        }
       });
     }, LOAD_CONNECTIONS_FILE_DEBOUNCE_DELAY);
     return () => {
-      if (timer !== undefined) clearTimeout(timer);
+      active = false;
+      clearTimeout(timer);
     };
-  }, [filename, passphrase, existingConnectionIds.join(',')]);
+  }, [
+    open,
+    filename,
+    passphrase,
+    inputGeneration,
+    existingConnectionIds.join(','),
+  ]);
 
   const onChangeFilename = useCallback((filename: string) => {
+    const inputGeneration = ++generation.current;
     setState((prevState) => ({
-      ...prevState,
+      ...INITIAL_STATE,
       filename,
-      ...(filename !== prevState.filename && {
-        error: '',
-        passphraseRequired: false,
-      }),
+      passphrase: prevState.passphrase,
+      inputGeneration,
+    }));
+  }, []);
+
+  const onChangePassphrase = useCallback((passphrase: string) => {
+    const inputGeneration = ++generation.current;
+    setState((prevState) => ({
+      ...INITIAL_STATE,
+      filename: prevState.filename,
+      passphraseRequired: prevState.passphraseRequired,
+      passphrase,
+      inputGeneration,
     }));
   }, []);
 

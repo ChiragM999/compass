@@ -1,7 +1,27 @@
-import React, { useCallback, useContext, useState } from 'react';
+import React, {
+  lazy,
+  Suspense,
+  useCallback,
+  useContext,
+  useState,
+} from 'react';
 import { useInitialValue } from '@mongodb-js/compass-components';
-import { ImportConnectionsModal } from './components/import-modal';
-import { ExportConnectionsModal } from './components/export-modal';
+import { useOpenModalThroughIpc } from './hooks/common';
+
+const loadImportModal = () => import('./components/import-modal.js');
+const loadExportModal = () => import('./components/export-modal.js');
+const ImportConnectionsModal = lazy(async () => ({
+  default: (await loadImportModal()).ImportConnectionsModal,
+}));
+const ExportConnectionsModal = lazy(async () => ({
+  default: (await loadExportModal()).ExportConnectionsModal,
+}));
+
+export function preloadConnectionImportExportModals(): void {
+  void Promise.all([loadImportModal(), loadExportModal()]).catch(() => {
+    // Opening either dialog retries loading its code.
+  });
+}
 
 type ConnectionImportExportService = {
   getHandlers(): {
@@ -22,18 +42,14 @@ export const ConnectionImportExportProvider: React.FC<{
     // compass-main-storage. Known props passed are:
     // { context: 'CLI' | 'connectionsList' | 'menuBar' }
     trackingProps?: Record<string, unknown>;
-  }>({
-    opened: false,
-  });
+  }>();
   const [exportModalState, setExportModalState] = useState<{
     opened: boolean;
     // trackingProps are passed to serializeConnections implementation in
     // compass-main-storage. Known props passed are:
     // { context: 'CLI' | 'connectionsList' | 'menuBar' }
     trackingProps?: Record<string, unknown>;
-  }>({
-    opened: false,
-  });
+  }>();
 
   const setImportModalOpen = useCallback(
     (isOpened: boolean, trackingProps?: Record<string, unknown>) => {
@@ -75,6 +91,23 @@ export const ConnectionImportExportProvider: React.FC<{
     []
   );
 
+  const openImportFromMenu = useCallback(() => {
+    openConnectionImportModal({ context: 'menuBar' });
+  }, [openConnectionImportModal]);
+  const openExportFromMenu = useCallback(() => {
+    openConnectionExportModal({ context: 'menuBar' });
+  }, [openConnectionExportModal]);
+  useOpenModalThroughIpc(
+    importModalState?.opened ?? false,
+    openImportFromMenu,
+    'compass:open-import-connections'
+  );
+  useOpenModalThroughIpc(
+    exportModalState?.opened ?? false,
+    openExportFromMenu,
+    'compass:open-export-connections'
+  );
+
   const connectionImportExportServiceRef =
     useInitialValue<ConnectionImportExportService>({
       getHandlers() {
@@ -90,16 +123,24 @@ export const ConnectionImportExportProvider: React.FC<{
       value={connectionImportExportServiceRef}
     >
       {children}
-      <ImportConnectionsModal
-        open={importModalState.opened}
-        setOpen={setImportModalOpen}
-        trackingProps={importModalState.trackingProps}
-      />
-      <ExportConnectionsModal
-        open={exportModalState.opened}
-        setOpen={setExportModalOpen}
-        trackingProps={exportModalState.trackingProps}
-      />
+      {importModalState && (
+        <Suspense fallback={null}>
+          <ImportConnectionsModal
+            open={importModalState.opened}
+            setOpen={setImportModalOpen}
+            trackingProps={importModalState.trackingProps}
+          />
+        </Suspense>
+      )}
+      {exportModalState && (
+        <Suspense fallback={null}>
+          <ExportConnectionsModal
+            open={exportModalState.opened}
+            setOpen={setExportModalOpen}
+            trackingProps={exportModalState.trackingProps}
+          />
+        </Suspense>
+      )}
     </ConnectionImportExportServiceContext.Provider>
   );
 };
