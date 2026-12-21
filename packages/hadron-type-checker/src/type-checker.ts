@@ -110,8 +110,8 @@ const BSON_INT32_MAX = 0x7fffffff;
  */
 const BSON_INT32_MIN = -0x80000000;
 
-const BSON_INT64_MAX = Math.pow(2, 63) - 1;
-const BSON_INT64_MIN = -BSON_INT64_MAX;
+const BSON_INT64_MAX = (1n << 63n) - 1n;
+const BSON_INT64_MIN = -(1n << 63n);
 
 /**
  * The number regex.
@@ -124,7 +124,37 @@ const NUMBER_REGEX = /^-?\d+$/;
 const NUMBER_TYPES = ['Long', 'Int32', 'Double', 'Decimal128'] as const;
 
 const toDate = (object: unknown): Date => {
-  return new Date(object as string | number | Date);
+  if (typeof object === 'string') {
+    const components =
+      /^([+-]?\d{4,6})[-/]([0-9]{1,2})[-/]([0-9]{1,2})(?=$|[T\s])/.exec(
+        object.trim()
+      );
+    if (components) {
+      const [, year, month, day] = components;
+      const date = new Date(0);
+      date.setUTCFullYear(Number(year), Number(month) - 1, Number(day));
+      if (
+        date.getUTCMonth() !== Number(month) - 1 ||
+        date.getUTCDate() !== Number(day)
+      ) {
+        return new Date(NaN);
+      }
+    }
+    return new Date(object);
+  }
+  if (object instanceof Date || typeof object === 'number') {
+    return new Date(object.valueOf());
+  }
+  if (object instanceof Double || object instanceof Int32) {
+    return new Date(object.value);
+  }
+  return new Date(
+    object === null
+      ? 0
+      : typeof object === 'boolean'
+        ? Number(object)
+        : String(object)
+  );
 };
 
 const toMinKey = (): MinKey => {
@@ -175,43 +205,78 @@ const toArray = (object: unknown): unknown[] => {
   return [object];
 };
 
+function wholeInteger(object: unknown): bigint | undefined {
+  if (object instanceof Long) {
+    return object.toBigInt();
+  }
+  if (typeof object !== 'string' && !(object instanceof Decimal128)) {
+    const value = toNumber(object);
+    return Number.isInteger(value) ? BigInt(value) : undefined;
+  }
+
+  const text = object.toString().trim();
+  if (/^0(?:x[\da-f]+|b[01]+|o[0-7]+)$/i.test(text)) {
+    return BigInt(text);
+  }
+  const match = /^([+-]?)(\d*)(?:\.(\d*))?(?:e([+-]?\d+))?$/i.exec(text);
+  if (!match) {
+    return;
+  }
+  const [, sign, whole, fraction = '', exponent = '0'] = match;
+  if (!whole && !fraction) {
+    return;
+  }
+  const digits = (whole + fraction).replace(/^0+/, '');
+  if (!digits) {
+    return 0n;
+  }
+  const adjustedExponent = Number(exponent) - fraction.length;
+  const wholeLength = digits.length + adjustedExponent;
+  if (
+    wholeLength <= 0 ||
+    (adjustedExponent < 0 && /[1-9]/.test(digits.slice(wholeLength)))
+  ) {
+    return;
+  }
+  if (wholeLength > 19) {
+    return sign === '-' ? BSON_INT64_MIN - 1n : BSON_INT64_MAX + 1n;
+  }
+  return BigInt(
+    sign +
+      (adjustedExponent < 0
+        ? digits.slice(0, wholeLength)
+        : digits.padEnd(wholeLength, '0'))
+  );
+}
+
 const toInt32 = (object: unknown): Int32 => {
-  if (object === '-' || object === '') {
-    throw new Error(`Value '${object}' is not a valid Int32 value`);
+  const integer = wholeInteger(object);
+  if (integer === undefined) {
+    throw new Error(`Value '${String(object)}' is not a valid Int32 value`);
   }
-  const number = toNumber(object);
-  if (number >= BSON_INT32_MIN && number <= BSON_INT32_MAX) {
-    return new Int32(number);
+  if (integer < BigInt(BSON_INT32_MIN) || integer > BigInt(BSON_INT32_MAX)) {
+    throw new Error(`Value ${String(object)} is outside the valid Int32 range`);
   }
-  throw new Error(`Value ${number} is outside the valid Int32 range`);
+  return new Int32(Number(integer));
 };
 
 const toInt64 = (object: unknown): Long => {
-  if (object === '-' || object === '') {
-    throw new Error(`Value '${object}' is not a valid Int64 value`);
-  }
-
-  const number = toNumber(object);
-
-  if (number >= BSON_INT64_MIN && number <= BSON_INT64_MAX) {
-    // when casting from int32 object(this will have object.value) or literal
-    // (it will a typeof number) we can safely create object fromNumber, as it
-    // will not be greater than JS's max value
-    if ((object as { value?: number })?.value || typeof object === 'number') {
-      return Long.fromNumber(number);
-    } else if (
-      typeof object === 'object' &&
-      object !== null &&
-      'toString' in object
+  const integer = wholeInteger(object);
+  if (integer === undefined) {
+    if (
+      typeof object === 'string' &&
+      object.trim() !== '' &&
+      object.trim() !== '-' &&
+      Number.isNaN(Number(object))
     ) {
-      // to make sure we are still displaying Very Large numbers properly, convert
-      // the current 'object' to a string
-      return Long.fromString((object as { toString(): string }).toString());
+      throw new Error(`Value ${object} is outside the valid Int64 range`);
     }
-
-    return Long.fromString(toString(object));
+    throw new Error(`Value '${String(object)}' is not a valid Int64 value`);
   }
-  throw new Error(`Value ${toString(object)} is outside the valid Int64 range`);
+  if (integer < BSON_INT64_MIN || integer > BSON_INT64_MAX) {
+    throw new Error(`Value ${String(object)} is outside the valid Int64 range`);
+  }
+  return Long.fromBigInt(integer);
 };
 
 const toDouble = (object: unknown): Double => {

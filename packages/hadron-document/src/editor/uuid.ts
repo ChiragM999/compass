@@ -129,7 +129,11 @@ export default class UUIDEditor extends StandardEditor {
    */
   complete(): void {
     super.complete();
-    if (this.element.isCurrentTypeValid()) {
+    // The type dropdown already converted a Binary value to the selected encoding.
+    if (
+      this.element.isCurrentTypeValid() &&
+      typeof this.element.currentValue === 'string'
+    ) {
       this.element.edit(
         TypeChecker.cast(this.element.currentValue, this.uuidType)
       );
