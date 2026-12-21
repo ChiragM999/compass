@@ -14,7 +14,7 @@ export type SchemaFields = Readonly<Record<string, SchemaFieldSubset>>;
 export type FieldStoreService = {
   updateFieldsFromDocuments(
     ns: string,
-    documents: Record<string, any>[]
+    documents: Record<string, unknown>[]
   ): Promise<void>;
   updateFieldsFromSchema(ns: string, schema: Schema): void;
   /**
@@ -28,23 +28,30 @@ export type FieldStoreService = {
 function createFieldStoreService(
   dispatch: ReturnType<typeof useDispatch>,
   getState: () => ConnectionNamespacesState,
-  connectionInfoRef: ConnectionInfoRef
+  connectionInfoRef: ConnectionInfoRef,
+  connectionSignal: AbortSignal
 ): FieldStoreService {
   return {
     async updateFieldsFromDocuments(
       ns: string,
-      documents: Record<string, any>[]
+      documents: Record<string, unknown>[]
     ) {
+      if (connectionSignal.aborted) {
+        return;
+      }
       await dispatch(
         documentsUpdated(connectionInfoRef.current.id, ns, documents)
       );
     },
     updateFieldsFromSchema(ns: string, schema: Schema) {
-      dispatch(schemaUpdated(connectionInfoRef.current.id, ns, schema));
+      if (!connectionSignal.aborted) {
+        dispatch(schemaUpdated(connectionInfoRef.current.id, ns, schema));
+      }
     },
     getSchemaFieldsForNamespace(ns: string): SchemaFields | undefined {
-      const state = getState();
-      return state[connectionInfoRef.current.id]?.[ns]?.fields;
+      if (!connectionSignal.aborted) {
+        return getState()[connectionInfoRef.current.id]?.[ns]?.fields;
+      }
     },
   };
 }
@@ -59,7 +66,8 @@ export function useFieldStoreService(): FieldStoreService {
   return createFieldStoreService(
     dispatch,
     store.getState.bind(store),
-    connectionInfoRef
+    connectionInfoRef,
+    store.getConnectionSignal(connectionInfoRef.current.id)
   );
 }
 

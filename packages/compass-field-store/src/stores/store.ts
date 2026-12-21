@@ -11,13 +11,45 @@ export function activatePlugin(
   { connections, logger }: { connections: ConnectionsService; logger: Logger },
   { on, cleanup }: ActivateHelpers
 ) {
-  const store = createStore(
-    reducer,
-    applyMiddleware(thunk.withExtraArgument({ logger }))
+  const pending = new Map<string, AbortController>();
+  let disposed = false;
+  function getConnectionSignal(connectionId: string) {
+    if (
+      disposed ||
+      connections.getConnectionById(connectionId)?.status === 'disconnected'
+    ) {
+      return AbortSignal.abort();
+    }
+    let controller = pending.get(connectionId);
+    if (!controller) {
+      controller = new AbortController();
+      pending.set(connectionId, controller);
+    }
+    return controller.signal;
+  }
+  const store = Object.assign(
+    createStore(
+      reducer,
+      applyMiddleware(thunk.withExtraArgument({ logger, getConnectionSignal }))
+    ),
+    { getConnectionSignal }
   );
   on(connections, 'disconnected', (connectionInfoId: string) => {
+    pending.get(connectionInfoId)?.abort();
+    pending.delete(connectionInfoId);
     store.dispatch(connectionDisconnected(connectionInfoId));
   });
 
-  return { store, deactivate: cleanup, context: FieldStoreContext };
+  return {
+    store,
+    deactivate() {
+      disposed = true;
+      for (const controller of pending.values()) {
+        controller.abort();
+      }
+      pending.clear();
+      cleanup();
+    },
+    context: FieldStoreContext,
+  };
 }

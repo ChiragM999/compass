@@ -21,6 +21,13 @@ export const DOCUMENTS_UPDATED = 'field-store/DOCUMENTS_UPDATED' as const;
 export const SCHEMA_UPDATED = 'field-store/SCHEMA_UPDATED' as const;
 
 type Namespace = string;
+const MAX_NAMESPACES_PER_CONNECTION = 32;
+const MAX_FIELDS_PER_NAMESPACE = 4096;
+
+export type FieldStoreThunkServices = {
+  logger: Logger;
+  getConnectionSignal(connectionId: string): AbortSignal;
+};
 
 export type NamespacesFieldsState = Record<
   Namespace,
@@ -41,24 +48,34 @@ const reducer: Reducer<ConnectionNamespacesState, Action> = (
     isAction<SchemaUpdatedAction>(action, SCHEMA_UPDATED)
   ) {
     const currentConnectionNamespaces = state[action.connectionInfoId] ?? {};
-    const currentNamespaceFields =
-      currentConnectionNamespaces[action.namespace] ?? {};
+    const { [action.namespace]: currentNamespaceFields, ...otherNamespaces } =
+      currentConnectionNamespaces;
     const { fields, topLevelFields } = mergeSchema(
-      currentNamespaceFields['fields'] ?? {},
+      currentNamespaceFields?.fields ?? {},
       action.schemaFields
     );
 
+    for (const field of Object.keys(fields).slice(MAX_FIELDS_PER_NAMESPACE)) {
+      delete fields[field];
+    }
+    const namespaces = Object.keys(otherNamespaces);
+    for (const namespace of namespaces.slice(
+      0,
+      Math.max(0, namespaces.length - MAX_NAMESPACES_PER_CONNECTION + 1)
+    )) {
+      delete otherNamespaces[namespace];
+    }
     return {
       ...state,
       [action.connectionInfoId]: {
-        ...state[action.connectionInfoId],
+        ...otherNamespaces,
         [action.namespace]: {
           fields,
           topLevelFields: uniq(
-            (currentNamespaceFields['topLevelFields'] ?? []).concat(
+            (currentNamespaceFields?.topLevelFields ?? []).concat(
               topLevelFields
             )
-          ),
+          ).slice(0, MAX_FIELDS_PER_NAMESPACE),
         },
       },
     };
@@ -80,16 +97,27 @@ interface DocumentsUpdatedAction {
 export const documentsUpdated = (
   connectionInfoId: ConnectionInfo['id'],
   namespace: string,
-  documents: Array<Record<string, any>>
+  documents: Array<Record<string, unknown>>
 ): ThunkAction<
   Promise<void>,
   ConnectionNamespacesState,
-  { logger: Logger },
+  FieldStoreThunkServices,
   DocumentsUpdatedAction
 > => {
-  return async (dispatch, _getState, { logger: { mongoLogId, log } }) => {
+  return async (
+    dispatch,
+    _getState,
+    { logger: { mongoLogId, log }, getConnectionSignal }
+  ) => {
+    const signal = getConnectionSignal(connectionInfoId);
+    if (signal.aborted) {
+      return;
+    }
     try {
-      const { fields } = await parseSchema(documents);
+      const { fields } = await parseSchema(documents, { storeValues: false });
+      if (signal.aborted) {
+        return;
+      }
       dispatch({
         type: DOCUMENTS_UPDATED,
         connectionInfoId,

@@ -94,10 +94,21 @@ export function flattenFields(
   for (const field of nestedFields) {
     const fieldPathId = getFlattenedPathIdString(field.path);
 
-    const existingField = fields[fieldPathId] || {};
+    const existingField = fields[fieldPathId];
     const newField = pick(field, SCHEMA_FIELD_FIELDS);
 
-    fields[fieldPathId] = mergeFields(existingField, newField);
+    if (existingField && existingField.type === field.type) {
+      // Most fields of a page are known already, with the same type
+      fields[fieldPathId] = {
+        ...existingField,
+        count: existingField.count + field.count,
+      };
+    } else {
+      fields[fieldPathId] = mergeFields(
+        cloneDeep(existingField) ?? {},
+        newField
+      );
+    }
 
     // recursively search arrays and subdocuments
     for (const type of field.types) {
@@ -117,7 +128,8 @@ export function mergeSchema(
   fields: Record<string, SchemaFieldSubset>,
   schemaFields: SchemaField[]
 ): { fields: Record<string, SchemaFieldSubset>; topLevelFields: string[] } {
-  fields = Object.assign(Object.create(null), cloneDeep(fields));
+  // Only the fields that are merged below are copied
+  fields = Object.assign(Object.create(null), fields);
 
   const topLevelFields = [];
 
