@@ -1,7 +1,7 @@
 import React from 'react';
 import {
   useConnectionInfo,
-  useConnectionsListRef,
+  useConnectionInfoForId,
 } from '@mongodb-js/compass-connections/provider';
 import { WorkspaceTab } from '@mongodb-js/compass-components';
 import type { PluginHeaderProps } from '@mongodb-js/workspace-info';
@@ -11,10 +11,9 @@ export const WorkspaceName = 'Shell' as const;
 type PluginTitleProps = PluginHeaderProps<typeof WorkspaceName>;
 
 export function ShellPluginTitleComponent(tabProps: PluginTitleProps) {
-  const { getConnectionById } = useConnectionsListRef();
   const { id: connectionId } = useConnectionInfo();
 
-  const connectionName = getConnectionById(connectionId)?.title || '';
+  const connectionName = useConnectionInfoForId(connectionId)?.title || '';
   return (
     <WorkspaceTab
       {...tabProps}

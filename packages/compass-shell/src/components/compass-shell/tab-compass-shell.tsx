@@ -1,7 +1,7 @@
 import { connect } from 'react-redux';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  useOnTabReplace,
+  useIsActiveWorkspaceTab,
   useTabState,
 } from '@mongodb-js/compass-workspaces/provider';
 import type { EditorRef } from '@mongodb-js/compass-editor';
@@ -14,6 +14,7 @@ import {
   palette,
   rafraf,
   spacing,
+  useCurrentValueRef,
   useDarkMode,
 } from '@mongodb-js/compass-components';
 import { usePreference } from '@mongodb-js/compass-preferences-model/provider';
@@ -23,7 +24,13 @@ import type { ShellRuntime } from '../../modules/shell-runtime';
 import ShellInfoModal from '../shell-info-modal';
 import ShellHeader from '../shell-header/shell-header';
 import type { RootState } from '../../stores/store';
-import { selectRuntimeById, saveHistory } from '../../stores/store';
+import {
+  createRuntime,
+  selectRuntimeById,
+  saveHistory,
+  shellInputChanged,
+  shellOperationChanged,
+} from '../../stores/store';
 
 const compassShellStyles = css({
   display: 'flex',
@@ -31,6 +38,9 @@ const compassShellStyles = css({
   position: 'relative',
   flexDirection: 'column',
   width: '100%',
+  // Results can contain editors that measure themselves. Without this, each
+  // measurement lays out all earlier lines again.
+  '& [data-testid="shell-output"]': { contain: 'layout style' },
 });
 
 const compassShellDarkModeStyles = css(
@@ -65,12 +75,57 @@ type ShellProps = React.ComponentProps<typeof Shell>;
 
 type ShellOutputEntry = Required<ShellProps>['output'][number];
 
+const OUTPUT_INTERVAL = 16;
+
+/**
+ * Shows the first change at once and the ones that follow once per frame, because
+ * a script can print hundreds of lines in a moment
+ */
+function useBatchedOutput(
+  setOutput: (output: ShellOutputEntry[]) => void
+): (output: ShellOutputEntry[]) => void {
+  const setOutputRef = useCurrentValueRef(setOutput);
+  const pending = useRef<ShellOutputEntry[] | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout>>();
+
+  const flush = useCallback(() => {
+    timer.current = undefined;
+    if (pending.current) {
+      setOutputRef.current(pending.current);
+      pending.current = null;
+      timer.current = setTimeout(flush, OUTPUT_INTERVAL);
+    }
+  }, [setOutputRef]);
+
+  useEffect(() => {
+    return () => {
+      clearTimeout(timer.current);
+      flush();
+      clearTimeout(timer.current);
+    };
+  }, [flush]);
+
+  return useCallback(
+    (output) => {
+      pending.current = output;
+      if (timer.current === undefined) {
+        flush();
+      }
+    },
+    [flush]
+  );
+}
+
 type CompassShellProps = {
   runtime: ShellRuntime | null;
   initialHistory: string[] | null;
   onHistoryChange: (history: string[]) => void;
   initialEvaluate?: string | string[];
-  initialInput?: string;
+  input: string;
+  isOperationInProgress: boolean;
+  onStartRuntime: () => void;
+  onInputChanged: (input: string) => void;
+  onOperationChanged: (isOperationInProgress: boolean) => void;
 };
 
 function useInitialEval(
@@ -91,14 +146,20 @@ function useInitialEval(
   return initialEvalApplied ? undefined : initialEvaluate;
 }
 
-let _mongoshVersion: string | null = null;
+// Set by the build. Asking the shell for it would keep the tab empty until the
+// shell has started and connected
+let _mongoshVersion: string | null = process.env.MONGOSH_VERSION ?? null;
 
 export const CompassShell: React.FC<CompassShellProps> = ({
   runtime,
   initialHistory,
   onHistoryChange,
   initialEvaluate: _initialEvaluate,
-  initialInput,
+  input,
+  isOperationInProgress,
+  onStartRuntime,
+  onInputChanged,
+  onOperationChanged,
 }) => {
   const enableShell = usePreference('enableShell');
   const darkMode = useDarkMode();
@@ -110,20 +171,16 @@ export const CompassShell: React.FC<CompassShellProps> = ({
 
   const editorRef = useRef<EditorRef>(null);
 
-  const [isOperationInProgress, setIsOperationInProgress] = useTabState(
-    'isOperationInProgress',
-    false
-  );
+  useEffect(() => {
+    if (enableShell) onStartRuntime();
+  }, [enableShell, onStartRuntime]);
 
   const [infoModalVisible, setInfoModalVisible] = useState(false);
   const [shellOutput, setShellOutput] = useTabState<ShellOutputEntry[]>(
     'shellOutput',
     []
   );
-  const [shellInput, setShellInput] = useTabState(
-    'shellInput',
-    initialInput ?? ''
-  );
+  const onOutputChanged = useBatchedOutput(setShellOutput);
 
   const [mongoshVersion, setMongoshVersion] = useTabState(
     'mongoshVersion',
@@ -161,12 +218,6 @@ export const CompassShell: React.FC<CompassShellProps> = ({
       });
   }, [runtime, logger, mongoshVersion, setMongoshVersion]);
 
-  useOnTabReplace(() => {
-    // Never allow to replace the shell tab to avoid destroying the runtime
-    // unnecessarily
-    return false;
-  });
-
   const showInfoModal = useCallback(() => {
     setInfoModalVisible(true);
   }, []);
@@ -182,20 +233,25 @@ export const CompassShell: React.FC<CompassShellProps> = ({
   }, []);
 
   const onOperationStarted = useCallback(() => {
-    setIsOperationInProgress(true);
-  }, [setIsOperationInProgress]);
+    onOperationChanged(true);
+  }, [onOperationChanged]);
 
   const onOperationEnd = useCallback(() => {
-    setIsOperationInProgress(false);
-  }, [setIsOperationInProgress]);
+    onOperationChanged(false);
+  }, [onOperationChanged]);
+
+  const isActiveTabRef = useCurrentValueRef(useIsActiveWorkspaceTab());
 
   useEffect(() => {
     if (canRenderShell) {
       return rafraf(() => {
-        editorRef.current?.focus();
+        // Don't take the focus from the other side of a split
+        if (isActiveTabRef.current) {
+          editorRef.current?.focus();
+        }
       });
     }
-  }, [canRenderShell]);
+  }, [canRenderShell, isActiveTabRef]);
 
   if (!enableShell) {
     return (
@@ -251,10 +307,10 @@ export const CompassShell: React.FC<CompassShellProps> = ({
             maxOutputLength={1000}
             maxHistoryLength={1000}
             initialEvaluate={initialEvaluate}
-            initialText={shellInput}
-            onInputChanged={setShellInput}
+            initialText={input}
+            onInputChanged={onInputChanged}
             output={shellOutput}
-            onOutputChanged={setShellOutput}
+            onOutputChanged={onOutputChanged}
             history={initialHistory}
             onHistoryChanged={onHistoryChange}
             onOperationStarted={onOperationStarted}
@@ -273,7 +329,14 @@ export default connect(
     return {
       runtime: selectRuntimeById(state),
       initialHistory: state.history,
+      input: state.input,
+      isOperationInProgress: state.isOperationInProgress,
     };
   },
-  { onHistoryChange: saveHistory }
+  {
+    onHistoryChange: saveHistory,
+    onStartRuntime: createRuntime,
+    onInputChanged: shellInputChanged,
+    onOperationChanged: shellOperationChanged,
+  }
 )(CompassShell);

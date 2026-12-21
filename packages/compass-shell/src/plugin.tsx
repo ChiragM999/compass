@@ -9,6 +9,7 @@ import type { PreferencesAccess } from '@mongodb-js/compass-preferences-model';
 import type { TrackFunction } from '@mongodb-js/compass-telemetry';
 import { applyMiddleware, createStore } from 'redux';
 import type { ActivateHelpers } from '@mongodb-js/compass-app-registry';
+import type { WorkspacesService } from '@mongodb-js/compass-workspaces/provider';
 import {
   Themes,
   ThemeProvider,
@@ -16,8 +17,7 @@ import {
 } from '@mongodb-js/compass-components';
 import { usePreference } from '@mongodb-js/compass-preferences-model/provider';
 import reducer, {
-  createAndStoreRuntime,
-  createRuntime,
+  initialShellState,
   destroyCurrentRuntime,
   loadHistory,
 } from './stores/store';
@@ -50,6 +50,7 @@ export type ShellPluginServices = {
   dataService: DataService;
   preferences: PreferencesAccess;
   connectionInfo: ConnectionInfoRef;
+  workspaces: WorkspacesService;
 };
 
 export type ShellPluginExtraArgs = ShellPluginServices & {
@@ -62,18 +63,15 @@ export function onActivated(
   services: ShellPluginServices,
   { addCleanup, cleanup }: ActivateHelpers
 ) {
-  const { preferences, dataService, track, connectionInfo } = services;
+  const { preferences, workspaces } = services;
   const deviceId = preferences.getPreferences().telemetryDeviceId ?? 'unknown';
 
   const store = createStore(
     reducer,
     {
-      runtimeId: preferences.getPreferences().enableShell
-        ? (initialProps.runtimeId ??
-          createAndStoreRuntime(dataService, track, connectionInfo, deviceId)
-            .id)
-        : null,
-      history: null,
+      ...initialShellState,
+      runtimeId: initialProps.runtimeId ?? null,
+      input: initialProps.initialInput ?? '',
     },
     applyMiddleware(
       thunk.withExtraArgument({
@@ -90,9 +88,7 @@ export function onActivated(
 
   addCleanup(
     preferences.onPreferenceValueChanged('enableShell', (enabled) => {
-      if (enabled) {
-        store.dispatch(createRuntime());
-      } else {
+      if (!enabled) {
         store.dispatch(destroyCurrentRuntime());
       }
     })
@@ -102,13 +98,19 @@ export function onActivated(
     store.dispatch(destroyCurrentRuntime());
   }
 
+  addCleanup(
+    workspaces.onTabClose?.(() => {
+      const { input, isOperationInProgress } = store.getState();
+      return !input && !isOperationInProgress;
+    })
+  );
+  addCleanup(workspaces.onTabReplace?.(() => false));
   addCleanup(destroyRuntime);
 
-  // Trigger terminate when page unloads to kill the spawned child process
-  window.addEventListener('beforeunload', destroyRuntime);
-
+  // A canceled beforeunload must leave the runtime usable.
+  window.addEventListener('unload', destroyRuntime);
   addCleanup(() => {
-    window.removeEventListener('beforeunload', destroyRuntime);
+    window.removeEventListener('unload', destroyRuntime);
   });
 
   return { store, deactivate: cleanup };

@@ -8,6 +8,7 @@ import {
   dataServiceLocator,
   connectionInfoRefLocator,
 } from '@mongodb-js/compass-connections/provider';
+import { workspacesServiceLocator } from '@mongodb-js/compass-workspaces/provider';
 import { ShellPlugin, onActivated } from './plugin';
 import { WorkspaceName, ShellPluginTitleComponent } from './plugin-tab-title';
 
@@ -27,6 +28,7 @@ export const WorkspaceTab: WorkspacePlugin<typeof WorkspaceName> = {
       dataService: dataServiceLocator,
       connectionInfo: connectionInfoRefLocator,
       preferences: preferencesLocator,
+      workspaces: workspacesServiceLocator,
     }
   ),
   content: ShellPlugin,

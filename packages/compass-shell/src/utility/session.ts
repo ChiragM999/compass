@@ -156,7 +156,11 @@ export class ShellSession
       analytics: {
         track: ({ name, payload }) => {
           // Compass identifies the user itself
-          if (name === 'Identify') return;
+          if (
+            process.env.COMPASS_DISABLE_TELEMETRY === '1' ||
+            name === 'Identify'
+          )
+            return;
           // Prefixed to avoid collisions with Compass event names
           this.send({ meta: 'track', event: `Shell ${name}`, payload });
         },

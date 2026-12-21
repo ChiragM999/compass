@@ -10,10 +10,17 @@ import type { ShellPluginExtraArgs } from '../plugin';
  */
 export const RuntimeMap = new Map<string, ShellRuntime>();
 
+const MAX_HISTORY_LENGTH = 1000;
+let sharedHistory: string[] | undefined;
+let historyLoad: Promise<string[]> | undefined;
+let historyWrite = Promise.resolve();
+
 type State = {
   // Reference to the shell runtime stored by id
   runtimeId: string | null;
   history: string[] | null;
+  input: string;
+  isOperationInProgress: boolean;
 };
 
 type ShellPluginThunkAction<R, A extends AnyAction = AnyAction> = ThunkAction<
@@ -28,6 +35,8 @@ const ActionTypes = {
   RuntimeDestroyed: 'compass-shell/RuntimeDestroyed',
   HistoryLoaded: 'compass-shell/HistoryLoaded',
   HistorySaved: 'compass-shell/HistorySaved',
+  InputChanged: 'compass-shell/InputChanged',
+  OperationChanged: 'compass-shell/OperationChanged',
 } as const;
 
 type RuntimeCreatedAction = {
@@ -54,10 +63,22 @@ export function isAction<A extends AnyAction>(
   return action.type === type;
 }
 
-const reducer: Reducer<State, Action> = (
-  state = { runtimeId: null, history: null },
-  action
-) => {
+export function shellInputChanged(input: string) {
+  return { type: ActionTypes.InputChanged, input };
+}
+
+export function shellOperationChanged(isOperationInProgress: boolean) {
+  return { type: ActionTypes.OperationChanged, isOperationInProgress };
+}
+
+export const initialShellState: State = {
+  runtimeId: null,
+  history: null,
+  input: '',
+  isOperationInProgress: false,
+};
+
+const reducer: Reducer<State, Action> = (state = initialShellState, action) => {
   if (isAction<RuntimeCreatedAction>(action, ActionTypes.RuntimeCreated)) {
     return {
       ...state,
@@ -68,7 +89,24 @@ const reducer: Reducer<State, Action> = (
     return {
       ...state,
       runtimeId: null,
+      isOperationInProgress: false,
     };
+  }
+  if (
+    isAction<ReturnType<typeof shellInputChanged>>(
+      action,
+      ActionTypes.InputChanged
+    )
+  ) {
+    return { ...state, input: action.input };
+  }
+  if (
+    isAction<ReturnType<typeof shellOperationChanged>>(
+      action,
+      ActionTypes.OperationChanged
+    )
+  ) {
+    return { ...state, isOperationInProgress: action.isOperationInProgress };
   }
   if (isAction<HistoryLoadedAction>(action, ActionTypes.HistoryLoaded)) {
     return {
@@ -143,18 +181,40 @@ export function loadHistory(): ShellPluginThunkAction<
   HistoryLoadedAction
 > {
   return async (dispatch, _getState, { historyStorage }) => {
-    const history = await historyStorage.load();
-    dispatch({ type: ActionTypes.HistoryLoaded, history });
+    if (!sharedHistory) {
+      historyLoad ??= historyStorage.load().finally(() => {
+        historyLoad = undefined;
+      });
+      const loaded = await historyLoad;
+      sharedHistory ??= loaded;
+    }
+    dispatch({ type: ActionTypes.HistoryLoaded, history: sharedHistory });
   };
 }
 
 export function saveHistory(
   newHistory: string[]
 ): ShellPluginThunkAction<void, HistorySavedAction> {
-  return (dispatch, _getState, { historyStorage }) => {
-    void historyStorage.save(newHistory).catch(() => {
-      // ignore saving errors
-    });
+  return (dispatch, getState, { historyStorage }) => {
+    const previous = getState().history ?? [];
+    const [entry] = newHistory;
+    if (
+      entry !== undefined &&
+      (newHistory.length > previous.length ||
+        newHistory.some((command, index) => command !== previous[index]))
+    ) {
+      // The REPL reports its local snapshot after prepending one sanitized entry.
+      const history = [entry, ...(sharedHistory ?? previous)].slice(
+        0,
+        MAX_HISTORY_LENGTH
+      );
+      sharedHistory = history;
+      historyWrite = historyWrite
+        .then(() => historyStorage.save(history))
+        .catch(() => {
+          // ignore saving errors
+        });
+    }
     dispatch({ type: ActionTypes.HistorySaved, history: newHistory });
   };
 }

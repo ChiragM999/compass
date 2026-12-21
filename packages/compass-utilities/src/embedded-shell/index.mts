@@ -12,9 +12,16 @@ export const name = 'embedded-shell';
 // The worker loads this file itself, so it has to exist on disk outside the
 // asar archive (it is unpacked when Compass is packaged)
 function resolveWorkerRuntimePath(): string {
-  return createRequire(import.meta.url)
-    .resolve('@mongosh/node-runtime-worker-thread/worker-runtime')
-    .replace(/\.asar(?!\.unpacked)/, '.asar.unpacked');
+  const { resolve } = createRequire(import.meta.url);
+  let file: string;
+  try {
+    // compass/shell-worker/build.js puts a build without the TypeScript
+    // compiler next to this file
+    file = resolve('./shell-worker/worker-runtime.js');
+  } catch {
+    file = resolve('@mongosh/node-runtime-worker-thread/worker-runtime');
+  }
+  return file.replace(/\.asar(?!\.unpacked)/, '.asar.unpacked');
 }
 
 export function main(parentPort: UtilityParentPort): Disposable {
