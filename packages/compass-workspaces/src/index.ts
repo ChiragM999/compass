@@ -37,8 +37,10 @@ import workspacesReducer, {
   updateCollectionInfo,
   loadSavedWorkspaces,
   beforeUnloading,
+  confirmDisconnecting,
 } from './stores/workspaces';
 import type { OpenWorkspaceOptions } from './stores/workspaces';
+import { clearDisconnectedCollectionHistory } from './stores/collection-navigation';
 
 export type WorkspacesServices = {
   globalAppRegistry: AppRegistry;
@@ -65,8 +67,13 @@ export function configureStore(
     {
       tabs: initialTabs,
       activeTabId: initialTabs[initialTabs.length - 1]?.id ?? null,
+      activeGroup: 0,
+      activeTabIdByGroup: [initialTabs.at(-1)?.id ?? null, null],
+      previousActiveTabId: null,
+      split: null,
       collectionInfo: {},
       databaseInfo: {},
+      closedTabs: [],
     },
     applyMiddleware(
       thunk.withExtraArgument(services),
@@ -79,7 +86,9 @@ export function configureStore(
 
 type WorkspacesPluginProps = React.ComponentProps<typeof Workspaces> & {
   initialWorkspaceTabs?: OpenWorkspaceOptions[] | null;
-  onBeforeUnloadCallbackRequest?: (canCloseCallback: () => boolean) => void;
+  onBeforeUnloadCallbackRequest?: (
+    canCloseCallback: () => boolean
+  ) => void | (() => void);
 };
 
 export function activateWorkspacePlugin(
@@ -116,7 +125,7 @@ export function activateWorkspacePlugin(
   ) => {
     on(instance, 'change:collections._id', (collection: Collection) => {
       const { _id: from } = collection.previousAttributes();
-      store.dispatch(collectionRenamed(from, collection.ns));
+      store.dispatch(collectionRenamed(connectionId, from, collection.ns));
     });
 
     on(
@@ -147,11 +156,11 @@ export function activateWorkspacePlugin(
     );
 
     on(instance, 'remove:collections', (collection: Collection) => {
-      store.dispatch(collectionRemoved(collection.ns));
+      store.dispatch(collectionRemoved(connectionId, collection.ns));
     });
 
     on(instance, 'remove:databases', (database: Database) => {
-      store.dispatch(databaseRemoved(database.name));
+      store.dispatch(databaseRemoved(connectionId, database.name));
     });
   };
 
@@ -174,13 +183,23 @@ export function activateWorkspacePlugin(
     connections,
     'disconnected',
     function (connectionId: ConnectionInfo['id']) {
+      clearDisconnectedCollectionHistory(connectionId);
       store.dispatch(connectionDisconnected(connectionId));
     }
   );
 
-  onBeforeUnloadCallbackRequest?.(() => {
+  addCleanup(
+    connections.addBeforeDisconnectHandler?.((connectionId) => {
+      return store.dispatch(confirmDisconnecting(connectionId));
+    })
+  );
+
+  const cleanupBeforeUnload = onBeforeUnloadCallbackRequest?.(() => {
     return store.dispatch(beforeUnloading());
   });
+  if (cleanupBeforeUnload) {
+    addCleanup(cleanupBeforeUnload);
+  }
 
   return {
     store,

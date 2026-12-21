@@ -97,15 +97,17 @@ export const WorkspaceTabStateProvider = ({
   );
 };
 
+export function useOptionalWorkspaceTabId() {
+  const tabId = useContext(WorkspaceTabIdContext);
+  return tabId || (process.env.NODE_ENV === 'test' ? 'test-tab-id' : null);
+}
+
 export function useWorkspaceTabId() {
-  let tabId = useContext(WorkspaceTabIdContext);
+  const tabId = useOptionalWorkspaceTabId();
   if (!tabId) {
-    if (process.env.NODE_ENV !== 'test') {
-      throw new Error(
-        'Trying to get tab id from React context, but getting `null`. Are you using workspace scoped hooks outside of workspace tab React rendering tree?'
-      );
-    }
-    tabId = 'test-tab-id';
+    throw new Error(
+      'Trying to get tab id from React context, but getting `null`. Are you using workspace scoped hooks outside of workspace tab React rendering tree?'
+    );
   }
   return tabId;
 }

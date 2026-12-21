@@ -11,6 +11,30 @@ import {
   useIsTopLevelProvider,
 } from './react-context';
 
+type Listener = (...args: any) => any;
+
+type ListenerEmitter = {
+  on(evt: string, fn: Listener): any;
+  removeListener(evt: string, fn: Listener): any;
+};
+
+// Plugins that live as long as the window subscribe to every connection. A
+// strong reference here would keep each closed connection in memory. The emitter
+// itself holds the listener, so it exists for as long as it has to be removed.
+// This is not inlined because the closure would share the scope of `on`
+function removeListenerLater(
+  emitterRef: WeakRef<ListenerEmitter>,
+  evt: string,
+  fnRef: WeakRef<Listener>
+) {
+  return () => {
+    const fn = fnRef.deref();
+    if (fn) {
+      emitterRef.deref()?.removeListener(evt, fn);
+    }
+  };
+}
+
 class ActivateHelpersImpl {
   private cleanupFns = new Set<() => void>();
 
@@ -37,19 +61,12 @@ class ActivateHelpersImpl {
    * will be added to the cleanup set and will be cleaned up when `cleanup` is
    * called
    */
-  on = (
-    emitter: {
-      on(evt: string, fn: (...args: any) => any): any;
-      removeListener(evt: string, fn: (...args: any) => any): any;
-    },
-    evt: string,
-    fn: (...args: any) => any
-  ) => {
+  on = (emitter: ListenerEmitter, evt: string, fn: Listener) => {
     const voidFn = (...args: any) => void fn(...args);
     emitter.on(evt, voidFn);
-    this.addCleanup(() => {
-      emitter.removeListener(evt, voidFn);
-    });
+    this.addCleanup(
+      removeListenerLater(new WeakRef(emitter), evt, new WeakRef(voidFn))
+    );
   };
 
   /**

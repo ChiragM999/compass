@@ -62,6 +62,196 @@ describe('tabs behavior', function () {
     closeAllOtherTabs,
   } = workspacesSlice;
 
+  it('keeps an explicit empty split until merged or filled', async function () {
+    const store = configureStore();
+    openTabs(store, { a: ['a.one'] });
+    const first = store.getState().activeTabId;
+    const { toggleSplit, selectSide, setSplitRatio } = workspacesSlice;
+    store.dispatch(toggleSplit());
+    store.dispatch(selectSide('left'));
+    expect(store.getState().activeTabId).to.equal(first);
+    store.dispatch(selectSide('right'));
+    store.dispatch(setSplitRatio(0.6));
+    expect(store.getState().activeTabIdByGroup).to.deep.equal([first, null]);
+    expect(store.getState().activeTabId).to.equal(null);
+    expect(store.getState().activeGroup).to.equal(1);
+    store.dispatch(toggleSplit());
+    expect(store.getState().activeTabId).to.equal(first);
+    expect(store.getState().split).to.equal(null);
+    store.dispatch(toggleSplit());
+    store.dispatch(
+      openWorkspace({
+        type: 'Collection',
+        namespace: 'a.one',
+        connectionId: 'a',
+      })
+    );
+    expect(store.getState().tabs.map((t) => t.group)).to.have.members([0, 1]);
+    expect(getActiveTab(store.getState())?.group).to.equal(1);
+    await store.dispatch(
+      closeTab(workspacesSlice.getActiveTabIndex(store.getState()))
+    );
+    expect(store.getState().split).to.equal(null);
+    expect(store.getState().activeTabId).to.equal(first);
+    store.dispatch(toggleSplit());
+    store.dispatch(openTabFromCurrent());
+    expect(getActiveTab(store.getState())?.group).to.equal(1);
+    expect(store.getState().tabs).to.have.length(2);
+  });
+
+  describe('REVIEW 12c: focused empty group', function () {
+    function emptyRightWithTwoLeft() {
+      const store = configureStore();
+      openTabs(store, { a: ['a.one'] });
+      const { toggleSplit, selectSide } = workspacesSlice;
+      store.dispatch(toggleSplit());
+      store.dispatch(selectSide('left'));
+      store.dispatch(
+        openWorkspace(
+          { type: 'Collection', namespace: 'b.two', connectionId: 'b' },
+          { newTab: true }
+        )
+      );
+      store.dispatch(selectSide('right'));
+      const s = store.getState();
+      expect(s.split?.emptyGroup).to.equal(1);
+      expect(s.activeGroup).to.equal(1);
+      expect(s.activeTabId).to.equal(null);
+      expect(s.tabs.filter((t) => t.group === 0)).to.have.length(2);
+      return store;
+    }
+
+    it('keeps focus in the empty group when a background left tab is closed', async function () {
+      const store = emptyRightWithTwoLeft();
+      // Click X on the non-selected left tab
+      const s = store.getState();
+      const leftSelected = s.activeTabIdByGroup[0];
+      const other = s.tabs.findIndex(
+        (t) => t.group === 0 && t.id !== leftSelected
+      );
+      await store.dispatch(closeTab(other));
+      expect(store.getState().split?.emptyGroup).to.equal(1);
+      expect(store.getState().activeGroup).to.equal(1);
+      expect(store.getState().activeTabId).to.equal(null);
+    });
+
+    it('keeps focus in the empty group when a left tab connection disconnects', function () {
+      const store = emptyRightWithTwoLeft();
+      store.dispatch(connectionDisconnected('a'));
+      expect(store.getState().split?.emptyGroup).to.equal(1);
+      expect(store.getState().activeGroup).to.equal(1);
+      expect(store.getState().activeTabId).to.equal(null);
+    });
+
+    it('keeps focus in the empty group when a left collection is dropped', function () {
+      const store = emptyRightWithTwoLeft();
+      store.dispatch(collectionRemoved('a', 'a.one'));
+      expect(store.getState().split?.emptyGroup).to.equal(1);
+      expect(store.getState().activeGroup).to.equal(1);
+      expect(store.getState().activeTabId).to.equal(null);
+    });
+
+    it('opens the next sidebar click in the empty group after a background close', async function () {
+      const store = emptyRightWithTwoLeft();
+      const s = store.getState();
+      const leftSelected = s.activeTabIdByGroup[0];
+      const other = s.tabs.findIndex(
+        (t) => t.group === 0 && t.id !== leftSelected
+      );
+      await store.dispatch(closeTab(other));
+      store.dispatch(
+        openWorkspace({
+          type: 'Collection',
+          namespace: 'b.three',
+          connectionId: 'b',
+        })
+      );
+      // Expected: b.three opens in the empty right group, b.two survives
+      expect(store.getState().tabs.map((t) => ('namespace' in t ? t.namespace : null))).to.include('b.two');
+      expect(getActiveTab(store.getState())?.group).to.equal(1);
+    });
+  });
+
+  it('keeps the surviving group selected through disconnect and close all', function () {
+    const store = configureStore();
+    openTabs(store, { a: ['a.one', 'a.two'], b: ['b.one'] });
+    store.dispatch(workspacesSlice.toggleSplit());
+    store.dispatch(duplicateTab(2));
+    const right = store.getState().activeTabId;
+    expect(getActiveTab(store.getState())?.group).to.equal(1);
+    store.dispatch(workspacesSlice.selectSide('left'));
+    store.dispatch(connectionDisconnected('a'));
+    expect(store.getState().split).to.equal(null);
+    expect(store.getState().activeGroup).to.equal(0);
+    expect(store.getState().activeTabId).to.equal(right);
+    expect(store.getState().activeTabIdByGroup).to.deep.equal([right, null]);
+    store.dispatch(connectionDisconnected('b'));
+    expect(store.getState().tabs).to.be.empty;
+    expect(store.getState().activeTabId).to.equal(null);
+    expect(store.getState().activeTabIdByGroup).to.deep.equal([null, null]);
+  });
+
+  it('reopens a closed tab in the newly focused group', async function () {
+    const store = configureStore();
+    openTabs(store);
+    store.dispatch(openWorkspace({ type: 'My Queries' }, { newTab: true }));
+    store.dispatch(workspacesSlice.splitTab(2, 'right'));
+    await store.dispatch(closeTab(3));
+    store.dispatch(workspacesSlice.selectSide('right'));
+    store.dispatch(workspacesSlice.reopenClosedTab());
+    const state = store.getState();
+    expect(getActiveTab(state)?.type).to.equal('My Queries');
+    expect(getActiveTab(state)?.group).to.equal(1);
+    expect(state.activeTabIdByGroup[1]).to.equal(state.activeTabId);
+  });
+
+  it('restores to group one without changing the selected workspace', function () {
+    const store = configureStore();
+    openTabs(store);
+    const active = store.getState().activeTabId;
+    store.dispatch({
+      type: workspacesSlice.WorkspacesActions.RestoreWorkspaces,
+      tabs: [{ type: 'My Queries' }, { type: 'Welcome' }],
+    });
+    expect(store.getState().tabs).to.have.length(5);
+    expect(store.getState().tabs.every((tab) => tab.group === 0)).to.be.true;
+    expect(store.getState().activeTabIdByGroup).to.deep.equal([active, null]);
+  });
+
+  it('cycles in strip order and merges left before right', function () {
+    const store = configureStore();
+    openTabs(store);
+    const [a, b, c] = store.getState().tabs;
+    store.dispatch(selectTab(1));
+    store.dispatch(workspacesSlice.toggleSplit());
+    expect(store.getState().activeTabIdByGroup).to.deep.equal([c.id, b.id]);
+    store.dispatch(selectNextTab());
+    expect(store.getState().activeTabId).to.equal(b.id);
+    store.dispatch(workspacesSlice.selectSide('left'));
+    store.dispatch(selectNextTab());
+    expect(store.getState().activeTabId).to.equal(a.id);
+    store.dispatch(selectPrevTab());
+    expect(store.getState().activeTabId).to.equal(c.id);
+    store.dispatch(workspacesSlice.endSplit());
+    expect(store.getState().tabs.map((t) => t.id)).to.deep.equal([
+      a.id,
+      c.id,
+      b.id,
+    ]);
+    expect(store.getState().tabs.every((t) => t.group === 0)).to.be.true;
+  });
+  it('opens in the focused group, moves tabs and collapses an empty group', async function () {
+    const store = configureStore();
+    openTabs(store);
+    store.dispatch(workspacesSlice.toggleSplit());
+    store.dispatch(openWorkspace({ type: 'My Queries' }, { newTab: true }));
+    expect(getActiveTab(store.getState())?.group).to.equal(1);
+    store.dispatch(workspacesSlice.splitTab(3, 'left'));
+    expect(getActiveTab(store.getState())?.group).to.equal(0);
+    await store.dispatch(closeTab(2));
+    expect(store.getState().split).to.equal(null);
+    expect(store.getState().tabs.every((t) => t.group === 0)).to.be.true;
+  });
   describe('openWorkspace', function () {
     it('should open a tab and make it active', function () {
       const store = configureStore();
@@ -288,7 +478,7 @@ describe('tabs behavior', function () {
       const store = configureStore();
       openTabs(store);
       const state = store.getState();
-      store.dispatch(collectionRenamed('foo.bar', 'foo.buz'));
+      store.dispatch(collectionRenamed('connection1', 'foo.bar', 'foo.buz'));
       expect(store.getState()).to.eq(state);
     });
 
@@ -300,7 +490,9 @@ describe('tabs behavior', function () {
         .tabs.find(
           (tab) => tab.type === 'Collection' && tab.namespace === 'test.foo'
         );
-      store.dispatch(collectionRenamed('test.foo', 'test.new-foo'));
+      store.dispatch(
+        collectionRenamed('connection1', 'test.foo', 'test.new-foo')
+      );
       const state = store.getState();
       expect(
         state.tabs.find(
@@ -320,14 +512,14 @@ describe('tabs behavior', function () {
       const store = configureStore();
       openTabs(store);
       const state = store.getState();
-      store.dispatch(collectionRenamed('foo.bar', 'foo.buz'));
+      store.dispatch(collectionRenamed('connection1', 'foo.bar', 'foo.buz'));
       expect(store.getState()).to.eq(state);
     });
 
     it('should remove all tabs with matching namespace', function () {
       const store = configureStore();
       openTabs(store);
-      store.dispatch(collectionRemoved('test.foo'));
+      store.dispatch(collectionRemoved('connection1', 'test.foo'));
       const state = store.getState();
       expect(state).to.have.property('tabs').have.lengthOf(2);
       expect(
@@ -344,7 +536,7 @@ describe('tabs behavior', function () {
       openTabs(store);
       const state = store.getState();
 
-      store.dispatch(databaseRemoved('blah'));
+      store.dispatch(databaseRemoved('connection1', 'blah'));
       expect(store.getState()).to.eq(state);
     });
 
@@ -360,7 +552,7 @@ describe('tabs behavior', function () {
       );
       store.dispatch(openWorkspace({ type: 'My Queries' }));
       const myQueriesTab = workspacesSlice.getActiveTab(store.getState());
-      store.dispatch(databaseRemoved('test'));
+      store.dispatch(databaseRemoved('connection1', 'test'));
       const state = store.getState();
       expect(state).to.have.property('tabs').have.lengthOf(1);
       expect(state).to.have.property('tabs').deep.eq([myQueriesTab]);
@@ -369,7 +561,7 @@ describe('tabs behavior', function () {
     it('should remove all tabs completely if all of them match namespace', function () {
       const store = configureStore();
       openTabs(store);
-      store.dispatch(databaseRemoved('test'));
+      store.dispatch(databaseRemoved('connection1', 'test'));
       const state = store.getState();
       expect(state).to.have.property('tabs').have.lengthOf(0);
       expect(state).to.have.property('tabs').deep.eq([]);
@@ -546,18 +738,25 @@ describe('_bulkTabsClose', function () {
     const { tabs, activeTabId } = _bulkTabsClose({
       state: {
         tabs: [
-          { type: 'Databases', connectionId: 'abc', id: 'abc_dbs' },
-          { type: 'Databases', connectionId: 'bcd', id: 'bcd_dbs' },
-          { type: 'My Queries', id: 'active' },
+          { group: 0, type: 'Databases', connectionId: 'abc', id: 'abc_dbs' },
+          { group: 0, type: 'Databases', connectionId: 'bcd', id: 'bcd_dbs' },
+          { group: 0, type: 'My Queries', id: 'active' },
         ],
         activeTabId: 'active',
+        previousActiveTabId: null,
+        split: null,
+        activeGroup: 0,
+        activeTabIdByGroup: [null, null],
         collectionInfo: {},
         databaseInfo: {},
+        closedTabs: [],
       },
       isToBeClosed: (tab: WorkspaceTab) => tab.type === 'Databases',
     });
 
-    expect(tabs).to.deep.equal([{ type: 'My Queries', id: 'active' }]);
+    expect(tabs).to.deep.equal([
+      { group: 0, type: 'My Queries', id: 'active' },
+    ]);
     expect(activeTabId).to.equal('active');
   });
 
@@ -566,31 +765,38 @@ describe('_bulkTabsClose', function () {
       state: {
         tabs: [
           {
+            group: 0,
             type: 'Collections',
             connectionId: 'abc',
             id: 'abc_db_collections',
             namespace: 'db',
           },
-          { type: 'My Queries', id: 'active' },
-          { type: 'Databases', connectionId: 'abc', id: 'next_tab' },
-          { type: 'Databases', connectionId: 'bcd', id: 'bcd_dbs' },
+          { group: 0, type: 'My Queries', id: 'active' },
+          { group: 0, type: 'Databases', connectionId: 'abc', id: 'next_tab' },
+          { group: 0, type: 'Databases', connectionId: 'bcd', id: 'bcd_dbs' },
         ],
         activeTabId: 'active',
+        previousActiveTabId: null,
+        split: null,
+        activeGroup: 0,
+        activeTabIdByGroup: [null, null],
         collectionInfo: {},
         databaseInfo: {},
+        closedTabs: [],
       },
       isToBeClosed: (tab: WorkspaceTab) => tab.type === 'My Queries',
     });
 
     expect(tabs).to.deep.equal([
       {
+        group: 0,
         type: 'Collections',
         connectionId: 'abc',
         id: 'abc_db_collections',
         namespace: 'db',
       },
-      { type: 'Databases', connectionId: 'abc', id: 'next_tab' },
-      { type: 'Databases', connectionId: 'bcd', id: 'bcd_dbs' },
+      { group: 0, type: 'Databases', connectionId: 'abc', id: 'next_tab' },
+      { group: 0, type: 'Databases', connectionId: 'bcd', id: 'bcd_dbs' },
     ]);
     expect(activeTabId).to.equal('next_tab');
   });
@@ -600,30 +806,37 @@ describe('_bulkTabsClose', function () {
       state: {
         tabs: [
           {
+            group: 0,
             type: 'Collections',
             connectionId: 'abc',
             id: 'abc_db_collections',
             namespace: 'db',
           },
-          { type: 'My Queries', id: 'last_remaining' },
-          { type: 'Databases', connectionId: 'abc', id: 'active' },
-          { type: 'Databases', connectionId: 'bcd', id: 'bcd_dbs' },
+          { group: 0, type: 'My Queries', id: 'last_remaining' },
+          { group: 0, type: 'Databases', connectionId: 'abc', id: 'active' },
+          { group: 0, type: 'Databases', connectionId: 'bcd', id: 'bcd_dbs' },
         ],
         activeTabId: 'active',
+        previousActiveTabId: null,
+        split: null,
+        activeGroup: 0,
+        activeTabIdByGroup: [null, null],
         collectionInfo: {},
         databaseInfo: {},
+        closedTabs: [],
       },
       isToBeClosed: (tab: WorkspaceTab) => tab.type === 'Databases',
     });
 
     expect(tabs).to.deep.equal([
       {
+        group: 0,
         type: 'Collections',
         connectionId: 'abc',
         id: 'abc_db_collections',
         namespace: 'db',
       },
-      { type: 'My Queries', id: 'last_remaining' },
+      { group: 0, type: 'My Queries', id: 'last_remaining' },
     ]);
     expect(activeTabId).to.equal('last_remaining');
   });
@@ -632,13 +845,18 @@ describe('_bulkTabsClose', function () {
     const { tabs, activeTabId } = _bulkTabsClose({
       state: {
         tabs: [
-          { type: 'My Queries', id: 'queries' },
-          { type: 'Databases', connectionId: 'abc', id: 'abc_dbs' },
-          { type: 'Databases', connectionId: 'bcd', id: 'bcd_dbs' },
+          { group: 0, type: 'My Queries', id: 'queries' },
+          { group: 0, type: 'Databases', connectionId: 'abc', id: 'abc_dbs' },
+          { group: 0, type: 'Databases', connectionId: 'bcd', id: 'bcd_dbs' },
         ],
         activeTabId: 'active',
+        previousActiveTabId: null,
+        split: null,
+        activeGroup: 0,
+        activeTabIdByGroup: [null, null],
         collectionInfo: {},
         databaseInfo: {},
+        closedTabs: [],
       },
       isToBeClosed: () => true,
     });

@@ -1,11 +1,12 @@
-import React, { useContext, useRef } from 'react';
+import React, { useContext, useMemo, useSyncExternalStore } from 'react';
 import { createServiceLocator } from '@mongodb-js/compass-app-registry';
 import type {
   CollectionSubtab,
   WorkspaceTab,
 } from '@mongodb-js/workspace-info';
 import { useInitialValue } from '@mongodb-js/compass-components';
-import { useSelector, useStore } from './stores/context';
+import { shallowEqual } from 'react-redux';
+import { useStore } from './stores/context';
 import type { TabOptions, OpenWorkspaceOptions } from './stores/workspaces';
 import {
   collectionSubtabSelected,
@@ -25,15 +26,11 @@ function useWorkspacesStore() {
   }
 }
 
-function useActiveWorkspaceSelector() {
-  return useSelector(getActiveTab);
-}
-
-const kSelector = Symbol('useActiveWorkspaceSelector');
-
 export type WorkspacesService = {
+  /** Notify consumers when an injected service replaces its active tab. */
+  subscribe?: (callback: () => void) => () => void;
   /**
-   * Get current active workspace tab
+   * Injected getters may return fresh, shallow-equal copies of the active tab.
    */
   getActiveWorkspace(this: void): WorkspaceTab | null;
   /**
@@ -185,16 +182,6 @@ export type WorkspacesService = {
   onTabReplace?: (handler: WorkspaceDestroyHandler) => () => void;
 };
 
-// Separate type to avoid exposing internal prop in exported types
-type WorkspacesServiceImpl = WorkspacesService & {
-  /**
-   * useActiveWorkspace hook, exposed through the service interface so that it
-   * can be mocked in the test environment
-   * @internal
-   */
-  [kSelector]?: typeof useActiveWorkspaceSelector | undefined;
-};
-
 const throwIfNotTestEnv = () => {
   if (process.env.NODE_ENV !== 'test') {
     throw new Error(
@@ -217,119 +204,151 @@ const noopWorkspacesService = {
   openCollectionWorkspaceSubtab: throwIfNotTestEnv,
   openCollectionWorkspace: throwIfNotTestEnv,
   openEditViewWorkspace: throwIfNotTestEnv,
-  [kSelector]() {
-    throwIfNotTestEnv();
-    return null;
-  },
 };
 
-const WorkspacesServiceContext = React.createContext<WorkspacesServiceImpl>(
+type WorkspaceSubscriptions = {
+  subscribe: (callback: () => void) => () => void;
+  getActiveWorkspace: () => WorkspaceTab | null;
+  getVisibleTabsKey: () => string | undefined;
+};
+
+const WorkspacesServiceContext = React.createContext<WorkspacesService>(
   noopWorkspacesService
 );
+const WorkspaceSubscriptionsContext =
+  React.createContext<WorkspaceSubscriptions | null>(null);
+
+function createWorkspacesService(
+  store: ReturnType<typeof useStore>
+): WorkspacesService {
+  return {
+    getActiveWorkspace: () => {
+      return getActiveTab(store.getState());
+    },
+    openMyQueriesWorkspace: (tabOptions) => {
+      return void store.dispatch(
+        openWorkspaceAction({ type: 'My Queries' }, tabOptions)
+      );
+    },
+    openDataModelingWorkspace: (options = {}) => {
+      return void store.dispatch(
+        openWorkspaceAction(
+          { type: 'Data Modeling' },
+          {
+            // Data Modeling tab is a special case, we want to open it
+            // in a new tab by default to make it easier for users to create / open new
+            // diagrams
+            newTab: options.newTab ?? true,
+          }
+        )
+      );
+    },
+    openShellWorkspace(connectionId, options = {}) {
+      const { newTab, ...workspaceOptions } = options;
+      return void store.dispatch(
+        openWorkspaceAction(
+          { type: 'Shell', connectionId, ...workspaceOptions },
+          { newTab }
+        )
+      );
+    },
+    openDatabasesWorkspace: (connectionId, tabOptions) => {
+      return void store.dispatch(
+        openWorkspaceAction({ type: 'Databases', connectionId }, tabOptions)
+      );
+    },
+    openPerformanceWorkspace: (connectionId, tabOptions) => {
+      return void store.dispatch(
+        openWorkspaceAction({ type: 'Performance', connectionId }, tabOptions)
+      );
+    },
+    openCollectionsWorkspace: (connectionId, namespace, tabOptions) => {
+      return void store.dispatch(
+        openWorkspaceAction(
+          { type: 'Collections', connectionId, namespace },
+          tabOptions
+        )
+      );
+    },
+    openCollectionWorkspace: (connectionId, namespace, options) => {
+      const { newTab, splitView, ...collectionOptions } = options ?? {};
+      return void store.dispatch(
+        openWorkspaceAction(
+          {
+            type: 'Collection',
+            connectionId,
+            namespace,
+            ...collectionOptions,
+          },
+          { newTab, splitView }
+        )
+      );
+    },
+    openCollectionWorkspaceSubtab(tabId, subtab) {
+      store.dispatch(collectionSubtabSelected(tabId, subtab));
+    },
+    openEditViewWorkspace: (connectionId, viewNamespace, options) => {
+      const { newTab, sourceName, sourcePipeline } = options ?? {};
+      return void store.dispatch(
+        openWorkspaceAction(
+          {
+            type: 'Collection',
+            connectionId,
+            namespace: sourceName,
+            initialPipeline: sourcePipeline,
+            editViewName: viewNamespace,
+          },
+          { newTab }
+        )
+      );
+    },
+  };
+}
+
+function StoreWorkspacesServiceProvider({
+  children,
+}: {
+  children?: React.ReactNode;
+}) {
+  const store = useWorkspacesStore();
+  const service = useMemo(() => createWorkspacesService(store), [store]);
+  const subscriptions = useMemo<WorkspaceSubscriptions>(
+    () => ({
+      subscribe: store.subscribe,
+      getActiveWorkspace: service.getActiveWorkspace,
+      getVisibleTabsKey() {
+        const { activeTabId, split, activeTabIdByGroup } = store.getState();
+        return split
+          ? [...activeTabIdByGroup].sort().join()
+          : activeTabId ?? undefined;
+      },
+    }),
+    [store, service]
+  );
+  return (
+    <WorkspaceSubscriptionsContext.Provider value={subscriptions}>
+      <WorkspacesServiceContext.Provider value={service}>
+        {children}
+      </WorkspacesServiceContext.Provider>
+    </WorkspaceSubscriptionsContext.Provider>
+  );
+}
 
 export const WorkspacesServiceProvider: React.FunctionComponent<{
   value?: WorkspacesService;
   children?: React.ReactNode;
 }> = ({ value, children }) => {
-  // We're breaking React rules of hooks here, but this is unavoidable to allow
-  // for testing components using this service. In reality this will never be a
-  // conditional call to hooks: either the tests will be providing a mock
-  // service for all renders, or not and we will call hooks that are setting up
-  // the service from actual store
-  /* eslint-disable react-hooks/rules-of-hooks */
-  value ??= (() => {
-    const store = useWorkspacesStore();
-    const service = useRef<WorkspacesServiceImpl>({
-      getActiveWorkspace: () => {
-        return getActiveTab(store.getState());
-      },
-      openMyQueriesWorkspace: (tabOptions) => {
-        return void store.dispatch(
-          openWorkspaceAction({ type: 'My Queries' }, tabOptions)
-        );
-      },
-      openDataModelingWorkspace: (options = {}) => {
-        return void store.dispatch(
-          openWorkspaceAction(
-            { type: 'Data Modeling' },
-            {
-              // Data Modeling tab is a special case, we want to open it
-              // in a new tab by default to make it easier for users to create / open new
-              // diagrams
-              newTab: options.newTab ?? true,
-            }
-          )
-        );
-      },
-      openShellWorkspace(connectionId, options = {}) {
-        const { newTab, ...workspaceOptions } = options;
-        return void store.dispatch(
-          openWorkspaceAction(
-            { type: 'Shell', connectionId, ...workspaceOptions },
-            { newTab }
-          )
-        );
-      },
-      openDatabasesWorkspace: (connectionId, tabOptions) => {
-        return void store.dispatch(
-          openWorkspaceAction({ type: 'Databases', connectionId }, tabOptions)
-        );
-      },
-      openPerformanceWorkspace: (connectionId, tabOptions) => {
-        return void store.dispatch(
-          openWorkspaceAction({ type: 'Performance', connectionId }, tabOptions)
-        );
-      },
-      openCollectionsWorkspace: (connectionId, namespace, tabOptions) => {
-        return void store.dispatch(
-          openWorkspaceAction(
-            { type: 'Collections', connectionId, namespace },
-            tabOptions
-          )
-        );
-      },
-      openCollectionWorkspace: (connectionId, namespace, options) => {
-        const { newTab, ...collectionOptions } = options ?? {};
-        return void store.dispatch(
-          openWorkspaceAction(
-            {
-              type: 'Collection',
-              connectionId,
-              namespace,
-              ...collectionOptions,
-            },
-            { newTab }
-          )
-        );
-      },
-      openCollectionWorkspaceSubtab(tabId, subtab) {
-        store.dispatch(collectionSubtabSelected(tabId, subtab));
-      },
-      openEditViewWorkspace: (connectionId, viewNamespace, options) => {
-        const { newTab, sourceName, sourcePipeline } = options ?? {};
-        return void store.dispatch(
-          openWorkspaceAction(
-            {
-              type: 'Collection',
-              connectionId,
-              namespace: sourceName,
-              initialPipeline: sourcePipeline,
-              editViewName: viewNamespace,
-            },
-            { newTab }
-          )
-        );
-      },
-      [kSelector]: useActiveWorkspaceSelector,
-    });
-    return service.current;
-  })();
-  /* eslint-enable react-hooks/rules-of-hooks */
-
+  if (value) {
+    return (
+      <WorkspaceSubscriptionsContext.Provider value={null}>
+        <WorkspacesServiceContext.Provider value={value}>
+          {children}
+        </WorkspacesServiceContext.Provider>
+      </WorkspaceSubscriptionsContext.Provider>
+    );
+  }
   return (
-    <WorkspacesServiceContext.Provider value={value}>
-      {children}
-    </WorkspacesServiceContext.Provider>
+    <StoreWorkspacesServiceProvider>{children}</StoreWorkspacesServiceProvider>
   );
 };
 
@@ -370,18 +389,61 @@ export function useOpenWorkspace() {
   return openFns;
 }
 
+function subscribeToNoStore() {
+  return () => {};
+}
+
+function getEmptyVisibleTabsKey() {
+  return undefined;
+}
+
 export function useActiveWorkspace() {
-  const service = useWorkspacesService();
-  // We call useSelector to create a subscription to the state update ...
-  service[kSelector]?.();
-  // ... but return the value from the service so that it can be mocked in tests
-  // if needed
-  return service.getActiveWorkspace();
+  const service = useContext(WorkspacesServiceContext);
+  const subscriptions = useContext(WorkspaceSubscriptionsContext);
+  const getSnapshot = useMemo(() => {
+    if (subscriptions) return subscriptions.getActiveWorkspace;
+    let cached: WorkspaceTab | null = null;
+    return () => {
+      const next = service.getActiveWorkspace();
+      if (!shallowEqual(next, cached)) cached = next;
+      return cached;
+    };
+  }, [subscriptions, service]);
+  return useSyncExternalStore(
+    subscriptions?.subscribe ?? service.subscribe ?? subscribeToNoStore,
+    getSnapshot,
+    getSnapshot
+  );
+}
+
+/**
+ * Returns a key that changes when other tabs become visible, but not when only
+ * the other side of a split becomes active. Undefined if there are no tabs.
+ */
+export function useVisibleWorkspaceTabsKey(): string | undefined {
+  const subscriptions = useContext(WorkspaceSubscriptionsContext);
+  const getSnapshot =
+    subscriptions?.getVisibleTabsKey ?? getEmptyVisibleTabsKey;
+  return useSyncExternalStore(
+    subscriptions?.subscribe ?? subscribeToNoStore,
+    getSnapshot,
+    getSnapshot
+  );
 }
 
 export const workspacesServiceLocator: () => WorkspacesService =
   createServiceLocator(useWorkspacesService, 'workspacesServiceLocator');
 
+export {
+  useIsActiveWorkspaceTab,
+  useIsVisibleWorkspaceTab,
+} from './components/active-tab-context';
+export {
+  getCollectionPinLocation,
+  getCollectionPins,
+  sameCollection,
+  toggleCollectionPin,
+} from './stores/collection-navigation';
 export { useWorkspacePlugins } from './components/workspaces-provider';
 export {
   useWorkspaceTabId,
@@ -391,3 +453,5 @@ export {
   useOnTabClose,
   useOnTabReplace,
 } from './components/workspace-close-handler';
+
+export type { DocumentCommands } from './components/collection-commands';

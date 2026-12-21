@@ -1,7 +1,10 @@
 import { useEffect } from 'react';
 import type { WorkspaceTab } from '@mongodb-js/workspace-info';
 import { useCurrentValueRef } from '@mongodb-js/compass-components';
-import { useWorkspaceTabId } from './workspace-tab-state-provider';
+import {
+  useOptionalWorkspaceTabId,
+  useWorkspaceTabId,
+} from './workspace-tab-state-provider';
 
 export type WorkspaceDestroyHandler = () => boolean;
 
@@ -136,16 +139,7 @@ export const useOnTabClose = useOnTabDestroyHandler.bind(null, 'close');
 export const useOnTabReplace = useOnTabDestroyHandler.bind(null, 'replace');
 
 export function useRegisterTabDestroyHandler() {
-  let tabId: string | undefined;
-  try {
-    // We are not breaking rules of hooks here, this method will either always
-    // fail or always return a value when rendered in a certain spot in the
-    // application
-    // eslint-disable-next-line react-hooks/rules-of-hooks
-    tabId = useWorkspaceTabId();
-  } catch {
-    // do nothing, we are just outside of the workspace tab tree
-  }
+  const tabId = useOptionalWorkspaceTabId();
 
   if (tabId) {
     return {

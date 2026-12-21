@@ -13,7 +13,11 @@ import type {
 } from '@mongodb-js/workspace-info';
 import { isEqual } from 'lodash';
 import { type ConnectionInfo } from '@mongodb-js/compass-connections/provider';
-import { showConfirmation } from '@mongodb-js/compass-components';
+import {
+  openToast,
+  showConfirmation,
+  type WorkspaceTabSplitAction,
+} from '@mongodb-js/compass-components';
 import { cleanupTabState } from '../components/workspace-tab-state-provider';
 import {
   cleanupTabDestroyHandler,
@@ -64,6 +68,7 @@ export const WorkspacesActions = {
   OpenTabFromCurrentActive: 'compass-workspaces/OpenTabFromCurrentActive',
   RestoreWorkspaces: 'compass-workspaces/RestoreWorkspaces',
   DuplicateTab: 'compass-workspaces/DuplicateTab',
+  ReopenTab: 'compass-workspaces/ReopenTab',
   CloseTabs: 'compass-workspaces/CloseTabs',
   CollectionRenamed: 'compass-workspaces/CollectionRenamed',
   CollectionRemoved: 'compass-workspaces/CollectionRemoved',
@@ -72,6 +77,11 @@ export const WorkspacesActions = {
   FetchCollectionTabInfo: 'compass-workspaces/FetchCollectionTabInfo',
   FetchDatabaseTabInfo: 'compass-workspaces/FetchDatabaseTabInfo',
   CollectionSubtabSelected: 'compass-workspaces/CollectionSubtabSelected',
+  OpenEmptySplit: 'compass-workspaces/OpenEmptySplit',
+  SplitTab: 'compass-workspaces/SplitTab',
+  EndSplit: 'compass-workspaces/EndSplit',
+  SwapSides: 'compass-workspaces/SwapSides',
+  SetSplitRatio: 'compass-workspaces/SetSplitRatio',
 } as const;
 
 function isAction<A extends AnyAction>(
@@ -81,15 +91,39 @@ function isAction<A extends AnyAction>(
   return action.type === type;
 }
 
+export type SplitSide = 'left' | 'right';
+
+export type Group = 0 | 1;
+type GroupTab = WorkspaceTab & { group: Group };
+type Selection = [string | null, string | null];
+export type WorkspacesSplit = { ratio: number; emptyGroup?: Group };
+
+export function visibleSplit(state: WorkspacesState) {
+  const { split, activeGroup, activeTabIdByGroup } = state;
+  const otherTabId = activeTabIdByGroup[activeGroup === 0 ? 1 : 0];
+  const activeSide: SplitSide = activeGroup === 0 ? 'left' : 'right';
+  return split ? { ...split, activeSide, otherTabId } : null;
+}
+
 export type WorkspacesState = {
   /**
    * All currently open tabs
    */
-  tabs: WorkspaceTab[];
+  tabs: GroupTab[];
   /**
    * Currrent active tab id
    */
   activeTabId: string | null;
+  activeGroup: Group;
+  activeTabIdByGroup: Selection;
+  /**
+   * The tab that was active before the current one. Might be closed by now
+   */
+  previousActiveTabId: string | null;
+  /**
+   * Set while two tabs are visible side by side
+   */
+  split: WorkspacesSplit | null;
   /**
    * Extra info for the collection tab namespace (required for breadcrumb and
    * icon)
@@ -100,7 +134,15 @@ export type WorkspacesState = {
    * of a database)
    */
   databaseInfo: Record<string, DatabaseTabInfo>;
+  /**
+   * Tabs the user closed, newest last
+   */
+  closedTabs: ClosedTab[];
 };
+
+type ClosedTab = { tab: WorkspaceTab; index: number };
+
+const MAX_CLOSED_TABS = 10;
 
 const getTabId = () => {
   return new ObjectId().toString();
@@ -110,13 +152,13 @@ const filterTabs = ({
   tabs,
   isToBeClosed,
 }: {
-  tabs: WorkspaceTab[];
+  tabs: GroupTab[];
   isToBeClosed: (tab: WorkspaceTab, index: number) => boolean;
 }): {
-  newTabs: WorkspaceTab[];
+  newTabs: GroupTab[];
   removedIndexes: number[];
 } => {
-  const newTabs: WorkspaceTab[] = [];
+  const newTabs: GroupTab[] = [];
   const removedIndexes: number[] = [];
   tabs.forEach((tab, index) => {
     if (isToBeClosed(tab, index)) {
@@ -134,7 +176,7 @@ const getNewActiveTabId = ({
   removedIndexes,
 }: {
   state: WorkspacesState;
-  newTabs: WorkspaceTab[];
+  newTabs: GroupTab[];
   removedIndexes: number[];
 }) => {
   // We follow standard browser behavior with tabs on how we handle
@@ -157,6 +199,10 @@ const getNewActiveTabId = ({
   return newActiveTabId;
 };
 
+const hasTab = (tabs: WorkspaceTab[], tabId: string | null) => {
+  return tabs.some((tab) => tab.id === tabId);
+};
+
 /**
  * only exported for tests
  */
@@ -176,6 +222,27 @@ export const _bulkTabsClose = ({
     return state;
   }
 
+  if (state.split) {
+    // A focused empty group keeps focus, so the next open still lands in it.
+    if (
+      state.split.emptyGroup === state.activeGroup &&
+      state.activeTabId === null
+    ) {
+      return { ...state, tabs: newTabs, activeTabId: null };
+    }
+    const remaining = newTabs.filter((tab) => tab.group === state.activeGroup);
+    const old = state.tabs.filter((tab) => tab.group === state.activeGroup);
+    const index = old.findIndex((tab) => tab.id === state.activeTabId);
+    const survivor = state.activeTabIdByGroup[state.activeGroup === 0 ? 1 : 0];
+    const next =
+      remaining.find((tab) => tab.id === state.activeTabId) ??
+      remaining[index] ??
+      remaining.at(-1) ??
+      newTabs.find((tab) => tab.id === survivor) ??
+      newTabs[0];
+    return { ...state, tabs: newTabs, activeTabId: next?.id ?? null };
+  }
+
   const newActiveTabId = getNewActiveTabId({
     state,
     removedIndexes,
@@ -190,17 +257,18 @@ export const _bulkTabsClose = ({
 };
 
 export const getInitialTabState = (
-  workspace: OpenWorkspaceOptions
-): WorkspaceTab => {
+  workspace: OpenWorkspaceOptions,
+  group: Group = 0
+): GroupTab => {
   const tabId = getTabId();
   if (workspace.type === 'Collection') {
     const { initialSubtab, ...rest } = workspace;
 
     const isAggregationsSubtab = Boolean(
       rest.initialAggregation ||
-      rest.initialPipeline ||
-      rest.initialPipelineText ||
-      rest.editViewName
+        rest.initialPipeline ||
+        rest.initialPipelineText ||
+        rest.editViewName
     );
 
     const subTab =
@@ -210,17 +278,23 @@ export const getInitialTabState = (
       id: tabId,
       subTab,
       ...rest,
+      group,
     };
   }
-  return { id: tabId, ...workspace };
+  return { id: tabId, ...workspace, group };
 };
 
-const getInitialState = () => {
+const getInitialState = (): WorkspacesState => {
   return {
-    tabs: [] as WorkspaceTab[],
+    tabs: [],
+    activeGroup: 0,
+    activeTabIdByGroup: [null, null],
     activeTabId: null,
+    previousActiveTabId: null,
+    split: null,
     collectionInfo: {},
     databaseInfo: {},
+    closedTabs: [] as ClosedTab[],
   };
 };
 
@@ -229,17 +303,17 @@ const getInitialState = () => {
  * Collection workspace)
  */
 const isWorkspaceEqual = (
-  t1: WorkspaceTabProps & Partial<{ id: string; subTab: string }>,
-  t2: WorkspaceTabProps & Partial<{ id: string; subTab: string }>
+  t1: WorkspaceTabProps & Partial<{ id: string; subTab: string; group: Group }>,
+  t2: WorkspaceTabProps & Partial<{ id: string; subTab: string; group: Group }>
 ) => {
-  const { id: _id1, subTab: _st1, ...ws1 } = t1;
-  const { id: _id2, subTab: _st2, ...ws2 } = t2;
+  const { id: _id1, subTab: _st1, group: _g1, ...ws1 } = t1;
+  const { id: _id2, subTab: _st2, group: _g2, ...ws2 } = t2;
   return isEqual(ws1, ws2);
 };
 
 const getRemovedTabsIndexes = (
   oldTabs: WorkspaceTab[],
-  newTabs: WorkspaceTab[]
+  newTabs: GroupTab[]
 ) => {
   const newTabsIds = new Set(
     newTabs.map((tab) => {
@@ -257,10 +331,7 @@ const getRemovedTabsIndexes = (
   );
 };
 
-const cleanupRemovedTabs = (
-  oldTabs: WorkspaceTab[],
-  newTabs: WorkspaceTab[]
-) => {
+const cleanupRemovedTabs = (oldTabs: WorkspaceTab[], newTabs: GroupTab[]) => {
   for (const tabId of getRemovedTabsIndexes(oldTabs, newTabs)) {
     cleanupLocalAppRegistryForTab(tabId);
     cleanupTabState(tabId);
@@ -269,13 +340,168 @@ const cleanupRemovedTabs = (
   }
 };
 
+const insertTabAfter = (
+  tabs: GroupTab[],
+  afterIndex: number,
+  newTab: GroupTab
+) => {
+  const newTabs = [...tabs];
+  newTabs.splice(afterIndex + 1, 0, newTab);
+  return newTabs;
+};
+
+const DEFAULT_SPLIT_RATIO = 0.5;
+
+/**
+ * Shows a tab on one side and makes it active. If there is no split yet, the
+ * partner tab is shown on the opposite side.
+ */
+const showTabOnSide = (
+  state: WorkspacesState,
+  tabId: string,
+  side: SplitSide,
+  partnerTabId: string
+): WorkspacesState => {
+  const group = side === 'left' ? 0 : 1;
+  const opposite = group === 0 ? 1 : 0;
+  const ids: Selection = [...state.activeTabIdByGroup];
+  if (!state.split) ids[opposite] = partnerTabId;
+  ids[group] = tabId;
+  const tabs = state.tabs.map((tab): GroupTab => {
+    const target =
+      tab.id === tabId ? group : state.split ? tab.group : opposite;
+    return tab.group === target ? tab : { ...tab, group: target };
+  });
+  return {
+    ...state,
+    tabs,
+    activeTabId: tabId,
+    activeTabIdByGroup: ids,
+    split: state.split ?? { ratio: DEFAULT_SPLIT_RATIO },
+  };
+};
+
+/**
+ * The tab to show beside the active one: the one that was active before, or the
+ * next one in the strip
+ */
+const getSplitPartner = (state: WorkspacesState): WorkspaceTab | undefined => {
+  const { tabs, activeTabId, previousActiveTabId } = state;
+  const activeTabIndex = getActiveTabIndex(state);
+  return (
+    tabs.find((tab) => {
+      return tab.id === previousActiveTabId && tab.id !== activeTabId;
+    }) ??
+    tabs[activeTabIndex + 1] ??
+    tabs[activeTabIndex - 1]
+  );
+};
+
+const isPerformancePair = (
+  tabs: WorkspaceTab[],
+  ...tabIds: (string | null)[]
+) => {
+  return tabIds.every((id) => {
+    return tabs.find((tab) => tab.id === id)?.type === 'Performance';
+  });
+};
+
+function keepSplitValid(
+  prev: WorkspacesState,
+  state: WorkspacesState
+): WorkspacesState {
+  if (prev === state) return state;
+  const { activeTabId, tabs, activeTabIdByGroup: ids } = state;
+  if (!state.split && !prev.split && ids[0] === activeTabId) return state;
+  const activeGroup =
+    tabs.find((tab) => tab.id === activeTabId)?.group ?? state.activeGroup;
+  const selected = (group: Group) => {
+    if (activeGroup === group && activeTabId) return activeTabId;
+    const current = tabs.find(
+      (tab) => tab.group === group && tab.id === ids[group]
+    );
+    return current?.id ?? tabs.find((tab) => tab.group === group)?.id ?? null;
+  };
+  const left = selected(0),
+    right = selected(1);
+  const empty = state.split?.emptyGroup;
+  // Only a deliberately opened blank pane can survive without a selection.
+  if (empty !== undefined && (empty === 0 ? !left && right : left && !right)) {
+    return { ...state, activeGroup, activeTabIdByGroup: [left, right] };
+  }
+  if (state.split && left && right && !isPerformancePair(tabs, left, right)) {
+    return {
+      ...state,
+      split: { ratio: state.split.ratio },
+      activeGroup,
+      activeTabIdByGroup: [left, right],
+    };
+  }
+  const survivor = activeTabId ?? left ?? right;
+  const merged =
+    state.split || prev.split
+      ? [
+          ...tabs.filter((tab) => tab.group === 0),
+          ...tabs
+            .filter((tab) => tab.group === 1)
+            .map((tab): GroupTab => ({ ...tab, group: 0 })),
+        ]
+      : tabs;
+  return {
+    ...state,
+    tabs: merged,
+    split: null,
+    activeGroup: 0,
+    activeTabId: survivor,
+    activeTabIdByGroup: [survivor, null],
+  };
+}
+
 const reducer: Reducer<WorkspacesState, Action> = (
-  state = getInitialState(),
+  prevState = getInitialState(),
   action
 ) => {
+  const state = tabsReducer(prevState, action);
+  if (state.activeTabId === prevState.activeTabId) {
+    return keepSplitValid(prevState, state);
+  }
+  return keepSplitValid(prevState, {
+    ...state,
+    previousActiveTabId: prevState.activeTabId,
+  });
+};
+
+const tabsReducer = (
+  state: WorkspacesState,
+  action: Action
+): WorkspacesState => {
   if (isAction<OpenWorkspaceAction>(action, WorkspacesActions.OpenWorkspace)) {
     const currentActiveTab = getActiveTab(state);
-    const newTab = getInitialTabState(action.workspace);
+    const newTab = getInitialTabState(action.workspace, state.activeGroup);
+
+    if (action.splitView && currentActiveTab) {
+      const side = state.split
+        ? state.activeGroup === 0
+          ? 'right'
+          : 'left'
+        : 'right';
+      const existingTab = state.tabs.find((tab) => {
+        return tab !== currentActiveTab && isWorkspaceEqual(tab, newTab);
+      });
+      if (existingTab) {
+        return showTabOnSide(state, existingTab.id, side, currentActiveTab.id);
+      }
+      return showTabOnSide(
+        {
+          ...state,
+          tabs: insertTabAfter(state.tabs, getActiveTabIndex(state), newTab),
+        },
+        newTab.id,
+        side,
+        currentActiveTab.id
+      );
+    }
+
     let forceNewTab = false;
 
     // If we are not requesting for the workspace to be opened in the new tab ...
@@ -287,7 +513,9 @@ const reducer: Reducer<WorkspacesState, Action> = (
         (
           currentActiveTab ? [currentActiveTab, ...state.tabs] : state.tabs
         ).find((tab) => {
-          return isWorkspaceEqual(tab, newTab);
+          return (
+            tab.group === state.activeGroup && isWorkspaceEqual(tab, newTab)
+          );
         });
 
       // ... first check if similar workspace already exists, and if it does,
@@ -320,14 +548,11 @@ const reducer: Reducer<WorkspacesState, Action> = (
       }
     }
 
-    if (forceNewTab || action.newTab) {
+    if (!currentActiveTab || forceNewTab || action.newTab) {
       // Always insert new tab after the active one
-      const activeTabIndex = getActiveTabIndex(state);
-      const newTabs = [...state.tabs];
-      newTabs.splice(activeTabIndex + 1, 0, newTab);
       return {
         ...state,
-        tabs: newTabs,
+        tabs: insertTabAfter(state.tabs, getActiveTabIndex(state), newTab),
         activeTabId: newTab.id,
       };
     }
@@ -350,7 +575,10 @@ const reducer: Reducer<WorkspacesState, Action> = (
   ) {
     return {
       ...state,
-      tabs: [...state.tabs, ...action.tabs.map(getInitialTabState)],
+      tabs: [
+        ...state.tabs,
+        ...action.tabs.map((tab) => getInitialTabState(tab)),
+      ],
     };
   }
 
@@ -361,12 +589,12 @@ const reducer: Reducer<WorkspacesState, Action> = (
     )
   ) {
     const currentActiveTab = getActiveTab(state);
-    let newTab: WorkspaceTab;
+    let newTab: GroupTab;
     if (!currentActiveTab) {
-      newTab = getInitialTabState(action.defaultTab);
+      newTab = getInitialTabState(action.defaultTab, state.activeGroup);
     } else {
       const { id: _id, ...tabProps } = currentActiveTab;
-      newTab = getInitialTabState(tabProps);
+      newTab = getInitialTabState(tabProps, state.activeGroup);
     }
     return {
       ...state,
@@ -381,6 +609,13 @@ const reducer: Reducer<WorkspacesState, Action> = (
       WorkspacesActions.OpenFallbackWorkspace
     )
   ) {
+    const toReplaceIndex = state.tabs.findIndex((tab) => {
+      return tab.id === action.toReplace.id;
+    });
+    // The tab was closed before the server answered
+    if (toReplaceIndex === -1) {
+      return state;
+    }
     const {
       collection,
       database,
@@ -390,37 +625,112 @@ const reducer: Reducer<WorkspacesState, Action> = (
       ...(collection
         ? { type: 'Collection' as const, namespace }
         : database
-          ? { type: 'Collections' as const, namespace }
-          : { type: 'Databases' as const }),
+        ? { type: 'Collections' as const, namespace }
+        : { type: 'Databases' as const }),
       connectionId: action.toReplace.connectionId,
     };
-    const newTab = getInitialTabState(fallbackWorkspaceOptions);
-    const toReplaceIndex = state.tabs.findIndex((tab) => {
-      return tab.id === action.toReplace.id;
-    });
+    const newTab = getInitialTabState(
+      fallbackWorkspaceOptions,
+      state.tabs[toReplaceIndex].group
+    );
     const newTabs = [...state.tabs];
     newTabs.splice(toReplaceIndex, 1, newTab);
-    return {
-      ...state,
-      tabs: newTabs,
-      activeTabId: newTab.id,
-    };
+    return replaceVisibleTabIds({ ...state, tabs: newTabs }, (tabId) =>
+      tabId === action.toReplace.id ? newTab.id : tabId
+    );
   }
 
   if (isAction<DuplicateTabAction>(action, WorkspacesActions.DuplicateTab)) {
-    const tabsBefore = state.tabs.slice(0, action.atIndex);
     const targetTab = state.tabs[action.atIndex];
-    const tabsAfter = state.tabs.slice(action.atIndex + 1);
     const { id: _id, ...tabProps } = targetTab;
-    const newTab = getInitialTabState(tabProps);
+    const newTab = getInitialTabState(tabProps, state.activeGroup);
+    const newState = {
+      ...state,
+      tabs: insertTabAfter(state.tabs, action.atIndex, newTab),
+    };
+    return action.side
+      ? showTabOnSide(newState, newTab.id, action.side, targetTab.id)
+      : { ...newState, activeTabId: newTab.id };
+  }
+
+  if (isAction<SplitTabAction>(action, WorkspacesActions.SplitTab)) {
+    const activeTab = getActiveTab(state);
+    if (!activeTab && state.split && hasTab(state.tabs, action.tabId)) {
+      return showTabOnSide(state, action.tabId, action.side, action.tabId);
+    }
+    if (!activeTab || !hasTab(state.tabs, action.tabId)) {
+      return state;
+    }
+    if (state.split || action.tabId !== activeTab.id) {
+      return showTabOnSide(state, action.tabId, action.side, activeTab.id);
+    }
+    const partner = getSplitPartner(state);
+    if (partner) {
+      return showTabOnSide(state, activeTab.id, action.side, partner.id);
+    }
+    const { id: _id, ...tabProps } = activeTab;
+    const newTab = getInitialTabState(tabProps, state.activeGroup);
+    return showTabOnSide(
+      { ...state, tabs: [...state.tabs, newTab] },
+      activeTab.id,
+      action.side,
+      newTab.id
+    );
+  }
+
+  if (
+    action.type === WorkspacesActions.OpenEmptySplit &&
+    state.tabs.length === 1 &&
+    !state.split
+  ) {
     return {
       ...state,
-      tabs: [...tabsBefore, targetTab, newTab, ...tabsAfter],
-      activeTabId: newTab.id,
+      split: { ratio: DEFAULT_SPLIT_RATIO, emptyGroup: 1 },
+      activeGroup: 1,
+      activeTabId: null,
     };
   }
 
+  if (isAction<EndSplitAction>(action, WorkspacesActions.EndSplit)) {
+    return state.split ? { ...state, split: null } : state;
+  }
+
+  if (isAction<SwapSidesAction>(action, WorkspacesActions.SwapSides)) {
+    const { split } = state;
+    return split
+      ? {
+          ...state,
+          activeGroup: state.activeGroup === 0 ? 1 : 0,
+          split:
+            split.emptyGroup === undefined
+              ? split
+              : { ...split, emptyGroup: split.emptyGroup === 0 ? 1 : 0 },
+          tabs: state.tabs.map(
+            (tab): GroupTab => ({ ...tab, group: tab.group === 0 ? 1 : 0 })
+          ),
+          activeTabIdByGroup: [
+            state.activeTabIdByGroup[1],
+            state.activeTabIdByGroup[0],
+          ],
+        }
+      : state;
+  }
+
+  if (isAction<SetSplitRatioAction>(action, WorkspacesActions.SetSplitRatio)) {
+    const { split } = state;
+    return split && split.ratio !== action.ratio
+      ? { ...state, split: { ...split, ratio: action.ratio } }
+      : state;
+  }
+
   if (isAction<SelectTabAction>(action, WorkspacesActions.SelectTab)) {
+    if (action.atIndex === -1 && state.split?.emptyGroup !== undefined) {
+      return {
+        ...state,
+        activeGroup: state.split.emptyGroup,
+        activeTabId: null,
+      };
+    }
     if (state.tabs[action.atIndex]?.id === state.activeTabId) {
       return state;
     }
@@ -431,9 +741,7 @@ const reducer: Reducer<WorkspacesState, Action> = (
   }
 
   if (isAction<SelectNextTabAction>(action, WorkspacesActions.SelectNextTab)) {
-    const newActiveTabIndex =
-      (getActiveTabIndex(state) + 1) % state.tabs.length;
-    const newActiveTab = state.tabs[newActiveTabIndex];
+    const newActiveTab = getNeighbourTab(state, 1);
     if (newActiveTab?.id === state.activeTabId) {
       return state;
     }
@@ -449,12 +757,7 @@ const reducer: Reducer<WorkspacesState, Action> = (
       WorkspacesActions.SelectPreviousTab
     )
   ) {
-    const currentActiveTabIndex = getActiveTabIndex(state);
-    const newActiveTabIndex =
-      currentActiveTabIndex === 0
-        ? state.tabs.length - 1
-        : currentActiveTabIndex - 1;
-    const newActiveTab = state.tabs[newActiveTabIndex];
+    const newActiveTab = getNeighbourTab(state, -1);
     if (newActiveTab?.id === state.activeTabId) {
       return state;
     }
@@ -465,7 +768,12 @@ const reducer: Reducer<WorkspacesState, Action> = (
   }
 
   if (isAction<MoveTabAction>(action, WorkspacesActions.MoveTab)) {
-    if (action.fromIndex === action.toIndex) {
+    if (
+      action.fromIndex === action.toIndex ||
+      // A tab that was closed while it was dragged
+      !state.tabs[action.fromIndex] ||
+      !state.tabs[action.toIndex]
+    ) {
       return state;
     }
     const newTabs = [...state.tabs];
@@ -483,10 +791,38 @@ const reducer: Reducer<WorkspacesState, Action> = (
         return action.tabIds.includes(tab.id);
       },
     });
-    // Add the updated active tab if needed
-    return action.activeTabId
-      ? { ...newState, activeTabId: action.activeTabId }
-      : newState;
+    const closedTabs = state.tabs.flatMap((tab, index) =>
+      action.tabIds.includes(tab.id) && tab.type !== 'Welcome'
+        ? [{ tab, index }]
+        : []
+    );
+    return {
+      ...newState,
+      closedTabs: [...state.closedTabs, ...closedTabs].slice(-MAX_CLOSED_TABS),
+      // Add the updated active tab if needed. It can be gone, as closing other
+      // tabs may wait for a confirmation
+      activeTabId:
+        action.activeTabId && hasTab(newState.tabs, action.activeTabId)
+          ? action.activeTabId
+          : newState.activeTabId,
+    };
+  }
+
+  if (isAction<ReopenTabAction>(action, WorkspacesActions.ReopenTab)) {
+    const { closedTab } = action;
+    const newTab = {
+      ...closedTab.tab,
+      group: state.activeGroup,
+      id: getTabId(),
+    };
+    const newTabs = [...state.tabs];
+    newTabs.splice(closedTab.index, 0, newTab);
+    return {
+      ...state,
+      tabs: newTabs,
+      activeTabId: newTab.id,
+      closedTabs: state.closedTabs.filter((item) => item !== closedTab),
+    };
   }
 
   if (
@@ -496,7 +832,9 @@ const reducer: Reducer<WorkspacesState, Action> = (
     )
   ) {
     const isToBeClosed = (tab: WorkspaceTab) =>
-      tab.type === 'Collection' && tab.namespace === action.namespace;
+      tab.type === 'Collection' &&
+      tab.connectionId === action.connectionId &&
+      tab.namespace === action.namespace;
 
     return _bulkTabsClose({
       state,
@@ -508,9 +846,11 @@ const reducer: Reducer<WorkspacesState, Action> = (
     isAction<DatabaseRemovedAction>(action, WorkspacesActions.DatabaseRemoved)
   ) {
     const isToBeClosed = (tab: WorkspaceTab) =>
-      (tab.type === 'Collections' && tab.namespace === action.namespace) ||
-      (tab.type === 'Collection' &&
-        toNS(tab.namespace).database === action.namespace);
+      'connectionId' in tab &&
+      tab.connectionId === action.connectionId &&
+      ((tab.type === 'Collections' && tab.namespace === action.namespace) ||
+        (tab.type === 'Collection' &&
+          toNS(tab.namespace).database === action.namespace));
 
     return _bulkTabsClose({
       state,
@@ -540,31 +880,33 @@ const reducer: Reducer<WorkspacesState, Action> = (
       WorkspacesActions.CollectionRenamed
     )
   ) {
-    let tabsRenamed = 0;
-    let newActiveTabId = state.activeTabId;
+    const newTabIds = new Map<string, string>();
     const newTabs = state.tabs.map((tab) => {
-      if (tab.type === 'Collection' && tab.namespace === action.from) {
-        tabsRenamed++;
+      if (
+        tab.type === 'Collection' &&
+        tab.connectionId === action.connectionId &&
+        tab.namespace === action.from
+      ) {
         const { id, ...workspace } = tab;
-        const newTab = getInitialTabState({
-          ...workspace,
-          namespace: action.to,
-        });
-        if (id === state.activeTabId) {
-          newActiveTabId = newTab.id;
-        }
+        const newTab = getInitialTabState(
+          {
+            ...workspace,
+            namespace: action.to,
+          },
+          tab.group
+        );
+        newTabIds.set(id, newTab.id);
         return newTab;
       }
       return tab;
     });
-    if (tabsRenamed === 0) {
+    if (newTabIds.size === 0) {
       return state;
     }
-    return {
-      ...state,
-      tabs: newTabs,
-      activeTabId: newActiveTabId,
-    };
+    return replaceVisibleTabIds(
+      { ...state, tabs: newTabs },
+      (tabId) => newTabIds.get(tabId) ?? tabId
+    );
   }
 
   if (
@@ -629,14 +971,39 @@ export const getActiveTabIndex = (state: WorkspacesState) => {
   return tabs.findIndex((tab) => tab.id === activeTabId);
 };
 
-export const getActiveTab = (state: WorkspacesState): WorkspaceTab | null => {
+export const getActiveTab = (state: WorkspacesState): GroupTab | null => {
   return state.tabs[getActiveTabIndex(state)] ?? null;
+};
+
+const getNeighbourTab = (state: WorkspacesState, step: 1 | -1) => {
+  const tabs = state.tabs.filter((tab) => tab.group === state.activeGroup);
+  const i = tabs.findIndex((tab) => tab.id === state.activeTabId);
+  return tabs[(i + step + tabs.length) % tabs.length];
+};
+
+/**
+ * For tabs that are replaced with a new one in place
+ */
+const replaceVisibleTabIds = (
+  state: WorkspacesState,
+  getNewId: (tabId: string) => string
+): WorkspacesState => {
+  const {
+    activeTabId,
+    activeTabIdByGroup: [a, b],
+  } = state;
+  return {
+    ...state,
+    activeTabId: activeTabId && getNewId(activeTabId),
+    activeTabIdByGroup: [a && getNewId(a), b && getNewId(b)],
+  };
 };
 
 type OpenWorkspaceAction = {
   type: typeof WorkspacesActions.OpenWorkspace;
   workspace: OpenWorkspaceOptions;
   newTab?: boolean;
+  splitView?: boolean;
 };
 
 type FetchCollectionInfoAction = {
@@ -660,6 +1027,11 @@ export type TabOptions = {
    * replace handlers
    */
   newTab?: boolean;
+  /**
+   * Optional. If set to `true`, shows the workspace beside the current active
+   * tab. Never replaces a tab
+   */
+  splitView?: boolean;
 };
 
 export type OpenWorkspaceOptions =
@@ -819,6 +1191,7 @@ export const openWorkspace = (
       type: WorkspacesActions.OpenWorkspace,
       workspace: workspaceOptions,
       newTab: tabOptions?.newTab ?? false,
+      splitView: tabOptions?.splitView ?? false,
     });
 
     cleanupRemovedTabs(oldTabs, getState().tabs);
@@ -880,6 +1253,7 @@ export const openTabFromCurrent = (
 type DuplicateTabAction = {
   type: typeof WorkspacesActions.DuplicateTab;
   atIndex: number;
+  side?: SplitSide;
 };
 
 export const duplicateTab = (atIndex: number): DuplicateTabAction => {
@@ -889,11 +1263,194 @@ export const duplicateTab = (atIndex: number): DuplicateTabAction => {
   };
 };
 
+type SplitTabAction = {
+  type: typeof WorkspacesActions.SplitTab;
+  tabId: string;
+  side: SplitSide;
+};
+
+type EndSplitAction = { type: typeof WorkspacesActions.EndSplit };
+
+type SwapSidesAction = { type: typeof WorkspacesActions.SwapSides };
+
+type SetSplitRatioAction = {
+  type: typeof WorkspacesActions.SetSplitRatio;
+  ratio: number;
+};
+
+const showPerformancePairToast = () => {
+  openToast('split-performance-tabs', {
+    title: 'Two Performance tabs cannot be shown side by side',
+    variant: 'note',
+    timeout: 5_000,
+  });
+};
+
+export const splitTab = (
+  atIndex: number,
+  side: SplitSide
+): WorkspacesThunkAction<void, SplitTabAction> => {
+  return (dispatch, getState) => {
+    const state = getState();
+    const { tabs, activeTabId } = state;
+    const split = visibleSplit(state);
+    const tab = tabs[atIndex];
+    if (!tab) {
+      return;
+    }
+    const partnerId = !split
+      ? tab.id === activeTabId
+        ? (getSplitPartner(state) ?? tab).id
+        : activeTabId
+      : side === split.activeSide
+      ? split.otherTabId
+      : activeTabId;
+    if (isPerformancePair(tabs, tab.id, partnerId)) {
+      showPerformancePairToast();
+      return;
+    }
+    dispatch({ type: WorkspacesActions.SplitTab, tabId: tab.id, side });
+  };
+};
+
+export const duplicateTabToSide = (
+  atIndex: number,
+  side: SplitSide
+): WorkspacesThunkAction<void, DuplicateTabAction> => {
+  return (dispatch, getState) => {
+    const { tabs, activeTabId } = getState();
+    const split = visibleSplit(getState());
+    const partnerId = !split
+      ? tabs[atIndex]?.id
+      : side === split.activeSide
+      ? split.otherTabId
+      : activeTabId;
+    if (isPerformancePair(tabs, tabs[atIndex]?.id, partnerId)) {
+      showPerformancePairToast();
+      return;
+    }
+    dispatch({ type: WorkspacesActions.DuplicateTab, atIndex, side });
+  };
+};
+
+export const endSplit = (): EndSplitAction => {
+  return { type: WorkspacesActions.EndSplit };
+};
+
+export const swapSides = (): SwapSidesAction => {
+  return { type: WorkspacesActions.SwapSides };
+};
+
+export const setSplitRatio = (ratio: number): SetSplitRatioAction => {
+  return { type: WorkspacesActions.SetSplitRatio, ratio };
+};
+
+/**
+ * Shows the tab that was active before beside the current one, or ends the
+ * split
+ */
+export const toggleSplit = (): WorkspacesThunkAction<void> => {
+  return (dispatch, getState) => {
+    const state = getState();
+    if (state.split) {
+      dispatch(endSplit());
+      return;
+    }
+    if (state.tabs.length === 1) {
+      dispatch({ type: WorkspacesActions.OpenEmptySplit });
+      return;
+    }
+    dispatch(splitTab(getActiveTabIndex(state), 'right'));
+  };
+};
+
+export const runSplitAction = (
+  action: WorkspaceTabSplitAction,
+  atIndex: number
+): WorkspacesThunkAction<void> => {
+  return (dispatch) => {
+    switch (action) {
+      case 'split-left':
+        dispatch(splitTab(atIndex, 'left'));
+        return;
+      case 'split-right':
+        dispatch(splitTab(atIndex, 'right'));
+        return;
+      case 'duplicate-left':
+        dispatch(duplicateTabToSide(atIndex, 'left'));
+        return;
+      case 'duplicate-right':
+        dispatch(duplicateTabToSide(atIndex, 'right'));
+        return;
+      case 'swap-sides':
+        dispatch(swapSides());
+        return;
+      case 'end-split':
+        dispatch(endSplit());
+        return;
+    }
+  };
+};
+
+/**
+ * Makes one side of the split active
+ */
+export const selectSide = (
+  side: SplitSide
+): WorkspacesThunkAction<void, SelectTabAction> => {
+  return (dispatch, getState) => {
+    const { tabs } = getState();
+    const split = visibleSplit(getState());
+    if (split && split.activeSide !== side) {
+      dispatch(selectTab(tabs.findIndex((tab) => tab.id === split.otherTabId)));
+    }
+  };
+};
+
+type ReopenTabAction = {
+  type: typeof WorkspacesActions.ReopenTab;
+  closedTab: ClosedTab;
+};
+
+/**
+ * The newest closed tab that can be opened again: tabs of a connection that is
+ * not connected anymore have nothing to show
+ */
+export const getReopenableTab = (): WorkspacesThunkAction<
+  ClosedTab | undefined
+> => {
+  return (_dispatch, getState, { instancesManager }) => {
+    const instances = instancesManager.listMongoDBInstances();
+    return getState().closedTabs.findLast(({ tab }) => {
+      return !('connectionId' in tab) || instances.has(tab.connectionId);
+    });
+  };
+};
+
+export const reopenClosedTab = (): WorkspacesThunkAction<
+  void,
+  ReopenTabAction
+> => {
+  return (dispatch) => {
+    const closedTab = dispatch(getReopenableTab());
+    if (!closedTab) {
+      return;
+    }
+    const { tab } = closedTab;
+    if (tab.type === 'Collection') {
+      void dispatch(fetchCollectionInfo(tab));
+    } else if (tab.type === 'Collections') {
+      void dispatch(fetchDatabaseInfo(tab));
+    }
+    dispatch({ type: WorkspacesActions.ReopenTab, closedTab });
+  };
+};
+
 async function confirmClosingTab() {
   return await showConfirmation({
     title: 'Are you sure you want to close the tab?',
     description:
-      'The content of this tab has been modified. You will lose your changes if you close it.',
+      'Unsaved changes or running commands in this tab will be lost.',
     buttonText: 'Close tab',
     variant: 'danger',
     'data-testid': 'confirm-tab-close',
@@ -950,33 +1507,43 @@ export const closeAllOtherTabs = (
 
 type CollectionRenamedAction = {
   type: typeof WorkspacesActions.CollectionRenamed;
+  connectionId: ConnectionInfo['id'];
   from: string;
   to: string;
 };
 
 export const collectionRenamed = (
+  connectionId: ConnectionInfo['id'],
   from: string,
   to: string
 ): WorkspacesThunkAction<void, CollectionRenamedAction> => {
   return (dispatch, getState) => {
     const oldTabs = getState().tabs;
-    dispatch({ type: WorkspacesActions.CollectionRenamed, from, to });
+    dispatch({
+      type: WorkspacesActions.CollectionRenamed,
+      connectionId,
+      from,
+      to,
+    });
     cleanupRemovedTabs(oldTabs, getState().tabs);
   };
 };
 
 type CollectionRemovedAction = {
   type: typeof WorkspacesActions.CollectionRemoved;
+  connectionId: ConnectionInfo['id'];
   namespace: string;
 };
 
 export const collectionRemoved = (
+  connectionId: ConnectionInfo['id'],
   namespace: string
 ): WorkspacesThunkAction<void, CollectionRemovedAction> => {
   return (dispatch, getState) => {
     const oldTabs = getState().tabs;
     dispatch({
       type: WorkspacesActions.CollectionRemoved,
+      connectionId,
       namespace,
     });
     cleanupRemovedTabs(oldTabs, getState().tabs);
@@ -985,6 +1552,7 @@ export const collectionRemoved = (
 
 type DatabaseRemovedAction = {
   type: typeof WorkspacesActions.DatabaseRemoved;
+  connectionId: ConnectionInfo['id'];
   namespace: string;
 };
 
@@ -1039,12 +1607,14 @@ export const loadSavedWorkspaces = (): WorkspacesThunkAction<
 };
 
 export const databaseRemoved = (
+  connectionId: ConnectionInfo['id'],
   namespace: string
 ): WorkspacesThunkAction<void, DatabaseRemovedAction> => {
   return (dispatch, getState) => {
     const oldTabs = getState().tabs;
     dispatch({
       type: WorkspacesActions.DatabaseRemoved,
+      connectionId,
       namespace,
     });
     cleanupRemovedTabs(oldTabs, getState().tabs);
@@ -1107,6 +1677,30 @@ export const openFallbackWorkspace = (
       fallbackNamespace: fallbackNamespace ?? null,
     });
     cleanupRemovedTabs(oldTabs, getState().tabs);
+  };
+};
+
+export const confirmDisconnecting = (
+  connectionId: string
+): WorkspacesThunkAction<boolean | Promise<boolean>> => {
+  return (_dispatch, getState) => {
+    if (
+      getState().tabs.every(
+        (tab) =>
+          !('connectionId' in tab) ||
+          tab.connectionId !== connectionId ||
+          canCloseTab(tab)
+      )
+    ) {
+      return true;
+    }
+    return showConfirmation({
+      title: 'Disconnect from this connection?',
+      description:
+        'Unsaved changes and running commands in its tabs will be lost.',
+      buttonText: 'Disconnect',
+      variant: 'danger',
+    });
   };
 };
 

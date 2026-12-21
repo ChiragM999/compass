@@ -1,6 +1,21 @@
 import React, { useContext } from 'react';
-import type { WorkspacePlugin, AnyWorkspace } from '@mongodb-js/workspace-info';
+import type {
+  WorkspacePlugin as RegisteredWorkspacePlugin,
+  AnyWorkspace,
+  WorkspacePluginProps,
+} from '@mongodb-js/workspace-info';
 import { useInitialValue } from '@mongodb-js/compass-components';
+
+// Workspace rendering does not require the eager activation and test
+// helpers on a registered plugin. A suspended provider has neither.
+type WorkspacePlugin<T extends AnyWorkspace['type']> = Omit<
+  RegisteredWorkspacePlugin<T>,
+  'provider'
+> & {
+  provider: React.ComponentType<
+    React.PropsWithChildren<WorkspacePluginProps<T>>
+  >;
+};
 
 export type AnyWorkspacePlugin =
   | WorkspacePlugin<'Welcome'>
