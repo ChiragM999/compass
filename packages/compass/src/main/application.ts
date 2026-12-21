@@ -2,7 +2,7 @@ import './disable-node-deprecations'; // Separate module so it runs first
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import type { BrowserWindow, Event, ProxyConfig } from 'electron';
-import { app, safeStorage, session, utilityProcess } from 'electron';
+import { app, dialog, safeStorage, session, utilityProcess } from 'electron';
 import { ipcMain } from '@mongodb-js/hadron-ipc';
 import type {
   ParsedGlobalPreferencesResult,
@@ -19,17 +19,13 @@ import {
   initCompassMainFolderStorage,
 } from '@mongodb-js/connection-storage/main';
 import { createIpcTrack } from '@mongodb-js/compass-telemetry';
-import type {
-  AgentWithInitialize,
-  RequestInit,
-  Response,
-} from '@mongodb-js/devtools-proxy-support';
+import type { RequestInit, Response } from '@mongodb-js/devtools-proxy-support';
+// Only the options: the package itself brings in ssh2, a PAC script runtime and
+// all system certificates, and is loaded with the first request
 import {
-  createAgent,
-  createFetch,
   extractProxySecrets,
   translateToElectronProxyConfig,
-} from '@mongodb-js/devtools-proxy-support';
+} from '@mongodb-js/devtools-proxy-support/proxy-options';
 import { utilityPortChannel } from '@mongodb-js/compass-events';
 import { setupProtocolHandlers } from './protocol-handling';
 import { setupTheme } from './theme';
@@ -45,7 +41,7 @@ import { handleSquirrelWindowsStartup } from './squirrel-startup';
 const { debug, log, mongoLogId } = createLogger('COMPASS-MAIN');
 const track = createIpcTrack();
 
-const UTILITIES = ['embedded-shell', 'ai-assistant', 'data-service'];
+const UTILITIES = ['embedded-shell', 'data-service'];
 
 type ExitHandler = () => Promise<unknown>;
 type CompassApplicationMode = 'CLI' | 'GUI';
@@ -74,7 +70,7 @@ const hasConfig = (
 
 // The properties of this object are changed when proxy options change
 interface CompassProxyClient {
-  agent: AgentWithInitialize | undefined;
+  destroy: () => void;
   fetch: (url: string, fetchOptions?: RequestInit) => Promise<Response>;
 }
 
@@ -119,10 +115,17 @@ class CompassApplication {
     await this.setupProxySupport(app, 'Application');
     // need to happen after setupPreferencesAndUser and setupProxySupport
     await this.setupTelemetry();
-    await setupProtocolHandlers(
-      process.argv.includes('--squirrel-uninstall') ? 'uninstall' : 'install',
-      this.preferences
-    );
+    if (process.platform === 'win32') {
+      await setupProtocolHandlers(
+        process.argv.includes('--squirrel-uninstall') ? 'uninstall' : 'install',
+        this.preferences
+      );
+    } else {
+      // Blocks while it waits for a system tool, so not before the window is shown
+      setTimeout(() => {
+        void setupProtocolHandlers('install', this.preferences);
+      }, 3000).unref();
+    }
 
     // needs to happen after setupProtocolHandlers
     if (await handleSquirrelWindowsStartup()) {
@@ -146,6 +149,9 @@ class CompassApplication {
         'http://127.0.0.1:0/'
       );
     }
+
+    // startup/early-window.js turns it off
+    session.defaultSession.setSpellCheckerEnabled(true);
 
     log.info(
       mongoLogId(1_001_000_307),
@@ -227,7 +233,7 @@ class CompassApplication {
       }
     });
 
-    for (const name of UTILITIES) {
+    const forkUtility = (name: string) => {
       const child = utilityProcess.fork(
         path.join(__dirname, `${name}.mjs`),
         [],
@@ -253,8 +259,32 @@ class CompassApplication {
           process.emit('compass:log', data);
         }
       });
+      return child;
+    };
+
+    for (const name of UTILITIES) {
+      // Forked on first use: an idle utility process costs about 40 MB
+      let child: ReturnType<typeof forkUtility> | undefined;
+      let sentPorts = 0;
+      const startUtility = () => {
+        const started = forkUtility(name);
+        sentPorts = 0;
+        started.on('message', ({ channel, data }) => {
+          // Another port may have been sent since the utility became idle
+          if (channel === 'compass:idle' && data === sentPorts) {
+            started.kill();
+            if (child === started) child = undefined;
+          }
+        });
+        started.once('exit', () => {
+          if (child === started) child = undefined;
+        });
+        return started;
+      };
       // Relay ports a renderer hands over (see src/preload/utility-ports.ts)
       ipcMain?.on(utilityPortChannel(name), (event, message) => {
+        child ??= startUtility();
+        sentPorts += event.ports.length;
         child.postMessage(message, event.ports);
       });
     }
@@ -272,7 +302,8 @@ class CompassApplication {
   }
 
   private static setupAutoUpdate(): void {
-    if (!process.env.CI || process.env.HADRON_AUTO_UPDATE_ENDPOINT_OVERRIDE) {
+    // The official server would offer to replace this fork with stock Compass
+    if (process.env.HADRON_AUTO_UPDATE_ENDPOINT_OVERRIDE) {
       void CompassAutoUpdateManager.init(this);
     }
   }
@@ -282,6 +313,21 @@ class CompassApplication {
   }
 
   private static setupWindowManager(): void {
+    this.on('new-window', (window) => {
+      window.webContents.on('will-prevent-unload', (event) => {
+        const choice = dialog.showMessageBoxSync(window, {
+          type: 'warning',
+          message: 'Close this window?',
+          detail: 'Unsaved changes and running commands will be lost.',
+          buttons: ['Keep window open', 'Close window'],
+          defaultId: 0,
+          cancelId: 0,
+        });
+        if (choice === 1) {
+          event.preventDefault();
+        }
+      });
+    });
     void CompassWindowManager.init(this);
   }
 
@@ -329,12 +375,13 @@ class CompassApplication {
         debug('Did not agree to license, quitting app.');
         app.quit();
       },
-      'compass:check-secret-storage-is-available': async function () {
-        // Accessing isEncryptionAvailable is not allowed when app is not ready on Windows
-        // https://github.com/electron/electron/issues/33640
-        await app.whenReady();
-        return safeStorage.isEncryptionAvailable();
-      },
+    });
+
+    ipcMain?.handle('compass:check-secret-storage-is-available', async () => {
+      // Accessing isEncryptionAvailable is not allowed when app is not ready on Windows
+      // https://github.com/electron/electron/issues/33640
+      await app.whenReady();
+      return safeStorage.isEncryptionAvailable();
     });
 
     ipcMain?.handle('coverage', () => {
@@ -404,12 +451,26 @@ class CompassApplication {
           await target.setProxy({});
         }
 
-        const agent = createAgent(proxyOptions);
-        const fetch = createFetch(agent || {});
-        this.httpClient?.agent?.destroy();
+        const loadClient = async () => {
+          const { createAgent, createFetch } =
+            await import('@mongodb-js/devtools-proxy-support');
+          const agent = createAgent(proxyOptions);
+          return { agent, fetch: createFetch(agent) };
+        };
+        let client: ReturnType<typeof loadClient> | undefined;
+        this.httpClient?.destroy();
         this.httpClient = Object.assign(this.httpClient ?? {}, {
-          agent,
-          fetch,
+          destroy: () => {
+            client
+              ?.then(({ agent }) => agent.destroy())
+              .catch(() => {
+                // The request that loaded the client reports the error
+              });
+          },
+          fetch: async (url: string, fetchOptions?: RequestInit) => {
+            const { fetch } = await (client ??= loadClient());
+            return fetch(url, fetchOptions);
+          },
         });
 
         log.info(mongoLogId(1_001_000_327), logContext, 'Configured proxy', {

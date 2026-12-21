@@ -113,7 +113,9 @@ function darwinCompassSubMenu(
         label: `About ${electronApp.getName()}`,
         role: 'about',
       },
-      updateSubmenu(windowState, compassApp),
+      ...(process.env.HADRON_AUTO_UPDATE_ENDPOINT_OVERRIDE
+        ? [updateSubmenu(windowState, compassApp)]
+        : []),
       separator(),
       settingsDialogItem(),
       separator(),
@@ -142,6 +144,14 @@ function connectSubMenu(
   app: typeof CompassApplication
 ): MenuItemConstructorOptions {
   const subMenu: MenuTemplate = [
+    {
+      label: 'New &Connection…',
+      accelerator: 'CmdOrCtrl+Shift+N',
+      click() {
+        ipcMain?.broadcastFocused('window:new-connection');
+      },
+    },
+    separator(),
     {
       label: '&Import Saved Connections',
       click() {
@@ -314,7 +324,9 @@ function helpSubMenu(
   if (process.platform !== 'darwin') {
     subMenu.push(separator());
     subMenu.push(nonDarwinAboutItem());
-    subMenu.push(updateSubmenu(windowState, app));
+    if (process.env.HADRON_AUTO_UPDATE_ENDPOINT_OVERRIDE) {
+      subMenu.push(updateSubmenu(windowState, app));
+    }
   }
 
   return {
@@ -375,6 +387,28 @@ function viewSubMenu(
       },
     });
   }
+
+  subMenu.push(separator(), {
+    label: '&Go to…',
+    accelerator: 'CmdOrCtrl+P',
+    click() {
+      ipcMain?.broadcastFocused('window:go-to');
+    },
+  });
+  subMenu.push({
+    label: '&Commands…',
+    accelerator: 'CmdOrCtrl+Shift+P',
+    click() {
+      ipcMain?.broadcastFocused('window:command-palette');
+    },
+  });
+  subMenu.push({
+    label: 'Show or Hide &Sidebar',
+    accelerator: 'CmdOrCtrl+B',
+    click() {
+      ipcMain?.broadcastFocused('window:toggle-sidebar');
+    },
+  });
 
   return {
     label: '&View',

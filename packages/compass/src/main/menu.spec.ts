@@ -22,8 +22,12 @@ function serializable<T>(obj: T): T {
 describe('CompassMenu', function () {
   const App = new EventEmitter() as unknown as typeof CompassApplication;
   let CompassMenu: typeof _CompassMenu;
+  let previousUpdateEndpoint: string | undefined;
 
   beforeEach(async function () {
+    previousUpdateEndpoint = process.env.HADRON_AUTO_UPDATE_ENDPOINT_OVERRIDE;
+    process.env.HADRON_AUTO_UPDATE_ENDPOINT_OVERRIDE =
+      'https://example.invalid';
     App.preferences = await createSandboxFromDefaultPreferences();
     delete require.cache[require.resolve('./menu')];
     // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -32,6 +36,11 @@ describe('CompassMenu', function () {
   });
 
   afterEach(function () {
+    if (previousUpdateEndpoint === undefined) {
+      delete process.env.HADRON_AUTO_UPDATE_ENDPOINT_OVERRIDE;
+    } else {
+      process.env.HADRON_AUTO_UPDATE_ENDPOINT_OVERRIDE = previousUpdateEndpoint;
+    }
     App.removeAllListeners();
     ipcMain.removeAllListeners();
     sinon.restore();
@@ -291,6 +300,11 @@ describe('CompassMenu', function () {
         {
           label: '&Connections',
           submenu: [
+            {
+              label: 'New &Connection…',
+              accelerator: 'CmdOrCtrl+Shift+N',
+            },
+            { type: 'separator' },
             { label: '&Import Saved Connections' },
             { label: '&Export Saved Connections' },
           ],
@@ -322,6 +336,10 @@ describe('CompassMenu', function () {
             { label: 'Actual Size', accelerator: 'CmdOrCtrl+0' },
             { label: 'Zoom In', accelerator: 'CmdOrCtrl+=' },
             { label: 'Zoom Out', accelerator: 'CmdOrCtrl+-' },
+            { type: 'separator' },
+            { label: '&Go to…', accelerator: 'CmdOrCtrl+P' },
+            { label: '&Commands…', accelerator: 'CmdOrCtrl+Shift+P' },
+            { label: 'Show or Hide &Sidebar', accelerator: 'CmdOrCtrl+B' },
           ],
         },
         {

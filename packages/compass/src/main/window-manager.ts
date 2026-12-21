@@ -86,12 +86,54 @@ const DEFAULT_URL =
   process.env.COMPASS_INDEX_RENDERER_URL ||
   pathToFileURL(path.join(__dirname, 'index.html')).toString();
 
+const DEFAULT_WEB_PREFERENCES: WebPreferences = {
+  nodeIntegration: true,
+  contextIsolation: false,
+  nodeIntegrationInWorker: false,
+  preload: path.join(__dirname, 'preload.js'),
+};
+
+const DEFAULT_WINDOW_OPTIONS: BrowserWindowConstructorOptions = {
+  width: DEFAULT_WIDTH,
+  height: DEFAULT_HEIGHT,
+  minWidth: Number(MIN_WIDTH),
+  minHeight: Number(MIN_HEIGHT),
+  /**
+   * On Windows and macOS, this will be set automatically to the optimal
+   * app icon.  Only on Linux do we need to set this explictly.
+   *
+   * @see https://jira.mongodb.org/browse/COMPASS-586
+   */
+  icon: process.platform === 'linux' ? COMPASS_ICON : undefined,
+  show: !!process.env.DEBUG_MAIN_WINDOW,
+  backgroundColor: '#ffffff',
+};
+
+type EarlyWindow = {
+  window: BrowserWindow;
+  readyToShow: Promise<unknown>;
+  /** Lets the page run the application */
+  setReady: () => void;
+};
+
+declare global {
+  /** The window that startup/early-window.js opened before this code was loaded */
+  var compassEarlyWindow: EarlyWindow | undefined;
+}
+
+function takeEarlyWindow(): EarlyWindow | undefined {
+  const early = globalThis.compassEarlyWindow;
+  globalThis.compassEarlyWindow = undefined;
+  return early?.window.isDestroyed() ? undefined : early;
+}
+
 async function showWindowWhenReady(
   bw: BrowserWindow,
+  readyToShow: Promise<unknown>,
   isMaximized?: boolean,
   isFullScreen?: boolean
 ) {
-  await once(bw, 'ready-to-show');
+  await readyToShow;
   if (isMaximized) {
     // win.maximize() maximizes the window.
     // This will also show (but not focus) the window if it isn't being displayed already.
@@ -213,26 +255,13 @@ function showConnectWindow(
     getSavedWindowBounds(compassApp);
 
   const webPreferences: WebPreferences = {
-    nodeIntegration: true,
-    contextIsolation: false,
-    nodeIntegrationInWorker: false,
-    preload: path.join(__dirname, 'preload.js'),
+    ...DEFAULT_WEB_PREFERENCES,
     ...opts.webPreferences,
   };
 
   const windowOpts = {
+    ...DEFAULT_WINDOW_OPTIONS,
     ...bounds,
-    minWidth: Number(MIN_WIDTH),
-    minHeight: Number(MIN_HEIGHT),
-    /**
-     * On Windows and macOS, this will be set automatically to the optimal
-     * app icon.  Only on Linux do we need to set this explictly.
-     *
-     * @see https://jira.mongodb.org/browse/COMPASS-586
-     */
-    icon: process.platform === 'linux' ? COMPASS_ICON : undefined,
-    show: !!process.env.DEBUG_MAIN_WINDOW,
-    backgroundColor: '#ffffff',
     ...opts,
     webPreferences,
   };
@@ -252,7 +281,17 @@ function showConnectWindow(
   );
 
   debug('creating new main window:', windowOpts);
-  let window: BrowserWindow | null = new BrowserWindow(windowOpts);
+  const early =
+    rendererUrl === DEFAULT_URL && Object.keys(opts).length === 0
+      ? takeEarlyWindow()
+      : undefined;
+  let window: BrowserWindow | null =
+    early?.window ?? new BrowserWindow(windowOpts);
+  if (early) {
+    early.window.setMinimumSize(Number(MIN_WIDTH), Number(MIN_HEIGHT));
+    early.window.setIcon(COMPASS_ICON);
+    early.window.setBounds(bounds);
+  }
   if (mongodbUrl) {
     registerMongoDbUrlForBrowserWindow(window, mongodbUrl);
   }
@@ -305,9 +344,18 @@ function showConnectWindow(
 
   debug(`Loading page ${rendererUrl} in main window`);
 
-  void showWindowWhenReady(window, isMaximized, isFullScreen);
+  void showWindowWhenReady(
+    window,
+    early?.readyToShow ?? once(window, 'ready-to-show'),
+    isMaximized,
+    isFullScreen
+  );
 
-  void window.loadURL(rendererUrl);
+  if (early) {
+    early.setReady();
+  } else {
+    void window.loadURL(rendererUrl);
+  }
 
   /**
    * Open all external http links in the system's web browser.
@@ -441,13 +489,14 @@ class CompassWindowManager {
       'compass:log'(_evt, meta) {
         ipcMain?.broadcast('compass:log', meta);
       },
-      'compass:get-window-auto-connect-preferences': (evt) => {
-        const bw = BrowserWindow.fromWebContents(evt.sender);
-        return getWindowAutoConnectPreferences(bw, compassApp.preferences);
-      },
       'test:show-connect-window': () => void showConnectWindow(compassApp),
       'app:connect-in-new-window': (event, connectionId: string) =>
         void showConnectWindow(compassApp, { connectionId }),
+    });
+
+    ipcMain?.handle('compass:get-window-auto-connect-preferences', (evt) => {
+      const bw = BrowserWindow.fromWebContents(evt.sender);
+      return getWindowAutoConnectPreferences(bw, compassApp.preferences);
     });
 
     ipcMain?.on('show-file', (evt, filename: string) => {

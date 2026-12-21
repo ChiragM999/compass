@@ -7,6 +7,7 @@ setupHadronDistribution();
 // ------------------------------------------------------------
 
 import { app, dialog, crashReporter } from 'electron';
+import { redactDiagnostic } from './handle-error';
 import { handleUncaughtException } from './handle-uncaught-exception';
 import { handleUnhandledRejection } from './handle-unhandled-rejection';
 import { initialize as initializeElectronRemote } from '@electron/remote/main';
@@ -27,7 +28,10 @@ import chalk from 'chalk';
 import { installEarlyLoggingListener } from './logging';
 import { installEarlyOpenUrlListener } from './window-manager';
 
-crashReporter.start({ uploadToServer: false });
+// startup/early-window.js has started it already if there is a window
+if (!globalThis.compassEarlyWindow) {
+  crashReporter.start({ uploadToServer: false });
+}
 
 initializeElectronRemote();
 installEarlyLoggingListener();
@@ -59,7 +63,9 @@ async function main(): Promise<void> {
     ...globalPreferences.global,
     ...globalPreferences.hardcoded,
   };
-  const preferenceParseErrorsString = preferenceParseErrors.join('\n');
+  const preferenceParseErrorsString = preferenceParseErrors.length
+    ? redactDiagnostic(preferenceParseErrors.join('\n'))
+    : '';
   if (preferences.version) {
     process.stdout.write(`${app.getName()} ${app.getVersion()}\n`);
     return app.exit(0);
@@ -132,13 +138,21 @@ async function main(): Promise<void> {
     process.on('uncaughtException', (err) => {
       process.stderr.write('Exiting due to uncaughtException:\n');
       // eslint-disable-next-line no-console
-      console.error(err);
+      console.error(
+        redactDiagnostic(
+          err instanceof Error ? (err.stack ?? err.message) : String(err)
+        )
+      );
       void CompassApplication.runExitHandlers().finally(() => app.exit(1));
     });
     process.on('unhandledRejection', (err) => {
       process.stderr.write('Exiting due to unhandledRejection:\n');
       // eslint-disable-next-line no-console
-      console.error(err);
+      console.error(
+        redactDiagnostic(
+          err instanceof Error ? (err.stack ?? err.message) : String(err)
+        )
+      );
       void CompassApplication.runExitHandlers().finally(() => app.exit(1));
     });
   }
@@ -149,7 +163,11 @@ async function main(): Promise<void> {
     if (mode === 'CLI') {
       process.stderr.write('Exiting due to try/catch:\n');
       // eslint-disable-next-line no-console
-      console.error(e);
+      console.error(
+        redactDiagnostic(
+          e instanceof Error ? (e.stack ?? e.message) : String(e)
+        )
+      );
     } else {
       await handleUncaughtException(e as Error);
     }
@@ -199,9 +217,12 @@ async function main(): Promise<void> {
           storages
         );
       }
-    } catch (err: any) {
+    } catch (err) {
       // eslint-disable-next-line no-console
-      console.error('Failed to perform operation', err?.message ?? err);
+      console.error(
+        'Failed to perform operation',
+        redactDiagnostic(err instanceof Error ? err.message : String(err))
+      );
       exitCode = 1;
     } finally {
       await CompassApplication.runExitHandlers();
