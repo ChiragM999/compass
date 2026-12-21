@@ -14,6 +14,8 @@ import { LogoIcon } from '../icons/logo-icon';
 import { ServerIcon } from '../icons/server-icon';
 import { useContextMenuGroups } from '../context-menu';
 import { useTabTheme } from './use-tab-theme';
+import type { WorkspaceTabSplitAction } from './split-tabs';
+import { getSplitMenuItems } from './split-tabs';
 
 function focusedChild(className: string) {
   return `&:hover ${className}, &:focus-visible ${className}, &:focus-within:not(:focus) ${className}`;
@@ -40,7 +42,7 @@ const tabStyles = css({
 
   maxWidth: spacing[800] * 6, // 192px
   minWidth: spacing[1600] + spacing[800], // 96px
-  height: spacing[1000],
+  height: `var(--workspace-tab-height, ${spacing[1000]}px)`,
   position: 'relative',
   outline: 'none',
 
@@ -131,6 +133,23 @@ const selectedTabStyles = css({
   },
 });
 
+// Both tabs of a split look selected, only the active one has the top border
+const activeSplitTabStyles = css({
+  '&::before': {
+    backgroundColor: `var(--workspace-tab-selected-top-border-color, ${palette.green.dark1})`,
+  },
+});
+
+const otherSplitTabStyles = css({
+  '&:hover': {
+    cursor: 'pointer',
+  },
+  '&::before': {
+    backgroundColor: 'var(--workspace-tab-top-border-color)',
+    filter: 'none',
+  },
+});
+
 const selectedThemedTabStyles = css({});
 
 const draggingTabStyles = css({
@@ -196,9 +215,17 @@ export type WorkspaceTabCoreProps = {
   onClose: () => void;
   onCloseAllOthers: () => void;
   tabContentId: string;
+  splitSide?: 'left' | 'right';
+  onSplitAction?: (action: WorkspaceTabSplitAction) => void;
 };
 
 type TabProps = WorkspaceTabCoreProps & WorkspaceTabPluginProps;
+
+function preventMiddleClickDefault(event: React.MouseEvent) {
+  if (event.button === 1) {
+    event.preventDefault();
+  }
+}
 
 function Tab({
   connectionName,
@@ -213,6 +240,8 @@ function Tab({
   onClose,
   onCloseAllOthers,
   tabContentId,
+  splitSide,
+  onSplitAction,
   iconGlyph,
   className: tabClassName,
   ...props
@@ -224,9 +253,21 @@ function Tab({
   });
   const tabTheme = useTabTheme();
 
+  const middleClickProps: React.HTMLProps<HTMLDivElement> = {
+    // Keeps the focus where it is
+    onMouseDown: preventMiddleClickDefault,
+    // On Linux releasing the middle button pastes into the focused editor
+    onMouseUp: preventMiddleClickDefault,
+    onAuxClick: (event) => {
+      if (event.button === 1) {
+        onClose();
+      }
+    },
+  };
   const tabProps = mergeProps<HTMLDivElement>(
     defaultActionProps,
     listeners ?? {},
+    middleClickProps,
     props
   );
 
@@ -248,8 +289,12 @@ function Tab({
           { label: 'Duplicate', onAction: onDuplicate },
         ],
       },
+      onSplitAction && {
+        telemetryLabel: 'Workspace Tab Split',
+        items: getSplitMenuItems(splitSide, onSplitAction),
+      },
     ],
-    [onCloseAllOthers, onDuplicate]
+    [onCloseAllOthers, onDuplicate, splitSide, onSplitAction]
   );
 
   const mergedRef = useMergeRefs([setNodeRef, contextMenuRef]);
@@ -277,7 +322,9 @@ function Tab({
             tabStyles,
             themeClass,
             inferredFromPrivileges && inferredFromPrivilegesStyles,
-            isSelected && selectedTabStyles,
+            (isSelected || splitSide) && selectedTabStyles,
+            splitSide &&
+              (isSelected ? activeSplitTabStyles : otherSplitTabStyles),
             isSelected && tabTheme && selectedThemedTabStyles,
             isDragging && draggingTabStyles,
             tabClassName

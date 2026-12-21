@@ -1,5 +1,7 @@
 import React from 'react';
 import {
+  fireEvent,
+  waitFor,
   render,
   screen,
   cleanup,
@@ -8,6 +10,7 @@ import {
 import { expect } from 'chai';
 import sinon from 'sinon';
 
+import { Modal } from '../leafygreen';
 import { WorkspaceTabs } from './workspace-tabs';
 import { Tab, type WorkspaceTabCoreProps } from './tab';
 
@@ -66,9 +69,20 @@ describe('WorkspaceTabs', function () {
           onDuplicateTab={onDuplicateSpy}
           onCloseAllOtherTabs={onCloseAllOthersSpy}
           tabs={[]}
-          selectedTabIndex={0}
+          selectedTabIndex={-1}
+          split={{ activeSide: 'right', otherTabId: 'left' }}
+          onToggleSplit={onSelectSpy}
         />
       );
+    });
+
+    it('routes close and new tab shortcuts in the empty group', function () {
+      fireEvent.keyDown(window, { ctrlKey: true, code: 'KeyW' });
+      expect(onCloseTabSpy).to.have.been.calledOnceWith(-1);
+      fireEvent.keyDown(window, { ctrlKey: true, code: 'KeyT' });
+      expect(onCreateNewTabSpy).to.have.been.calledOnce;
+      screen.getByLabelText('End split view').click();
+      expect(onSelectSpy).to.have.been.calledOnce;
     });
 
     it('should render a create new tab button', async function () {
@@ -104,6 +118,64 @@ describe('WorkspaceTabs', function () {
       );
     });
 
+    for (const code of ['KeyW', 'Tab']) {
+      it(`leaves an open modal in control of Ctrl+${code}`, async function () {
+        render(
+          <Modal open setOpen={() => undefined}>
+            <input aria-label="Draft name" />
+          </Modal>
+        );
+        const input = await screen.findByLabelText('Draft name');
+        input.focus();
+        expect(document.activeElement).to.equal(input);
+        fireEvent.keyDown(input, {
+          ctrlKey: true,
+          key: code === 'KeyW' ? 'w' : 'Tab',
+          code,
+        });
+        expect(onCloseTabSpy).not.to.have.been.called;
+        expect(document.querySelector('[aria-label="Switch tab"]')).to.be.null;
+      });
+    }
+    it('ignores shortcuts when the dialog does not have focus', function () {
+      render(<div role="alertdialog" aria-modal="true" />);
+      fireEvent.keyDown(window, { ctrlKey: true, code: 'KeyT' });
+      expect(onCreateNewTabSpy).not.to.have.been.called;
+    });
+
+    it('cancels an active preview when a dialog appears', async function () {
+      fireEvent.keyDown(window, { ctrlKey: true, key: 'Tab' });
+      expect(screen.getByRole('listbox')).to.exist;
+      render(<div role="dialog" />);
+      await waitFor(() => {
+        expect(document.querySelector('[aria-label="Switch tab"]')).to.be.null;
+      });
+      fireEvent.keyUp(window, { key: 'Control' });
+      expect(onSelectSpy).not.to.have.been.called;
+    });
+
+    it('previews in strip order, wraps and commits on Control release', function () {
+      fireEvent.keyDown(window, { ctrlKey: true, key: 'Tab' });
+      expect(
+        screen.getByRole('listbox').getAttribute('aria-activedescendant')
+      ).to.equal('preview-3-content');
+      fireEvent.keyDown(window, { ctrlKey: true, key: 'Tab' });
+      expect(onSelectSpy).not.to.have.been.called;
+      fireEvent.keyUp(window, { key: 'Control' });
+      expect(onSelectSpy).to.have.been.calledOnceWith(0);
+    });
+    it('cancels a reverse preview and supports clicking a row', function () {
+      fireEvent.keyDown(window, { ctrlKey: true, shiftKey: true, key: 'Tab' });
+      expect(screen.getByRole('option', { selected: true }).id).to.equal(
+        'preview-1-content'
+      );
+      fireEvent.keyDown(window, { key: 'Escape' });
+      fireEvent.keyUp(window, { key: 'Control' });
+      expect(onSelectSpy).not.to.have.been.called;
+      fireEvent.keyDown(window, { ctrlKey: true, key: 'Tab' });
+      fireEvent.click(screen.getAllByRole('option')[0]);
+      expect(onSelectSpy).to.have.been.calledOnceWith(0);
+    });
     it('should render all of the tab namespaces', function () {
       expect(screen.getByText('mock-tab-1')).to.be.visible;
       expect(screen.getByText('mock-tab-2')).to.be.visible;

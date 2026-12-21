@@ -24,7 +24,8 @@ import { RadioBoxGroup } from './components/radio-box-group';
 import { ResizeHandle, ResizeDirection } from './components/resize-handle';
 import { Accordion } from './components/accordion';
 import { CollapsibleFieldSet } from './components/collapsible-field-set';
-import { WorkspaceTabs } from './components/workspace-tabs/workspace-tabs';
+import { WorkspaceTabs, hasOpenWorkspaceDialog } from './components/workspace-tabs/workspace-tabs';
+import type { WorkspaceTabSplitAction } from './components/workspace-tabs/split-tabs';
 import ResizableSidebar, {
   defaultSidebarWidth,
 } from './components/resizeable-sidebar';
@@ -142,6 +143,8 @@ export {
   ResizableSidebar,
   WarningSummary,
   WorkspaceTabs,
+  hasOpenWorkspaceDialog,
+  type WorkspaceTabSplitAction,
   defaultSidebarWidth,
   createElectronFileInputBackend,
   createJSDomFileInputDummyBackend,
@@ -194,7 +197,11 @@ export { useDefaultAction } from './hooks/use-default-action';
 export { useSortControls, useSortedItems } from './hooks/use-sort';
 export * from './hooks/use-formatted-date';
 export { fontFamilies } from '@leafygreen-ui/tokens';
-export { default as BSONValue } from './components/bson-value';
+export {
+  default as BSONValue,
+  formatBSONCellText,
+  renderBSONCellValue,
+} from './components/bson-value';
 export * as DocumentList from './components/document-list';
 export { KeylineCard } from './components/keyline-card';
 export { variantColors as codePalette } from '@leafygreen-ui/code';
@@ -238,6 +245,7 @@ export {
   type VirtualListProps,
   type ItemRenderer as VirtualListItemRenderer,
 } from './components/virtual-list';
+export { RenderInView, renderWhenIdle } from './components/render-in-view';
 export { SelectList } from './components/select-list';
 export { SelectListWithGroups } from './components/select-list-with-groups';
 export type { SelectGroup } from './components/select-list-with-groups';

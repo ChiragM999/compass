@@ -1,10 +1,12 @@
 import React, {
   useEffect,
+  useLayoutEffect,
   useCallback,
   useMemo,
   useRef,
   useState,
 } from 'react';
+import { createPortal } from 'react-dom';
 import { css, cx } from '@leafygreen-ui/emotion';
 import { palette } from '@leafygreen-ui/palette';
 import { spacing } from '@leafygreen-ui/tokens';
@@ -28,8 +30,15 @@ import type { FocusState } from '../../hooks/use-focus-hover';
 import { FocusStates, useFocusState } from '../../hooks/use-focus-hover';
 import { Icon, IconButton } from '../leafygreen';
 import { mergeProps } from '../../utils/merge-props';
-import { useHotkeys } from '../../hooks/use-hotkeys';
+
 import type { Tab, WorkspaceTabCoreProps } from './tab';
+import type { WorkspaceTabSplitAction, WorkspaceTabsSplit } from './split-tabs';
+import {
+  SplitDropZones,
+  getDropSide,
+  getSplitSide,
+  tabsCollisionDetection,
+} from './split-tabs';
 
 export const scrollbarThumbLightTheme = rgba(palette.gray.base, 0.65);
 export const scrollbarThumbDarkTheme = rgba(palette.gray.base, 0.65);
@@ -46,7 +55,7 @@ const tabsContainerStyles = css({
       height: spacing[100],
     },
   },
-  minHeight: 36,
+  minHeight: 'var(--workspace-tab-strip-min-height, 36px)',
 });
 
 const tabsContainerLightStyles = css({
@@ -80,7 +89,7 @@ const newTabContainerStyles = css({
 });
 
 const createNewTabButtonStyles = css({
-  margin: spacing[100],
+  margin: `var(--workspace-new-tab-margin, ${spacing[100]}px)`,
 });
 
 const sortableItemContainerStyles = css({
@@ -98,6 +107,7 @@ function useTabListKeyboardNavigation<HTMLDivElement>({
 }): [React.HTMLProps<HTMLDivElement>] {
   const onKeyDown = useCallback(
     (evt: React.KeyboardEvent<HTMLDivElement>) => {
+      if (evt.altKey || evt.ctrlKey) return;
       let nextTabbable = -1;
 
       if (evt.key === 'ArrowLeft') {
@@ -141,10 +151,19 @@ function useTabListKeyboardNavigation<HTMLDivElement>({
 
 type TabItem = {
   id: string;
+  /** Short name of the tab, for the places that can't show the tab itself */
+  label?: string;
+  subtitle?: string;
+  glyph?: React.ComponentProps<typeof Icon>['glyph'];
   renderTab: (props: WorkspaceTabCoreProps) => ReturnType<typeof Tab>;
 };
 
-type SortableItemProps = {
+type SplitProps = {
+  split?: WorkspaceTabsSplit | null;
+  onSplitAction?: (action: WorkspaceTabSplitAction, tabIndex: number) => void;
+};
+
+type SortableItemProps = SplitProps & {
   tab: TabItem;
   index: number;
   selectedTabIndex: number;
@@ -155,7 +174,8 @@ type SortableItemProps = {
   onCloseAllOthers: (tabIndex: number) => void;
 };
 
-type SortableListProps = {
+type SortableListProps = SplitProps & {
+  splitContainerRef?: React.RefObject<HTMLElement>;
   tabs: TabItem[];
   selectedTabIndex: number;
   onMove: (oldTabIndex: number, newTabIndex: number) => void;
@@ -165,7 +185,12 @@ type SortableListProps = {
   onCloseAllOthers: (tabIndex: number) => void;
 };
 
-type WorkspaceTabsProps = {
+type WorkspaceTabsProps = SplitProps & {
+  onToggleSplit?: () => void;
+  focused?: boolean;
+  onPreviewSelect?: (index: number) => void;
+  /** Element that shows the tab contents, accepts dragged tabs */
+  splitContainerRef?: React.RefObject<HTMLElement>;
   'aria-label': string;
   onCreateNewTab: () => void;
   onSelectTab: (tabIndex: number) => void;
@@ -173,6 +198,7 @@ type WorkspaceTabsProps = {
   onSelectPrevTab: () => void;
   onDuplicateTab: (tabIndex: number) => void;
   onCloseTab: (tabIndex: number) => void;
+  onReopenTab?: () => void;
   onCloseAllOtherTabs: (tabIndex: number) => void;
   onMoveTab: (oldTabIndex: number, newTabIndex: number) => void;
   tabs: TabItem[];
@@ -220,9 +246,13 @@ const SortableList = ({
   onDuplicate,
   onClose,
   onCloseAllOthers,
+  split,
+  onSplitAction,
+  splitContainerRef,
 }: SortableListProps) => {
   const items = tabs.map((tab) => tab.id);
   const [activeId, setActiveId] = useState<UniqueIdentifier | null>(null);
+  const [dropContainer, setDropContainer] = useState<HTMLElement | null>(null);
   const sensors = useSensors(
     useSensor(MouseSensor, {
       // Require the mouse to move by 10 pixels before activating.
@@ -258,15 +288,35 @@ const SortableList = ({
     <DndContext
       sensors={sensors}
       autoScroll={false}
+      collisionDetection={tabsCollisionDetection}
       onDragStart={({ active }) => {
         if (!active) {
           return;
         }
 
         setActiveId(active.id);
+        setDropContainer(splitContainerRef?.current ?? null);
       }}
-      onDragEnd={({ active, over }) => {
+      onDragEnd={({ active, over, activatorEvent, delta }) => {
         setActiveId(null);
+        const strip =
+          split && activatorEvent instanceof MouseEvent
+            ? document
+                .elementFromPoint(
+                  activatorEvent.clientX + delta.x,
+                  activatorEvent.clientY + delta.y
+                )
+                ?.closest<HTMLElement>('[data-strip-side]')?.dataset.stripSide
+            : undefined;
+        const side =
+          strip && strip !== split?.activeSide ? strip : getDropSide(over?.id);
+        if (side) {
+          onSplitAction?.(
+            side === 'left' ? 'split-left' : 'split-right',
+            tabs.findIndex((tab) => tab.id === active.id)
+          );
+          return;
+        }
         if (over && active.id !== over.id) {
           onSortEnd({ oldIndex: active.id, newIndex: over.id });
         }
@@ -286,10 +336,21 @@ const SortableList = ({
               onClose={onClose}
               onCloseAllOthers={onCloseAllOthers}
               selectedTabIndex={selectedTabIndex}
+              split={split}
+              onSplitAction={onSplitAction}
             />
           ))}
         </div>
       </SortableContext>
+      {activeId !== null && onSplitAction && dropContainer && (
+        <SplitDropZones
+          container={dropContainer}
+          tabs={tabs}
+          draggedTabId={activeId}
+          selectedTabId={tabs[selectedTabIndex]?.id}
+          split={split}
+        />
+      )}
     </DndContext>
   );
 };
@@ -303,6 +364,8 @@ const SortableItem = ({
   onDuplicate,
   onClose,
   onCloseAllOthers,
+  split,
+  onSplitAction,
 }: SortableItemProps) => {
   const onTabSelected = useCallback(() => {
     onSelect(index);
@@ -320,6 +383,13 @@ const SortableItem = ({
     onCloseAllOthers(index);
   }, [onCloseAllOthers, index]);
 
+  const onTabSplitAction = useCallback(
+    (action: WorkspaceTabSplitAction) => {
+      onSplitAction?.(action, index);
+    },
+    [onSplitAction, index]
+  );
+
   const isSelected = useMemo(
     () => selectedTabIndex === index,
     [selectedTabIndex, index]
@@ -335,14 +405,37 @@ const SortableItem = ({
     onDuplicate: onTabDuplicated,
     onClose: onTabClosed,
     onCloseAllOthers: onAllOthersTabsClosed,
+    splitSide: getSplitSide(tabId, isSelected, split),
+    onSplitAction: onSplitAction && onTabSplitAction,
   });
 };
 
+export function hasOpenWorkspaceDialog() {
+  const dialogs = document.querySelectorAll(
+    'dialog[open], [aria-modal="true"], [role="dialog"], [role="alertdialog"]'
+  );
+  return Array.from(dialogs).some((dialog) => {
+    if (dialog.closest('dialog:not([open]), [hidden], [aria-hidden="true"]')) {
+      return false;
+    }
+    for (let node: Element | null = dialog; node; node = node.parentElement) {
+      const style = window.getComputedStyle(node);
+      if (style.display === 'none' || style.visibility === 'hidden')
+        return false;
+    }
+    return true;
+  });
+}
+
 function WorkspaceTabs({
-  ['aria-label']: ariaLabel,
+  'aria-label': ariaLabel,
+  focused = true,
+  onToggleSplit,
+  onPreviewSelect,
   onCreateNewTab,
   onDuplicateTab,
   onCloseTab,
+  onReopenTab,
   onCloseAllOtherTabs,
   onMoveTab,
   onSelectTab,
@@ -350,6 +443,9 @@ function WorkspaceTabs({
   onSelectPrevTab,
   tabs,
   selectedTabIndex,
+  split,
+  onSplitAction,
+  splitContainerRef,
 }: WorkspaceTabsProps) {
   const darkMode = useDarkMode();
   const rovingFocusProps = useRovingTabIndex<HTMLDivElement>({
@@ -366,68 +462,224 @@ function WorkspaceTabs({
     navigationProps
   );
 
-  useHotkeys(
-    'ctrl + tab',
-    (e) => {
+  const strip = useRef<HTMLDivElement>(null);
+  const [target, setTarget] = useState<string | null>(null);
+  const priorFocus = useRef<HTMLElement | null>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const index = tabs.findIndex((t) => t.id === target);
+  const choose = (i: number) => {
+    setTarget(null);
+    if (tabs[i]) (onPreviewSelect ?? onSelectTab)(i);
+  };
+  const handlers = useRef<{
+    down: (event: KeyboardEvent) => void;
+    up: (event: KeyboardEvent) => void;
+  } | null>(null);
+  useLayoutEffect(() => {
+    const down = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey || target)) return;
+      if (hasOpenWorkspaceDialog()) {
+        setTarget(null);
+        return;
+      }
+      // Sidebar tree items consume letter keys before document-level hotkeys.
+      if (!e.altKey && (e.ctrlKey || e.metaKey) && !e.defaultPrevented) {
+        const action = e.shiftKey
+          ? e.code === 'BracketRight'
+            ? onSelectNextTab
+            : e.code === 'BracketLeft'
+            ? onSelectPrevTab
+            : e.code === 'KeyT'
+            ? onReopenTab
+            : undefined
+          : e.code === 'KeyT'
+          ? onCreateNewTab
+          : e.code === 'KeyW'
+          ? () => onCloseTab(selectedTabIndex)
+          : undefined;
+        if (action) {
+          e.preventDefault();
+          e.stopPropagation();
+          setTarget(null);
+          action();
+          return;
+        }
+      }
+      if (e.key === 'Escape' && target) {
+        e.preventDefault();
+        e.stopPropagation();
+        setTarget(null);
+        priorFocus.current?.focus({ preventScroll: true });
+        return;
+      }
+      if (
+        e.key !== 'Tab' ||
+        !e.ctrlKey ||
+        e.altKey ||
+        e.metaKey ||
+        !tabs.length
+      )
+        return;
       e.preventDefault();
       e.stopPropagation();
-      onSelectNextTab();
-    },
-    [onSelectNextTab]
-  );
-  useHotkeys(
-    'ctrl + shift + tab',
-    (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      onSelectPrevTab();
-    },
-    [onSelectPrevTab]
-  );
-  useHotkeys(
-    'mod + shift + ]',
-    (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      onSelectNextTab();
-    },
-    [onSelectNextTab]
-  );
-  useHotkeys(
-    'mod + shift + [',
-    (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      onSelectPrevTab();
-    },
-    [onSelectPrevTab]
-  );
-  useHotkeys(
-    'mod + w',
-    (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      onCloseTab(selectedTabIndex);
-    },
-    [onCloseTab, selectedTabIndex]
-  );
-  useHotkeys(
-    'mod + t',
-    (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      onCreateNewTab();
-    },
-    [onCreateNewTab]
-  );
-
+      if (!target && document.activeElement instanceof HTMLElement)
+        priorFocus.current = document.activeElement;
+      setTarget((previous) => {
+        const i = tabs.findIndex((t) => t.id === previous);
+        return tabs[
+          ((i < 0 ? selectedTabIndex : i) +
+            (e.shiftKey ? -1 : 1) +
+            tabs.length) %
+            tabs.length
+        ].id;
+      });
+    };
+    const up = (e: KeyboardEvent) => {
+      if (e.key === 'Control' && target) {
+        if (hasOpenWorkspaceDialog()) setTarget(null);
+        else choose(index);
+      }
+    };
+    handlers.current = { down, up };
+  });
+  useEffect(() => {
+    if (!focused) {
+      setTarget(null);
+      return;
+    }
+    const down = (event: KeyboardEvent) => handlers.current?.down(event);
+    const up = (event: KeyboardEvent) => handlers.current?.up(event);
+    const cancel = () => setTarget(null);
+    window.addEventListener('keydown', down, true);
+    window.addEventListener('keyup', up, true);
+    window.addEventListener('blur', cancel);
+    return () => {
+      window.removeEventListener('keydown', down, true);
+      window.removeEventListener('keyup', up, true);
+      window.removeEventListener('blur', cancel);
+    };
+  }, [focused]);
+  const previewing = target !== null;
+  useEffect(() => {
+    if (!previewing) return;
+    const cancelIfModal = () => {
+      if (hasOpenWorkspaceDialog()) setTarget(null);
+    };
+    const observer = new MutationObserver(cancelIfModal);
+    observer.observe(document.body, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: [
+        'open',
+        'role',
+        'aria-modal',
+        'aria-hidden',
+        'hidden',
+        'style',
+        'class',
+      ],
+    });
+    cancelIfModal();
+    return () => observer.disconnect();
+  }, [previewing]);
+  useEffect(() => {
+    list.current?.focus({ preventScroll: true });
+    list.current
+      ?.querySelector('[aria-selected="true"]')
+      ?.scrollIntoView?.({ block: 'nearest' });
+  }, [target]);
+  const bounds = target ? strip.current?.getBoundingClientRect() : null;
+  const pane = target
+    ? splitContainerRef?.current?.getBoundingClientRect()
+    : null;
   return (
     <div
+      ref={strip}
       className={cx(
         tabsContainerStyles,
         darkMode ? tabsContainerDarkStyles : tabsContainerLightStyles
       )}
     >
+      {focused &&
+        index >= 0 &&
+        bounds &&
+        createPortal(
+          <div
+            ref={list}
+            role="listbox"
+            aria-label="Switch tab"
+            aria-activedescendant={'preview-' + target}
+            tabIndex={-1}
+            className={css({
+              position: 'fixed',
+              transform: 'translate(-50%,-50%)',
+              zIndex: 10000,
+              overflowY: 'auto',
+              borderRadius: 8,
+              padding: 8,
+              boxShadow: '0 8px 36px rgba(0,0,0,.32)',
+              background: darkMode ? palette.gray.dark3 : palette.white,
+              color: darkMode ? palette.white : palette.gray.dark3,
+            })}
+            style={{
+              left: bounds.left + bounds.width / 2,
+              top: pane ? pane.top + pane.height / 2 : '50%',
+              width: Math.min(420, bounds.width - 24),
+              maxHeight: (pane?.height ?? window.innerHeight) * 0.72,
+            }}
+          >
+            {tabs.map((tab, i) => (
+              <div
+                role="option"
+                key={tab.id}
+                id={'preview-' + tab.id}
+                aria-selected={i === index}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => choose(i)}
+                className={css({
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 12,
+                  cursor: 'pointer',
+                  padding: '8px 12px',
+                  borderRadius: 5,
+                  '&[aria-selected=true]': {
+                    background: darkMode
+                      ? palette.green.dark2
+                      : palette.green.light3,
+                  },
+                  '&:hover': {
+                    boxShadow: 'inset 0 0 0 1px ' + palette.green.base,
+                  },
+                })}
+              >
+                <Icon glyph={tab.glyph ?? 'Folder'} />
+                <div
+                  style={{
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {tab.label ?? tab.id}
+                  <br />
+                  <small>
+                    {[
+                      strip.current?.querySelectorAll<HTMLElement>(
+                        '[role=tab]'
+                      )[i]?.dataset.connectionName,
+                      tab.subtitle,
+                    ]
+                      .filter(Boolean)
+                      .join(' / ')}
+                  </small>
+                </div>
+              </div>
+            ))}
+          </div>,
+          document.body
+        )}
       <div className={tabsListContainerStyles}>
         <div
           className={tabsListStyles}
@@ -444,6 +696,9 @@ function WorkspaceTabs({
             onClose={onCloseTab}
             onCloseAllOthers={onCloseAllOtherTabs}
             selectedTabIndex={selectedTabIndex}
+            split={split}
+            onSplitAction={onSplitAction}
+            splitContainerRef={splitContainerRef}
           />
         </div>
         <div className={newTabContainerStyles}>
@@ -454,6 +709,14 @@ function WorkspaceTabs({
           >
             <Icon role="presentation" glyph="Plus" />
           </IconButton>
+          {onToggleSplit && (split || tabs.length > 0) && (
+            <IconButton
+              aria-label={split ? 'End split view' : 'Split view'}
+              onClick={onToggleSplit}
+            >
+              <Icon role="presentation" glyph="SplitVertical" />
+            </IconButton>
+          )}
         </div>
       </div>
     </div>
