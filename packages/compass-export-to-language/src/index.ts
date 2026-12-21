@@ -14,4 +14,5 @@ const ExportToLanguagePlugin = registerCompassPlugin(
   }
 );
 
+export { ExportToLanguagePlugin };
 export default ExportToLanguagePlugin;

@@ -114,10 +114,15 @@ export function activatePlugin(
   on(
     localAppRegistry,
     'open-aggregation-export-to-language',
-    (aggregation: string) => {
+    (
+      aggregation: string,
+      options?: { collation?: string; maxTimeMS?: string }
+    ) => {
       store.dispatch(
         openModal({
           aggregation: aggregation,
+          ...(options?.collation && { collation: options.collation }),
+          ...(options?.maxTimeMS && { maxTimeMS: options.maxTimeMS }),
           exportMode: 'Pipeline',
         })
       );

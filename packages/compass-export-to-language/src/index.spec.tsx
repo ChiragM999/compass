@@ -1,4 +1,6 @@
 import React from 'react';
+import sinon from 'sinon';
+import * as transpiler from './modules/transpiler';
 import {
   screen,
   render,
@@ -40,6 +42,21 @@ describe('ExportToLanguagePlugin', function () {
   const Plugin = ExportToLanguagePlugin.withMockServices({ dataService });
 
   describe('on `open-query-export-to-language` event', function () {
+    it('only transpiles when the dialog opens', async function () {
+      const run = sinon.spy(transpiler, 'runTranspiler');
+      try {
+        const { localAppRegistry } = render(<Plugin namespace="db.coll" />);
+        expect(run).not.to.have.been.called;
+        localAppRegistry.emit('open-query-export-to-language', {
+          filter: '{x: 1}',
+        });
+        await screen.findByTestId('export-to-language-output');
+        expect(run).to.have.been.called;
+      } finally {
+        run.restore();
+      }
+    });
+
     it('should show query export to language modal', async function () {
       const { localAppRegistry } = render(
         <Plugin namespace="db.coll"></Plugin>

@@ -20,6 +20,8 @@ const EXPORT_MODES: ExportMode[] = [
 export type AggregationExpression = {
   exportMode: 'Pipeline';
   aggregation: string;
+  collation?: string;
+  maxTimeMS?: string;
 };
 
 export type QueryExpression = {
@@ -78,6 +80,19 @@ export function runTranspiler({
   let output = '';
 
   if (includeDrivers) {
+    const expression =
+      'aggregation' in inputExpression
+        ? {
+            aggregation: inputExpression.aggregation,
+            exportMode: mode,
+            ...(inputExpression.collation && {
+              collation: inputExpression.collation,
+            }),
+            ...(inputExpression.maxTimeMS && {
+              maxTimeMS: inputExpression.maxTimeMS,
+            }),
+          }
+        : inputExpression;
     const ns = toNS(namespace);
     const toCompile = Object.assign(
       {
@@ -87,7 +102,7 @@ export function runTranspiler({
           uri: maybeProtectConnectionString(protectConnectionStrings, uri),
         },
       },
-      inputExpression
+      expression
     );
     output = compiler.shell[outputLanguage].compileWithDriver(
       toCompile,

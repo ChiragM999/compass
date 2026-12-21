@@ -3,15 +3,28 @@ import type { FavoriteQuery } from '@mongodb-js/my-queries-storage';
 import type { SavedQueryAggregationThunkAction } from './index';
 
 function formatQuery(query: FavoriteQuery) {
-  const { collation, filter, limit, project, skip, sort } = query;
+  const {
+    collation,
+    filter,
+    hint,
+    limit,
+    maxTimeMS,
+    project,
+    skip,
+    sort,
+    update,
+  } = query;
   return EJSON.stringify(
     {
       collation,
       filter,
+      ...(hint != null && { hint }),
       limit,
+      ...(maxTimeMS != null && { maxTimeMS }),
       project,
       skip,
       sort,
+      ...(update != null && { update }),
     },
     undefined,
     2

@@ -130,6 +130,7 @@ const ExportToLanguageModal: React.FunctionComponent<
 
   const protectConnectionStrings = !!usePreference('protectConnectionStrings');
   const [transpiledExpression, errorMessage] = useMemo(() => {
+    if (!modalOpen) return [null, null];
     try {
       const output = runTranspiler({
         inputExpression,
@@ -146,6 +147,7 @@ const ExportToLanguageModal: React.FunctionComponent<
       return [null, (e as Error)?.message];
     }
   }, [
+    modalOpen,
     includeDrivers,
     includeImports,
     inputExpression,
@@ -224,8 +226,20 @@ const ExportToLanguageModal: React.FunctionComponent<
   ]);
 
   const prettyInput = useMemo(() => {
-    return prettify(input, 'javascript-expression');
-  }, [input]);
+    return modalOpen ? prettify(input, 'javascript-expression') : '';
+  }, [input, modalOpen]);
+
+  if (!modalOpen) return null;
+  const includesPipelineOptions =
+    includeDrivers &&
+    (outputLanguage === 'javascript' || outputLanguage === 'python');
+  const omittedOptions =
+    !includesPipelineOptions && 'aggregation' in inputExpression
+      ? [
+          ...(inputExpression.collation ? ['collation'] : []),
+          ...(inputExpression.maxTimeMS ? ['max time'] : []),
+        ].join(' and ')
+      : '';
 
   return (
     <InfoModal
@@ -235,6 +249,12 @@ const ExportToLanguageModal: React.FunctionComponent<
       title={`Export ${mode} To Language`}
       size="large"
     >
+      {omittedOptions && (
+        <Banner variant="warning" className={bannerStyles}>
+          This export omits the aggregation’s {omittedOptions} setting
+          {omittedOptions.includes(' and ') ? 's' : ''}.
+        </Banner>
+      )}
       {errorMessage && (
         <Banner variant="danger" className={bannerStyles}>
           {errorMessage}
