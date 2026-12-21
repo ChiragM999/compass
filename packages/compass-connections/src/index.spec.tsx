@@ -41,6 +41,22 @@ describe('CompassConnections', function () {
 
     // autoconnect info should never be saved
     expect(storedConnection).to.eq(undefined);
+
+    connectionsStore.actions.editConnection('autoconnect');
+    expect(connectionsStore.getState()).to.have.property(
+      'isEditingConnectionInfoModalOpen',
+      true
+    );
+    await connectionsStore.actions.saveEditedConnection(
+      connectionsStore.getState().connections.byId.autoconnect.info
+    );
+    expect(connectionsStore.getState()).to.have.property(
+      'isEditingConnectionInfoModalOpen',
+      false
+    );
+    expect(await connectionStorage.load({ id: 'autoconnect' })).to.eq(
+      undefined
+    );
   });
 
   it('cleans-up connections when unmounted', async function () {

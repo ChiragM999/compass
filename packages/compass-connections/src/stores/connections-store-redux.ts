@@ -2298,7 +2298,15 @@ export const saveEditedConnectionInfo = (
   Promise<void>,
   SaveEditedConnectionAction | MoveConnectionsToFolderAction
 > => {
-  return async (dispatch) => {
+  return async (dispatch, getState) => {
+    if (isAutoconnectInfo(getState(), connectionInfo.id)) {
+      // Connections from the command line are never stored
+      dispatch({
+        type: ActionTypes.SaveEditedConnection,
+        connectionId: connectionInfo.id,
+      });
+      return;
+    }
     if (!(await dispatch(saveConnectionInfo(connectionInfo)))) {
       return;
     }
