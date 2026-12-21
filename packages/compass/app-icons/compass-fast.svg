@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 300" width="1024" height="1024">
+  <title>Compass Fast</title>
+  <circle cx="150" cy="150" r="150" fill="#fff"/>
+  <g fill="none" stroke="#00684a" stroke-width="12" stroke-linecap="round">
+    <circle cx="150" cy="150" r="96"/>
+    <path d="M150 42v14m0 188v14M42 150h14m188 0h14"/>
+  </g>
+  <path fill="#13aa52" d="M172 78l-54 84h30l-20 60 56-88h-30z"/>
+</svg>
