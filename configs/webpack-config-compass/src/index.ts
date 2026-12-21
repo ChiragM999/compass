@@ -70,6 +70,7 @@ const sharedResolveOptions = (
   | 'conditionNames'
   | 'exportsFields'
   | 'extensions'
+  | 'extensionAlias'
   | 'alias'
   | 'modules'
 > => {
@@ -100,6 +101,7 @@ const sharedResolveOptions = (
     conditionNames: isBrowserTarget ? ['browser', '...'] : ['node', '...'],
     exportsFields: ['compass:exports', 'exports'],
     extensions: ['.jsx', '.tsx', '.ts', '...'],
+    extensionAlias: { '.js': ['.js', '.ts', '.tsx'] },
     alias: {
       // Removes `browserslist` that is pulled in by `babel` and is unnecessary
       // as well as being a particularly large dependency.
