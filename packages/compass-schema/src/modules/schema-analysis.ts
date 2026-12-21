@@ -27,6 +27,8 @@ function promoteMongoErrorCode(err?: Error & { code?: unknown }) {
   return err;
 }
 
+export const STORED_STRING_LENGTH_LIMIT = 100;
+
 export const analyzeSchema = async (
   dataService: Pick<DataService, 'sampleCursor'>,
   abortSignal: AbortSignal,
@@ -60,7 +62,7 @@ export const analyzeSchema = async (
     );
     const schemaParseOptions: SchemaParseOptions = {
       signal: abortSignal,
-      storedValuesLengthLimit: 100,
+      storedValuesLengthLimit: STORED_STRING_LENGTH_LIMIT,
     };
     const schemaAccessor = await analyzeDocuments(
       sampleCursor,

@@ -1,6 +1,7 @@
 /* eslint camelcase: 0 */
 import d3 from 'd3';
-import { map, groupBy, orderBy } from 'lodash';
+import { map, groupBy, orderBy, escapeRegExp } from 'lodash';
+import { STORED_STRING_LENGTH_LIMIT } from './schema-analysis';
 import few from './few';
 import many from './many';
 import shared from './shared';
@@ -31,7 +32,10 @@ const minicharts_d3fns_string = (changeQueryFn) => {
       const grm = map(gr, function (v, k) {
         return {
           label: k,
-          value: k,
+          value:
+            k.length === STORED_STRING_LENGTH_LIMIT
+              ? new RegExp(`^${escapeRegExp(k)}`)
+              : k,
           count: v.length,
         };
       });

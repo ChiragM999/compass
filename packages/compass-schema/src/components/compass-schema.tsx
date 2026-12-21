@@ -10,6 +10,7 @@ import {
   EmptyContent,
   Link,
   palette,
+  RenderInView,
   spacing,
   useDarkMode,
   WorkspaceContainer,
@@ -58,8 +59,23 @@ const loaderStyles = css({
 
 const schemaStyles = css({
   width: '100%',
-  flexGrow: 1,
+  // With a base size from the content, the browser lays out all fields at their
+  // full height first and then again in the visible height, on every change
+  flex: '1 1 0',
+  minHeight: 0,
   overflow: 'auto',
+});
+
+// The same colour as the workspace behind it. Only a scroll area with an opaque
+// background is scrolled by the compositor on screens that use subpixel text.
+// Without one, every scroll step repaints the area and sorts all painted
+// content into layers again
+const schemaLightStyles = css({
+  backgroundColor: palette.white,
+});
+
+const schemaDarkStyles = css({
+  backgroundColor: palette.black,
 });
 
 const contentStyles = css({
@@ -147,8 +163,10 @@ const minichartStyles = (darkMode: boolean) => {
         fill: ${palette.gray.base};
         font-weight: bold;
       }
-      .glass {
-        opacity: 0;
+      .glass,
+      .bar.few rect.glass {
+        fill-opacity: 0;
+        stroke-opacity: 0;
       }
       g.brush rect.extent {
         fill: ${mcFgSelected};
@@ -302,6 +320,9 @@ const AnalyzingScreen: React.FunctionComponent<{
 const DISMISSED_SEARCH_INDEXES_BANNER_LOCAL_STORAGE_KEY =
   'mongodb_compass_dismissedSearchIndexesBanner' as const;
 
+// A field with one type and a chart
+const ESTIMATED_FIELD_HEIGHT = 147;
+
 const FieldList: React.FunctionComponent<{
   schema: MongodbSchema | null;
   analysisState: AnalysisState;
@@ -328,12 +349,19 @@ const FieldList: React.FunctionComponent<{
     <div
       className={cx(
         schemaStyles,
+        darkMode ? schemaDarkStyles : schemaLightStyles,
         darkMode ? minichartStylesDark : minichartStylesLight
       )}
     >
       <div data-testid="schema-field-list">
         {fields.map((field: any) => (
-          <Field key={field.name} {...field} />
+          <RenderInView
+            key={field.name}
+            estimatedHeight={ESTIMATED_FIELD_HEIGHT}
+            keepRendered
+          >
+            {() => <Field {...field} />}
+          </RenderInView>
         ))}
       </div>
     </div>

@@ -160,26 +160,15 @@ const minicharts_d3fns_few = (changeQueryFn) => {
         return d.label; // identify data by its label
       });
 
-      bar.attr('transform', function (d) {
-        return (
-          'translate(' + xScale(d.xpos) + ', ' + (height - barHeight) / 2 + ')'
-        );
-      });
+      const barTop = (height - barHeight) / 2;
+      const barX = function (d) {
+        return xScale(d.xpos);
+      };
 
       const barEnter = bar
         .enter()
         .append('g')
         .attr('class', 'bar few')
-        .attr('transform', function (d) {
-          // repeat transform attr here but without transition
-          return (
-            'translate(' +
-            xScale(d.xpos) +
-            ', ' +
-            (height - barHeight) / 2 +
-            ')'
-          );
-        })
         .on('mousedown', handleMouseDown);
 
       barEnter
@@ -187,13 +176,12 @@ const minicharts_d3fns_few = (changeQueryFn) => {
         .attr('class', function (d, i) {
           return 'selectable fg fg-' + i;
         })
-        .attr('y', 0)
-        .attr('x', 0)
+        .attr('y', barTop)
         .attr('height', barHeight);
 
       barEnter
         .append('text')
-        .attr('y', barHeight / 2)
+        .attr('y', barTop + barHeight / 2)
         .attr('dy', '0.3em')
         .attr('dx', 10)
         .attr('text-anchor', 'start')
@@ -202,23 +190,32 @@ const minicharts_d3fns_few = (changeQueryFn) => {
       barEnter
         .append('rect')
         .attr('class', 'glass')
-        .attr('y', 0)
-        .attr('x', 0)
+        .attr('y', barTop)
         .attr('height', barHeight)
         .on('mouseover', tip.show)
         .on('mouseout', tip.hide);
 
-      bar.select('rect.selectable').attr('width', function (d) {
-        return xScale(d.count);
-      });
+      // Placed with "x" and not with a transform on the group, see many.js
+      bar
+        .select('rect.selectable')
+        .attr('x', barX)
+        .attr('width', function (d) {
+          return xScale(d.count);
+        });
 
-      bar.select('rect.glass').attr('width', function (d) {
-        return xScale(d.count);
-      });
+      bar
+        .select('rect.glass')
+        .attr('x', barX)
+        .attr('width', function (d) {
+          return xScale(d.count);
+        });
 
-      bar.select('text').text(function (d) {
-        return d.label;
-      });
+      bar
+        .select('text')
+        .attr('x', barX)
+        .text(function (d) {
+          return d.label;
+        });
 
       bar.exit().remove();
 

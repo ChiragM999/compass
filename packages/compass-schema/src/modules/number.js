@@ -38,6 +38,7 @@ const minicharts_d3fns_number = (changeQueryFn) => {
   function chart(selection) {
     selection.each(function (data) {
       let grouped;
+      let extent;
       const el = d3.select(this);
       const innerWidth = width - margin.left - margin.right;
       const innerHeight = height - margin.top - margin.bottom;
@@ -45,7 +46,7 @@ const minicharts_d3fns_number = (changeQueryFn) => {
       // transform data
       if (options.unique < 20) {
         const g = groupBy(data, function (d) {
-          return extractNumericValueFromBSON(d);
+          return String(d);
         });
         const gr = map(g, function (v, k) {
           v.label = k;
@@ -61,7 +62,8 @@ const minicharts_d3fns_number = (changeQueryFn) => {
         });
       } else {
         // use the linear scale just to get nice binning values
-        xBinning.domain(d3.extent(data)).range([0, innerWidth]);
+        extent = d3.extent(data, extractNumericValueFromBSON);
+        xBinning.domain(extent).range([0, innerWidth]);
 
         // Generate a histogram using approx. twenty uniformly-spaced bins
         const ticks = xBinning.ticks(20);
@@ -76,7 +78,7 @@ const minicharts_d3fns_number = (changeQueryFn) => {
           let label;
           if (i === 0) {
             label = '< ' + (d.x + d.dx);
-          } else if (i === data.length - 1) {
+          } else if (i === grouped.length - 1) {
             label = '&ge; ' + d.x;
           } else {
             label = d.x + '-' + (d.x + d.dx);
@@ -102,10 +104,10 @@ const minicharts_d3fns_number = (changeQueryFn) => {
         labels = {
           text: function (d, i) {
             if (i === 0) {
-              return 'min: ' + d3.min(data);
+              return 'min: ' + extent[0];
             }
             if (i === grouped.length - 1) {
-              return 'max: ' + d3.max(data);
+              return 'max: ' + extent[1];
             }
             return '';
           },

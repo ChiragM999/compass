@@ -317,23 +317,21 @@ const minicharts_d3fns_many = (changeQueryFn) => {
           .attr('dy', '0.3em')
           .attr('text-anchor', 'end');
 
-        legendEnter
-          .append('line')
-          .attr('class', 'bg')
-          .attr('x1', -5)
-          .attr('y1', 0)
-          .attr('y2', 0);
+        legendEnter.append('line').attr('class', 'bg').attr('x1', -5);
 
         // update legend elements
-        legend.attr('transform', function (d) {
-          return 'translate(0, ' + labelScale(d) + ')';
-        });
+        legend
+          .select('text')
+          .attr('y', labelScale)
+          .text(function (d) {
+            return d;
+          });
 
-        legend.select('text').text(function (d) {
-          return d;
-        });
-
-        legend.select('line').attr('x2', width);
+        legend
+          .select('line')
+          .attr('y1', labelScale)
+          .attr('y2', labelScale)
+          .attr('x2', width);
 
         legend.exit().remove();
       }
@@ -358,9 +356,12 @@ const minicharts_d3fns_many = (changeQueryFn) => {
       // create new bar elements as needed
       const barEnter = bar.enter().append('g').attr('class', 'bar');
 
-      bar.attr('transform', function (d) {
-        return 'translate(' + xScale(d.label) + ', 0)';
-      });
+      // Bars are placed with "x" and not with a transform on the group: the
+      // browser sorts every transformed group into layers again on each frame
+      // while scrolling
+      const barX = function (d) {
+        return xScale(d.label);
+      };
 
       // if background bars are used, fill whole area with background bar color first
       if (options.bgbars) {
@@ -370,8 +371,7 @@ const minicharts_d3fns_many = (changeQueryFn) => {
       // now attach the foreground bars
       barEnter
         .append('rect')
-        .attr('class', options.selectable ? 'fg selectable' : 'fg')
-        .attr('x', 0);
+        .attr('class', options.selectable ? 'fg selectable' : 'fg');
 
       // create mouseover and click handlers
       if (options.bgbars) {
@@ -398,7 +398,6 @@ const minicharts_d3fns_many = (changeQueryFn) => {
       if (options.labels) {
         barEnter
           .append('text')
-          .attr('x', labels.x)
           .attr('dx', labels.dx)
           .attr('y', labels.y)
           .attr('dy', labels.dy)
@@ -409,12 +408,16 @@ const minicharts_d3fns_many = (changeQueryFn) => {
       // in data and width/height
       bar
         .selectAll('.bg')
+        .attr('x', barX)
         .attr('width', xScale.rangeBand())
         .attr('height', height);
+
+      bar.selectAll('.glass').attr('x', barX);
 
       bar
         .selectAll('.fg')
         // .transition()
+        .attr('x', barX)
         .attr('y', function (d) {
           return yScale(d.count);
         })
@@ -424,7 +427,13 @@ const minicharts_d3fns_many = (changeQueryFn) => {
         });
 
       if (options.labels) {
-        bar.select('text').text(labels.text);
+        const labelX = d3.functor(labels.x);
+        bar
+          .select('text')
+          .attr('x', function (d, i) {
+            return barX(d) + Number(labelX(d, i));
+          })
+          .text(labels.text);
       } else {
         bar.select('text').remove();
       }

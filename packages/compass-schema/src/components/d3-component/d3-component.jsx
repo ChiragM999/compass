@@ -11,16 +11,18 @@ import { palette } from '@mongodb-js/compass-components';
 const TO_JS_CONVERSIONS = {
   Double: (values) => values.map((v) => v.value),
   Int32: (values) => values.map((v) => v.value),
-  Long: (values) => values.map((v) => v.toNumber()),
-  Decimal128: (values) => values.map((v) => v.toString()),
 };
 
 /**
  * Convert back to BSON types from the raw JS.
  */
 const TO_BSON_CONVERSIONS = {
-  Long: (value) => bson.Long.fromNumber(value),
-  Decimal128: (value) => bson.Decimal128.fromString(value),
+  Long: (value) =>
+    bson.Long.isLong(value) ? value : bson.Long.fromNumber(value),
+  Decimal128: (value) =>
+    value instanceof bson.Decimal128
+      ? value
+      : bson.Decimal128.fromString(String(value)),
   Date: (value) => new Date(value),
   ObjectId: (value) => bson.ObjectId.createFromHexString(value),
 };

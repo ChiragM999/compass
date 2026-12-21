@@ -47,7 +47,7 @@ const minicharts_d3fns_date = (changeQueryFn) => {
   const format = d3.time.format.utc('%Y-%m-%d %H:%M:%S');
 
   const margin = shared.margin;
-  const barcodeX = d3.time.scale();
+  const barcodeX = d3.time.scale.utc();
 
   // set up tooltips
   const tip = createD3Tip().html(function (d) {
@@ -223,7 +223,7 @@ const minicharts_d3fns_date = (changeQueryFn) => {
 
       // group by weekdays
       const w = groupBy(values, function (d) {
-        return new Date(d.ts).getDay();
+        return d.ts.getUTCDay();
       });
       const wd = { ...generateDefaults(7), ...w };
       const weekdays = map(wd, function (d, i) {
@@ -236,7 +236,7 @@ const minicharts_d3fns_date = (changeQueryFn) => {
       // group by hours
       const hourLabels = d3.range(24);
       const h = groupBy(values, function (d) {
-        return d.ts.getHours();
+        return d.ts.getUTCHours();
       });
       const hd = { ...generateDefaults(24), ...h };
       const hours = map(hd, function (d, i) {
@@ -323,7 +323,7 @@ const minicharts_d3fns_date = (changeQueryFn) => {
         .enter()
         .append('line')
         .attr('class', 'line selectable')
-        .style('opacity', function () {
+        .style('stroke-opacity', function () {
           return lines.size() > 200 ? 0.3 : 1.0;
         })
         .on('mouseover', tip.show)
