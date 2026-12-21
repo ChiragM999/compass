@@ -418,14 +418,35 @@ export const CreateViewPlugin = modal(
   async () =>
     (await import('@mongodb-js/compass-aggregations')).CreateViewPlugin
 );
+const loadExportToLanguagePlugin = async () =>
+  (await import('@mongodb-js/compass-export-to-language'))
+    .ExportToLanguagePlugin;
 export const ExportToLanguageCollectionTabModal =
   modal<CollectionTabPluginMetadata>(
     useLocalAppRegistry,
     ['open-query-export-to-language', 'open-aggregation-export-to-language'],
-    async () =>
-      (await import('@mongodb-js/compass-export-to-language'))
-        .ExportToLanguagePlugin
+    loadExportToLanguagePlugin
   );
+
+function preloadOnFeatureIntent({ target }: Event) {
+  if (!(target instanceof Element)) {
+    return;
+  }
+  if (target.closest('[aria-label="Data Modeling"]')) {
+    DataModelingWorkspaceTab.preload();
+  } else if (target.closest('[data-testid="crud-export-to-language-button"]')) {
+    void loadExportToLanguagePlugin().catch(() => {
+      // Opening the modal will surface a load failure.
+    });
+  }
+}
+
+if (typeof document !== 'undefined') {
+  document.addEventListener('pointerover', preloadOnFeatureIntent, {
+    passive: true,
+  });
+  document.addEventListener('focusin', preloadOnFeatureIntent);
+}
 export const ExplainPlanCollectionTabModal = modal<CollectionTabPluginMetadata>(
   useLocalAppRegistry,
   ['open-explain-plan-modal'],
