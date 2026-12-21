@@ -1,98 +1,53 @@
-# MongoDB Compass Monorepo
+# Compass Fast
 
-This repository contains the source code and build tooling used in [MongoDB Compass](https://www.mongodb.com/products/compass).
+**This is a modified version of [MongoDB Compass at f0df50e53](https://github.com/mongodb-js/compass/commit/f0df50e53), modified in December 2026. Like the original, it is licensed under [SSPL v1](LICENSE). The full source is in this repository.**
 
-![Aggregation Pipeline Builder Tab in Compass](packages/compass/compass-screenshot.png)
+I wanted Compass to open faster, scroll smoothly and stop using CPU when I leave a bunch of tabs open.
 
-## Contributing
+Download the unsigned installer for your system from [GitHub Releases](https://github.com/ChiragM999/compass/releases). Compass Fast keeps its own settings and saved connections. Get updates from the same page. Auto-update, telemetry, AI and Insights are off.
 
-For contributing, please refer to [CONTRIBUTING.md](CONTRIBUTING.md)
+## What's different
 
-For issues, please create a ticket in our [JIRA Project](https://jira.mongodb.org/browse/COMPASS).
+- Split two tabs side by side. Drag between groups, move a tab with Ctrl+Alt+Left or Right, and focus a side with Ctrl+1 or Ctrl+2.
+- Press Ctrl+P for tabs, databases, collections, pins and recents. Ctrl+Shift+P opens the command palette.
+- Hold Ctrl and tap Tab to cycle through a group. Middle-click to close a tab and Ctrl+Shift+T to reopen it. Ctrl+B toggles the sidebar.
+- Table view uses TanStack Table and Virtual. Pin columns per tab and nested path. The root `_id` starts pinned. Compact rows are optional.
+- Aggregations open at the last stage. CSV import handles rows in batches and preserves leading zeros.
 
-Is there anything else you’d like to see in Compass? Let us know by submitting suggestions in out [feedback forum](https://feedback.mongodb.com/).
+## What I measured
 
-## Packages Overview
+I ran the same 163 steps with up to 31 tabs on an i5-13500H laptop (P-cores, 4K at 120 Hz). These are medians of three runs, except for startup memory, which uses five launches. The fork build used a warmed startup cache.
 
-- [**mongodb-compass**](packages/compass): The MongoDB GUI
+| Measure | Official Compass 1.54.1 | Compass Fast |
+|---|---:|---:|
+| Startup | 2,849 ms | 777 ms |
+| Memory at startup | 611 MiB | 362 MiB |
+| CPU time over 30 s with Performance open | 36.3 s | 2.6 s |
+| Memory with 31 tabs open | 2,100 MiB | 863 MiB |
+| CPU time, all 163 steps | 286 s | 156 s |
+| Highest memory measured after a step | 2,596 MiB | 1,493 MiB |
+| Memory after closing all tabs | 1,199 MiB | 954 MiB |
+| Garbage created | 14,169 MiB | 2,636 MiB |
+| GC pauses | 4,479 ms | 1,020 ms |
+| React renders | 1.48M | 0.42M |
+| Elapsed time | 256 s | 206 s |
+| Energy | 2,588 J | 1,837 J |
+| JSON scroll, average fps | 7 | 105 |
+| Table scroll, average fps | 16 | 79 |
+| Schema scroll, average fps | 47 | 107 |
+| List scroll, average fps | 80 | 102 |
 
-### Compass Plugins
+Two things got slower. Table view can stutter when scrolling sideways across very wide collections, and aggregation preview took about 7% longer.
 
-- [**@mongodb-js/compass-aggregations**](packages/compass-aggregations): Compass Aggregation Pipeline Builder
-- [**@mongodb-js/compass-app-stores**](packages/compass-app-stores): The external stores repo for compass
-- [**@mongodb-js/compass-collection**](packages/compass-collection): Compass Collection
-- [**@mongodb-js/compass-crud**](packages/compass-crud): Compass Plugin for CRUD Operations
-- [**@mongodb-js/compass-databases-collections**](packages/databases-collections): Plugin for viewing the list of, creating, and dropping databases and collections
-- [**@mongodb-js/compass-explain-plan**](packages/compass-explain-plan): Evaluate the performance of your query
-- [**@mongodb-js/compass-export-to-language**](packages/compass-export-to-language): Export MongoDB queries and aggregations to various languages
-- [**@mongodb-js/compass-field-store**](packages/compass-field-store): FieldStore keeps track of available fields in a collection
-- [**@mongodb-js/compass-find-in-page**](packages/compass-find-in-page): cmd-f UI for Compass
-- [**@mongodb-js/compass-import-export**](packages/compass-import-export): Import/Export feature for Compass
-- [**@mongodb-js/compass-indexes**](packages/compass-indexes): Collection index management for Compass
-- [**@mongodb-js/compass-query-bar**](packages/compass-query-bar): Renders a component for executing MongoDB queries through a GUI
-- [**@mongodb-js/compass-saved-aggregations-queries**](packages/compass-saved-aggregations-queries): Instance tab plugin that shows saved queries and aggregations
-- [**@mongodb-js/compass-schema**](packages/compass-schema): Compass Schema Tab Plugin
-- [**@mongodb-js/compass-schema-validation**](packages/compass-schema-validation): Compass plugin for document JSON schema validation
-- [**@mongodb-js/compass-serverstats**](packages/compass-serverstats): Compass Real Time
-- [**@mongodb-js/compass-shell**](packages/compass-shell): Compass Shell Plugin
-- [**@mongodb-js/compass-sidebar**](packages/compass-sidebar): The sidebar of Compass
+## Build from source
 
-### Shared Libraries and Build Tools
+Use Node.js 24.24.0, npm 11.16.0 and the native build tools for your OS. Linux packages need fakeroot and rpmbuild. Windows installers need WiX 3 on PATH. From the repository root in a Unix shell or Git Bash, run
 
-- [**@mongodb-js/atlas-service**](packages/atlas-service): Service to handle Atlas sign in and API requests
-- [**@mongodb-js/compass-app-registry**](packages/compass-app-registry): Compass App Registry
-- [**@mongodb-js/compass-components**](packages/compass-components): React Components used in Compass
-- [**@mongodb-js/compass-connection-import-export**](packages/compass-connection-import-export): UI for Compass connection import/export
-- [**@mongodb-js/compass-connections**](packages/compass-connections): Manage your MongoDB connections and connect in Compass
-- [**@mongodb-js/compass-connections-navigation**](packages/compass-connections-navigation): Databases and collections sidebar navigation tree
-- [**@mongodb-js/compass-context-menu**](packages/compass-context-menu): Context menu hooks and provider for Compass
-- [**@mongodb-js/compass-data-modeling**](packages/compass-data-modeling): Data modeling diagram workspace and all related services
-- [**@mongodb-js/compass-editor**](packages/compass-editor): Reusable Compass editor component based on codemirror editor, themes, and autocompleters
-- [**@mongodb-js/compass-events**](packages/compass-events): Listen to and await events from DOM EventTargets and Node.js EventEmitters alike
-- [**@mongodb-js/compass-generative-ai**](packages/compass-generative-ai): Generative AI aspects for Compass
-- [**@mongodb-js/compass-global-writes**](packages/compass-global-writes): Compass Global Sharding management
-- [**@mongodb-js/compass-intercom**](packages/compass-intercom): Intercom scripts and utils for Compass
-- [**@mongodb-js/compass-logging**](packages/compass-logging): Shared helpers for logging in Compass packages
-- [**@mongodb-js/compass-maybe-protect-connection-string**](packages/compass-maybe-protect-connection-string): Utility for protecting connection strings if requested
-- [**@mongodb-js/compass-settings**](packages/compass-settings): Settings for compass
-- [**@mongodb-js/compass-smoke-tests**](packages/compass-smoke-tests): Smoke test suite for Compass app installers
-- [**@mongodb-js/compass-telemetry**](packages/compass-telemetry): Compass telemetry
-- [**@mongodb-js/compass-test-server**](packages/compass-test-server): Wrapper around mongodb-runner to manage test servers for Compass
-- [**@mongodb-js/compass-user-data**](packages/compass-user-data): undefined
-- [**@mongodb-js/compass-web**](packages/compass-web): Compass application packaged for the browser environment
-- [**@mongodb-js/compass-welcome**](packages/compass-welcome): The welcome modal
-- [**@mongodb-js/compass-workspaces**](packages/compass-workspaces): Compass plugin responsible for rendering and managing state of current namespace / workspace
-- [**@mongodb-js/connection-form**](packages/connection-form): A form for specifying information needed to connect to a MongoDB instance
-- [**@mongodb-js/connection-info**](packages/connection-info): Types and utilites for connections agnostic of backend
-- [**@mongodb-js/connection-storage**](packages/connection-storage): Compass connection storage
-- [**@mongodb-js/databases-collections-list**](packages/databases-collections-list): List view for the databases and collections
-- [**@mongodb-js/explain-plan-helper**](packages/explain-plan-helper): Explain plan utility methods for MongoDB Compass
-- [**@mongodb-js/my-queries-storage**](packages/my-queries-storage): Saved aggregations and queries storage
-- [**@mongodb-js/reflux-state-mixin**](packages/reflux-state-mixin): Reflux stores mixin adding 'state' syntax similar to React components
-- [**bson-transpilers**](packages/bson-transpilers): Source to source compilers using ANTLR
-- [**compass-e2e-tests**](packages/compass-e2e-tests): E2E test suite for Compass app that follows smoke tests / feature testing matrix
-- [**compass-preferences-model**](packages/compass-preferences-model): Compass preferences model
-- [**hadron-build**](packages/hadron-build): Tooling for Hadron apps like Compass
-- [**hadron-document**](packages/hadron-document): Hadron Document
-- [**hadron-ipc**](packages/hadron-ipc): Simplified IPC for electron apps.
-- [**hadron-type-checker**](packages/hadron-type-checker): Hadron Type Checker
-- [**mongodb-collection-model**](packages/collection-model): MongoDB collection model
-- [**mongodb-data-service**](packages/data-service): MongoDB Data Service
-- [**mongodb-database-model**](packages/database-model): MongoDB database model
-- [**mongodb-explain-compat**](packages/mongodb-explain-compat): Convert mongodb SBE explain output to 4.4 explain output
-- [**mongodb-instance-model**](packages/instance-model): MongoDB instance model
-- [**mongodb-query-util**](packages/mongodb-query-util): Utilty Functions for MongoDB Query Functionality
+```sh
+env COMPASS_FAST_UNSIGNED=1 HADRON_DISTRIBUTION=compass npm run bootstrap-ci
+env COMPASS_FAST_UNSIGNED=1 HADRON_DISTRIBUTION=compass COMPASS_REACT_COMPILER=1 npm run package-compass
+```
 
-### Shared Configuration Files
+Installers land in `packages/compass/dist/`. See the [fork changelog](CHANGELOG-FAST.md) and [upstream project](https://github.com/mongodb-js/compass).
 
-- [**@mongodb-js/eslint-config-compass**](configs/eslint-config-compass): Shared Compass eslint configuration
-- [**@mongodb-js/eslint-plugin-compass**](configs/eslint-plugin-compass): Custom eslint rules for Compass monorepo
-- [**@mongodb-js/mocha-config-compass**](configs/mocha-config-compass): Shared mocha mocha configuration for Compass packages
-- [**@mongodb-js/prettier-config-compass**](configs/prettier-config-compass): Shared Compass prettier configuration
-- [**@mongodb-js/testing-library-compass**](configs/testing-library-compass): Compass unit testing utils
-- [**@mongodb-js/tsconfig-compass**](configs/tsconfig-compass): Shared Compass Typescript configuration
-- [**@mongodb-js/webpack-config-compass**](configs/webpack-config-compass): Shared webpack configuration for Compass application and plugins
-
-## License
-
-[SSPL](LICENSE)
+Compass Fast is not affiliated with or endorsed by MongoDB, Inc. MongoDB and Compass are trademarks of MongoDB, Inc.
