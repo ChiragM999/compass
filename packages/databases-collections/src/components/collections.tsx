@@ -7,6 +7,13 @@ import {
   css,
   spacing,
 } from '@mongodb-js/compass-components';
+import {
+  refreshCollections,
+  loadCollectionStats,
+  type CollectionsState,
+  deleteCollection,
+  createNewCollection,
+} from '../modules/collections';
 import type Collection from '@mongodb-js/mongodb-collection-model';
 import toNS from '@mongodb-js/mongodb-ns';
 import { useOpenWorkspace } from '@mongodb-js/compass-workspaces/provider';
@@ -16,12 +23,6 @@ import {
   useTrackOnChange,
   type TrackFunction,
 } from '@mongodb-js/compass-telemetry/provider';
-import {
-  refreshCollections,
-  type CollectionsState,
-  deleteCollection,
-  createNewCollection,
-} from '../modules/collections';
 
 const ERROR_WARNING = 'An error occurred while loading collections';
 
@@ -39,6 +40,7 @@ type CollectionsListProps = {
   onDeleteCollectionClick(connectionId: string, ns: string): void;
   onCreateCollectionClick(connectionId: string, dbName: string): void;
   onRefreshClick(): void;
+  onItemsInView?(ids: string[]): void;
 };
 
 const Collections: React.FunctionComponent<CollectionsListProps> = ({
@@ -51,6 +53,7 @@ const Collections: React.FunctionComponent<CollectionsListProps> = ({
   onDeleteCollectionClick: _onDeleteCollectionClick,
   onCreateCollectionClick: _onCreateCollectionClick,
   onRefreshClick,
+  onItemsInView,
 }) => {
   const isCompassInWritableMode = !usePreference('readOnly');
   const isEditable = useMemo(() => {
@@ -111,6 +114,7 @@ const Collections: React.FunctionComponent<CollectionsListProps> = ({
     <CollectionsList
       namespace={namespace}
       collections={collections}
+      onItemsInView={onItemsInView}
       isRefreshing={isRefreshing}
       {...actions}
     />
@@ -131,6 +135,7 @@ const ConnectedCollections = connect(
   },
   {
     onRefreshClick: refreshCollections,
+    onItemsInView: loadCollectionStats,
     onDeleteCollectionClick: deleteCollection,
     onCreateCollectionClick: createNewCollection,
   }

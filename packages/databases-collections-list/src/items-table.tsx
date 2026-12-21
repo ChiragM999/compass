@@ -61,6 +61,7 @@ export const createButtonStyles = css({
 type ItemsTableProps<T> = {
   'data-testid'?: string;
   virtual?: boolean;
+  onItemsInView?: (ids: string[]) => void;
   namespace?: string;
   itemType: 'collection' | 'database';
   columns: LGColumnDef<T>[];
@@ -529,6 +530,7 @@ export const VirtualItemsTable = <T extends Item>({
   itemType,
   columns,
   items,
+  onItemsInView,
   onItemClick,
   onDeleteItemClick,
   onCreateItemClick,
@@ -565,6 +567,25 @@ export const VirtualItemsTable = <T extends Item>({
   });
 
   const rowItems = mapVirtualRowItems(table);
+  React.useEffect(() => {
+    if (!onItemsInView) return;
+    // A sort by a statistic needs every value to determine the first row.
+    if (sortState.some(({ id }) => id !== 'name' && id !== 'properties')) {
+      onItemsInView(items.map((item) => item._id));
+      return;
+    }
+    const range = table.virtual.calculateRange();
+    onItemsInView(
+      rowItems.flatMap(({ row, virtualRow }) =>
+        range &&
+        virtualRow &&
+        virtualRow.index >= range.startIndex &&
+        virtualRow.index <= range.endIndex
+          ? [row.original._id]
+          : []
+      )
+    );
+  }, [items, onItemsInView, rowItems, sortState, table]);
 
   return (
     <ItemsTableInner<T>
@@ -600,6 +621,7 @@ export const ItemsTable = <T extends Item>({
   itemType,
   columns,
   items,
+  onItemsInView,
   onItemClick,
   onDeleteItemClick,
   onCreateItemClick,
@@ -626,6 +648,9 @@ export const ItemsTable = <T extends Item>({
   });
 
   const rowItems = mapRowItems(table);
+  React.useEffect(() => {
+    onItemsInView?.(items.map((item) => item._id));
+  }, [items, onItemsInView]);
 
   return (
     <ItemsTableInner<T>

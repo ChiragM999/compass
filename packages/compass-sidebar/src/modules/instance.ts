@@ -2,7 +2,11 @@ import type { MongoDBInstance } from '@mongodb-js/mongodb-instance-model';
 import { type ConnectionInfo } from '@mongodb-js/connection-info';
 import throttle from 'lodash/throttle';
 import type { MongoServerError } from 'mongodb';
-import { type InstanceDatabase, changeDatabases } from './databases';
+import {
+  type Database,
+  type InstanceDatabase,
+  changeDatabases,
+} from './databases';
 import { changeConnectionOptions } from './connection-options';
 import { setIsPerformanceTabSupported } from './is-performance-tab-supported';
 import type { RootAction, SidebarThunkAction } from '.';
@@ -65,13 +69,15 @@ export default function reducer(
       ...state,
       [action.connectionId]: action.instance,
     };
-  } else if (action.type === CLOSE_INSTANCE) {
+  } else if (action.type === CLOSE_INSTANCE && action.connectionId in state) {
     const result = { ...state };
     delete result[action.connectionId];
     return result;
   }
   return state;
 }
+
+const instanceCleanups = new WeakMap<() => unknown, Map<string, () => void>>();
 
 export const setupInstance =
   (
@@ -88,8 +94,14 @@ export const setupInstance =
       return;
     }
 
+    let active = true;
+    const cleanupByConnection =
+      instanceCleanups.get(getState) ?? new Map<string, () => void>();
+    instanceCleanups.set(getState, cleanupByConnection);
+
     const onInstanceChange = throttle(
       () => {
+        if (!active) return;
         dispatch({
           type: SETUP_INSTANCE,
           connectionId,
@@ -147,17 +159,43 @@ export const setupInstance =
       };
     }
 
+    const dirtyCollections = new Set<string>();
+    const databaseSnapshots = new WeakMap<InstanceDatabase, Database>();
+    let previousDatabases: Database[] | undefined;
     const onDatabasesChange = throttle(
       () => {
+        if (!active) return;
         const dbs = instance.databases.map((db) => {
-          return {
-            ...getDatabaseInfo(db),
-            collections: db.collections.map((coll) => {
-              return getCollectionInfo(coll);
-            }),
-          };
+          const previous = databaseSnapshots.get(db);
+          const info = getDatabaseInfo(db);
+          const collections =
+            !previous || dirtyCollections.has(db._id)
+              ? db.collections.map(getCollectionInfo)
+              : previous.collections;
+          if (
+            previous &&
+            previous.collections === collections &&
+            previous._id === info._id &&
+            previous.name === info.name &&
+            previous.collectionsStatus === info.collectionsStatus &&
+            previous.collectionsLength === info.collectionsLength &&
+            previous.inferredFromPrivileges === info.inferredFromPrivileges
+          ) {
+            return previous;
+          }
+          const snapshot = { ...info, collections };
+          databaseSnapshots.set(db, snapshot);
+          return snapshot;
         });
+        dirtyCollections.clear();
 
+        if (
+          previousDatabases?.length === dbs.length &&
+          dbs.every((db, i) => db === previousDatabases?.[i])
+        ) {
+          return;
+        }
+        previousDatabases = dbs;
         dispatch(changeDatabases(connectionId, dbs));
       },
       300,
@@ -175,36 +213,79 @@ export const setupInstance =
     instance.on('change:databasesStatus', onDatabasesChange);
     instance.on('add:databases', onDatabasesChange);
     instance.on('remove:databases', onDatabasesChange);
-    instance.on('change:databases', onDatabasesChange);
+    instance.on('change:databases.name', onDatabasesChange);
+    instance.on('change:databases._id', onDatabasesChange);
+    instance.on('change:databases.collection_count', onDatabasesChange);
+    instance.on('change:databases.inferred_from_privileges', onDatabasesChange);
     instance.on('change:databases.collectionsStatus', onDatabasesChange);
 
-    instance.on('add:collections', onDatabasesChange);
-    instance.on('remove:collections', onDatabasesChange);
-    instance.on('change:collections._id', onDatabasesChange);
-    instance.on('change:collections.status', onDatabasesChange);
+    const onCollectionChange = (
+      collection: InstanceDatabase['collections'][number]
+    ) => {
+      dirtyCollections.add(collection.database);
+      onDatabasesChange();
+    };
+    instance.on('add:collections', onCollectionChange);
+    instance.on('remove:collections', onCollectionChange);
+    instance.on('change:collections._id', onCollectionChange);
+    instance.on('change:collections.type', onCollectionChange);
+    instance.on('change:collections.view_on', onCollectionChange);
+    instance.on('change:collections.pipeline', onCollectionChange);
+    instance.on(
+      'change:collections.inferred_from_privileges',
+      onCollectionChange
+    );
+
+    // Don't make the first list of databases wait for the throttle
+    let hasDatabases = false;
+    const onFirstDatabases = () => {
+      if (hasDatabases || instance.databasesStatus !== 'ready') return;
+      hasDatabases = true;
+      onInstanceChange.flush();
+      onDatabasesChange.flush();
+    };
+    instance.on('change:databasesStatus', onFirstDatabases);
 
     const dataService = connections.getDataServiceForConnection(connectionId);
+
+    cleanupByConnection.set(connectionId, () => {
+      active = false;
+      previousDatabases = undefined;
+      dirtyCollections.clear();
+      onInstanceChange.cancel();
+      onDatabasesChange.cancel();
+    });
 
     const connectionOptions = dataService.getConnectionOptions();
     dispatch(changeConnectionOptions(connectionId, connectionOptions)); // stores ssh tunnel status
 
-    void Promise.all([dataService.currentOp(), dataService.top()]).then(
-      () => {
-        dispatch(setIsPerformanceTabSupported(connectionId, true));
-      },
-      (err) => {
-        log.info(
-          mongoLogId(1_001_000_278),
-          'Sidebar',
-          'Performance tab required commands failed',
-          { error: (err as Error).message }
-        );
-        // Only disable performance tab if encountered Atlas error
-        const isSupported =
-          (err as MongoServerError).codeName === 'AtlasError' ? false : true;
-        dispatch(setIsPerformanceTabSupported(connectionId, isSupported));
-      }
-    );
+    // Let the initial listDatabases request go first. A large top reply can
+    // otherwise hold up the database list on the same connection.
+    setTimeout(() => {
+      if (!active) return;
+      const check =
+        dataService.checkPerformanceTabSupport?.() ??
+        Promise.all([dataService.currentOp(), dataService.top()]);
+      void check.then(
+        () => {
+          if (!active) return;
+          dispatch(setIsPerformanceTabSupported(connectionId, true));
+        },
+        (err) => {
+          if (!active) return;
+          log.info(
+            mongoLogId(1_001_000_278),
+            'Sidebar',
+            'Performance tab required commands failed',
+            { error: (err as Error).message }
+          );
+          // Only disable performance tab if encountered Atlas error
+          const isSupported =
+            (err as MongoServerError).codeName === 'AtlasError' ? false : true;
+          dispatch(setIsPerformanceTabSupported(connectionId, isSupported));
+        }
+      );
+    }, 0);
 
     onInstanceChange();
     onDatabasesChange();
@@ -213,12 +294,9 @@ export const setupInstance =
 export const closeInstance =
   (connectionId: ConnectionInfo['id']): SidebarThunkAction<void, RootAction> =>
   (dispatch, getState) => {
-    const { instance: instanceList } = getState();
-
-    if (!instanceList[connectionId]) {
-      // Don't do anything if we don't have the instance here.
-      return;
-    }
+    const cleanupByConnection = instanceCleanups.get(getState);
+    cleanupByConnection?.get(connectionId)?.();
+    cleanupByConnection?.delete(connectionId);
 
     dispatch({
       type: CLOSE_INSTANCE,

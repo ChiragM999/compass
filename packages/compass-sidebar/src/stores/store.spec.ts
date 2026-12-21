@@ -24,12 +24,18 @@ const ALL_EVENTS = [
   'change:databasesStatus',
   'add:databases',
   'remove:databases',
-  'change:databases',
+  'change:databases.name',
+  'change:databases._id',
+  'change:databases.collection_count',
+  'change:databases.inferred_from_privileges',
   'change:databases.collectionsStatus',
   'add:collections',
   'remove:collections',
   'change:collections._id',
-  'change:collections.status',
+  'change:collections.type',
+  'change:collections.view_on',
+  'change:collections.pipeline',
+  'change:collections.inferred_from_privileges',
 ];
 
 describe('SidebarStore [Store]', function () {

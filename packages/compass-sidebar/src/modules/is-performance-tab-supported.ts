@@ -1,4 +1,5 @@
 import type { ConnectionInfo } from '@mongodb-js/connection-info';
+import { CLOSE_INSTANCE } from './instance';
 import type { RootAction } from '.';
 
 const SET_IS_PERFORMANCE_TAB_SUPPORTED =
@@ -36,6 +37,12 @@ const reducer = (
       ...state,
       [action.connectionId]: action.isSupported,
     };
+  }
+
+  if (action.type === CLOSE_INSTANCE && action.connectionId in state) {
+    const next = { ...state };
+    delete next[action.connectionId];
+    return next;
   }
 
   return state;

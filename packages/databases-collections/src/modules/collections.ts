@@ -104,12 +104,23 @@ const reducer: Reducer<CollectionsState, Action> = (
   return state;
 };
 
+export const loadCollectionStats = (
+  ids: string[]
+): CollectionsThunkAction<void> => {
+  return (_dispatch, _getState, { stats }) => stats.show(ids);
+};
+
 export const refreshCollections = (): CollectionsThunkAction<void> => {
-  return (_dispatch, _getState, { database, dataService }) => {
-    void database.fetchCollectionsDetails({
-      dataService,
-      force: true,
-    });
+  return (_dispatch, _getState, { database, dataService, stats }) => {
+    void database
+      .fetchCollectionsDetails({
+        dataService,
+        nameOnly: true,
+        force: true,
+      })
+      .then(stats.refresh, () => {
+        // The database model already exposes the error to the list.
+      });
   };
 };
 

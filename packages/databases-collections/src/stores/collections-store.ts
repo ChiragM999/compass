@@ -18,7 +18,52 @@ export type CollectionsServices = {
   dataService: DataService;
 };
 
+// Replace queued work on scroll. Keep only the four in-flight requests.
+export function createStatsLoader(
+  database: Database,
+  dataService: DataService
+) {
+  const running = new Set<string>();
+  let visible: string[] = [];
+  let pending: string[] = [];
+  const stale = new Set<string>();
+  function drain() {
+    while (pending.length && running.size < 4) {
+      const id = pending.pop();
+      if (!id || running.has(id)) continue;
+      const collection = database.collections.get(id);
+      if (!collection) continue;
+      const force = stale.delete(id);
+      if (!force && collection.status !== 'initial') continue;
+      running.add(id);
+      const done = () => {
+        running.delete(id);
+        if (stale.has(id) && visible.includes(id)) pending.push(id);
+        drain();
+      };
+      // The model sets its own error status. A failed row must not stall the queue.
+      void collection
+        .fetch({ dataService, fetchInfo: false, force })
+        .then(done, done);
+    }
+  }
+  function show(ids: string[]) {
+    visible = ids;
+    pending = ids.slice().reverse();
+    drain();
+  }
+  return {
+    show,
+    refresh() {
+      stale.clear();
+      database.collections.forEach((collection) => stale.add(collection._id));
+      show(visible);
+    },
+  };
+}
+
 export type CollectionsThunkExtraArg = {
+  stats: ReturnType<typeof createStatsLoader>;
   globalAppRegistry: AppRegistry;
   database: Database;
   dataService: DataService;
@@ -29,6 +74,7 @@ export function activatePlugin(
   { globalAppRegistry, instance, dataService, database }: CollectionsServices,
   { on, cleanup, addCleanup }: ActivateHelpers
 ) {
+  const stats = createStatsLoader(database, dataService);
   const store = createStore(
     collectionsReducer,
     {
@@ -44,6 +90,7 @@ export function activatePlugin(
     },
     applyMiddleware(
       thunk.withExtraArgument({
+        stats,
         globalAppRegistry,
         database,
         dataService,
@@ -60,6 +107,7 @@ export function activatePlugin(
   );
 
   addCleanup(() => {
+    stats.show([]);
     onCollectionsChanged.cancel();
   });
 
@@ -77,7 +125,11 @@ export function activatePlugin(
     store.dispatch(instanceChanged(instance));
   });
 
-  void database.fetchCollectionsDetails({ dataService });
+  void database
+    .fetchCollectionsDetails({ dataService, nameOnly: true })
+    .catch(() => {
+      // The database model already exposes the error to the list.
+    });
 
   return {
     store,

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import {
   useHoverState,
   spacing,
@@ -12,6 +12,7 @@ import {
   Body,
   nbsp,
 } from '@mongodb-js/compass-components';
+import { prepareToConnect } from '@mongodb-js/compass-connections/provider';
 import { type Actions, ROW_HEIGHT } from './constants';
 import { ExpandButton } from './tree-item';
 import { type NavigationItemActions } from './item-actions';
@@ -178,6 +179,14 @@ export const NavigationBaseItem = React.forwardRef<
   ref
 ) {
   const [hoverProps, isHovered] = useHoverState();
+
+  const mayConnectSoon =
+    (isHovered || isFocused) &&
+    item.type === 'connection' &&
+    item.connectionStatus !== 'connected';
+  useEffect(() => {
+    if (mayConnectSoon) prepareToConnect();
+  }, [mayConnectSoon]);
 
   return (
     <div

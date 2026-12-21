@@ -44,6 +44,7 @@ export type Actions =
   | 'create-collection'
   | 'drop-collection'
   | 'open-in-new-tab'
+  | 'open-in-split-view'
   | 'duplicate-view'
   | 'modify-view'
   | 'rename-collection'

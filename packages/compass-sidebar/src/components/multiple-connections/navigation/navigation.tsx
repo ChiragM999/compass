@@ -6,6 +6,8 @@ import {
   mergeProps,
   useDefaultAction,
   Icon,
+  IconButton,
+  Tooltip,
 } from '@mongodb-js/compass-components';
 import {
   useOpenWorkspace,
@@ -57,6 +59,11 @@ const navigationItemLabel = css({
   textOverflow: 'ellipsis',
 });
 
+const iconsStyles = css({
+  display: 'flex',
+  gap: spacing[100],
+});
+
 export function NavigationItem({
   onClick: onButtonClick,
   glyph,
@@ -93,26 +100,54 @@ export function NavigationItem({
   );
 }
 
+function NavigationIcon({
+  onClick,
+  glyph,
+  label,
+  isActive,
+}: React.ComponentProps<typeof NavigationItem>) {
+  return (
+    <Tooltip
+      align="bottom"
+      trigger={
+        <IconButton
+          aria-label={label}
+          aria-current={isActive}
+          active={isActive}
+          onClick={onClick}
+        >
+          <Icon glyph={glyph} size="small"></Icon>
+        </IconButton>
+      }
+    >
+      {label}
+    </Tooltip>
+  );
+}
+
 export function Navigation({
   currentLocation,
+  iconsOnly = false,
 }: {
   currentLocation: string | null;
+  iconsOnly?: boolean;
 }): React.ReactElement {
   const { hasWorkspacePlugin } = useWorkspacePlugins();
   const { openMyQueriesWorkspace, openDataModelingWorkspace } =
     useOpenWorkspace();
   const isMyQueriesEnabled = usePreference('enableMyQueries');
+  const Item = iconsOnly ? NavigationIcon : NavigationItem;
   return (
-    <div>
+    <div className={iconsOnly ? iconsStyles : undefined}>
       {hasWorkspacePlugin('My Queries') && isMyQueriesEnabled && (
-        <NavigationItem
+        <Item
           onClick={openMyQueriesWorkspace}
           glyph="CurlyBraces"
           label="My Queries"
           isActive={currentLocation === 'My Queries'}
         />
       )}
-      <NavigationItem
+      <Item
         onClick={openDataModelingWorkspace}
         glyph="Diagram"
         label="Data Modeling"

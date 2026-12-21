@@ -1,4 +1,5 @@
 import type { ConnectionInfo } from '@mongodb-js/connection-info';
+import { CLOSE_INSTANCE } from './instance';
 import type { RootAction } from '.';
 
 const HOST_STRING_LENGTH = 25;
@@ -39,6 +40,12 @@ export default function reducer(
       ...state,
       [action.connectionId]: action.options,
     };
+  }
+
+  if (action.type === CLOSE_INSTANCE && action.connectionId in state) {
+    const next = { ...state };
+    delete next[action.connectionId];
+    return next;
   }
 
   return state;

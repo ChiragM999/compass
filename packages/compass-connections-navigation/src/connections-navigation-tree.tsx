@@ -28,6 +28,7 @@ import {
   getConnectionId,
   getDropFolderIds,
   getVirtualTreeItems,
+  reuseUnchangedTreeItems,
 } from './tree-data';
 import { ROW_HEIGHT } from './constants';
 import type { OnItemAction } from './constants';
@@ -61,6 +62,8 @@ import {
 } from './folder-dnd';
 import type { DropTarget } from './folder-dnd';
 
+const NO_DROP_FOLDER_IDS: Record<string, string | null> = {};
+
 const ConnectionsNavigationContainerStyles = css({
   display: 'flex',
   flex: '1 1 auto',
@@ -82,6 +85,11 @@ export interface ConnectionsNavigationTreeProps {
   activeWorkspace: WorkspaceTab | null;
   expanded: Record<string, false | Record<string, boolean>>;
   onItemExpand(item: SidebarActionableItem, isExpanded: boolean): void;
+  getCollectionPinMenu?(
+    connectionId: string,
+    namespace: string,
+    connectionName: string
+  ): ContextMenuItemGroup;
   onItemAction: OnItemAction;
   onMoveConnectionToFolder: (
     connectionId: string,
@@ -101,6 +109,7 @@ const ConnectionsNavigationTree: React.FunctionComponent<
   onItemExpand,
   onItemAction,
   onMoveConnectionToFolder,
+  getCollectionPinMenu,
 }) => {
   const {
     enableShell: preferencesShellEnabled,
@@ -118,8 +127,16 @@ const ConnectionsNavigationTree: React.FunctionComponent<
   const id = useId();
   const getConnectable = useConnectable();
 
+  // Remembers the list it returned last, to hand out the same objects again
+  const [reuseUnchangedItems] = useState(() => {
+    let previous: SidebarTreeItem[] = [];
+    return (next: SidebarTreeItem[]) => {
+      previous = reuseUnchangedTreeItems(previous, next);
+      return previous;
+    };
+  });
   const treeData = useMemo(() => {
-    return getVirtualTreeItems({
+    const items = getVirtualTreeItems({
       connections,
       folders,
       folderAssignments,
@@ -128,7 +145,9 @@ const ConnectionsNavigationTree: React.FunctionComponent<
       preferencesReadWrite,
       preferencesShellEnabled,
     });
+    return reuseUnchangedItems(items);
   }, [
+    reuseUnchangedItems,
     connections,
     folders,
     folderAssignments,
@@ -192,9 +211,10 @@ const ConnectionsNavigationTree: React.FunctionComponent<
     [onDragCancel, getDropTarget, onMoveConnectionToFolder]
   );
 
+  const activeDropFolderIds = dropTarget ? dropFolderIds : NO_DROP_FOLDER_IDS;
   const folderDndContextValue = useMemo(
-    () => ({ isDragEnabled, dropTarget, dropFolderIds }),
-    [isDragEnabled, dropTarget, dropFolderIds]
+    () => ({ isDragEnabled, dropTarget, dropFolderIds: activeDropFolderIds }),
+    [isDragEnabled, dropTarget, activeDropFolderIds]
   );
 
   const onDefaultAction: OnDefaultAction<SidebarActionableItem> = useCallback(
@@ -437,7 +457,7 @@ const ConnectionsNavigationTree: React.FunctionComponent<
             hasWriteActionsDisabled,
             connectionInfo,
           } = item.databaseItem.connectionItem;
-          return itemActionsToContextMenuGroups(
+          const groups = itemActionsToContextMenuGroups(
             'Collection Tree Item',
             item,
             onItemAction,
@@ -452,6 +472,16 @@ const ConnectionsNavigationTree: React.FunctionComponent<
               canEditCollection: item.canEditCollection,
             })
           );
+          if (getCollectionPinMenu) {
+            groups.push(
+              getCollectionPinMenu(
+                item.connectionId,
+                `${item.databaseItem.dbName}.${item.name}`,
+                item.databaseItem.connectionItem.name
+              )
+            );
+          }
+          return groups;
         }
       }
     },
@@ -461,6 +491,7 @@ const ConnectionsNavigationTree: React.FunctionComponent<
       isFoldersEnabled,
       allFolders,
       folderAssignments,
+      getCollectionPinMenu,
     ]
   );
 

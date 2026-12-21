@@ -1133,6 +1133,7 @@ describe('ConnectionsNavigationTree', function () {
         // Check for expected context menu items for collection
         await assertContextMenuItems(collectionElement, [
           'Open in new tab',
+          'Open in split view',
           { separator: true },
           'Rename collection',
           'Create collection',
@@ -1168,6 +1169,7 @@ describe('ConnectionsNavigationTree', function () {
 
         await assertContextMenuItems(collectionElement, [
           'Open in new tab',
+          'Open in split view',
           { separator: true },
           'View performance metrics',
           'Show connection info',
@@ -1191,6 +1193,7 @@ describe('ConnectionsNavigationTree', function () {
         // Check for expected context menu items for view
         await assertContextMenuItems(viewElement, [
           'Open in new tab',
+          'Open in split view',
           { separator: true },
           'Duplicate view',
           'Modify view',
@@ -1225,6 +1228,7 @@ describe('ConnectionsNavigationTree', function () {
         // Check that read-only actions are still present
         await assertContextMenuItems(viewElement, [
           'Open in new tab',
+          'Open in split view',
           { separator: true },
           'View performance metrics',
           'Show connection info',

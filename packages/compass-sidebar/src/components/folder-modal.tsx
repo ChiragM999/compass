@@ -94,6 +94,19 @@ export type FolderModalProps = {
   };
 };
 
+async function submitFolder(
+  name: string,
+  onSubmit: FolderModalProps['onSubmit'],
+  setIsSubmitting: (pending: boolean) => void
+) {
+  setIsSubmitting(true);
+  try {
+    await onSubmit(name.trim());
+  } finally {
+    setIsSubmitting(false);
+  }
+}
+
 export function FolderModal({
   open,
   title,
@@ -134,12 +147,7 @@ export function FolderModal({
     if (error || isSubmitting) {
       return;
     }
-    setIsSubmitting(true);
-    try {
-      await onSubmit(name.trim());
-    } finally {
-      setIsSubmitting(false);
-    }
+    await submitFolder(name, onSubmit, setIsSubmitting);
   }, [error, isSubmitting, name, onSubmit]);
 
   const showError = isDirty && !!error;

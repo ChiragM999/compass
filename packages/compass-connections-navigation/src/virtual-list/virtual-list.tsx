@@ -1,5 +1,6 @@
 import React, { useCallback, useMemo, useRef } from 'react';
 import {
+  areEqual,
   FixedSizeList as List,
   type ListChildComponentProps,
 } from 'react-window';
@@ -7,7 +8,6 @@ import {
   type ContextMenuItemGroup,
   css,
   mergeProps,
-  useCurrentValueRef,
   useFocusRing,
   useId,
 } from '@mongodb-js/compass-components';
@@ -122,13 +122,6 @@ const navigationTree = css({
   flex: '1 0 auto',
 });
 
-function useAction<T>(fn: RenderItem<T>): RenderItem<T> {
-  const ref = useCurrentValueRef(fn);
-  return useMemo(() => {
-    return (props) => ref.current(props);
-  }, [ref]);
-}
-
 export function VirtualTree<T extends VirtualItem>({
   dataTestId,
   activeItemId,
@@ -137,7 +130,7 @@ export function VirtualTree<T extends VirtualItem>({
   height,
   itemHeight,
   getItemKey: _getItemKey,
-  renderItem: _renderItem,
+  renderItem,
   onDefaultAction,
   onItemExpand,
   onItemAction,
@@ -146,7 +139,10 @@ export function VirtualTree<T extends VirtualItem>({
   __TEST_OVER_SCAN_COUNT,
 }: VirtualTreeProps<T>) {
   const listRef = useRef<List | null>(null);
-  const renderItem = useAction(_renderItem);
+  const MemoizedTreeItem = useMemo(
+    () => React.memo(TreeItem<T>, areTreeItemPropsEqual<T>),
+    []
+  );
   const onFocusMove = useCallback(
     (item: VirtualTreeItem) => {
       const idx = items.findIndex(
@@ -225,7 +221,7 @@ export function VirtualTree<T extends VirtualItem>({
         itemKey={getItemKey}
         overscanCount={__TEST_OVER_SCAN_COUNT ?? 5}
       >
-        {TreeItem}
+        {MemoizedTreeItem}
       </List>
     </div>
   );
@@ -258,24 +254,69 @@ type VirtualItemData<T extends VirtualItem> = {
     item: SidebarTreeItem
   ): ContextMenuItemGroup[];
 };
+
+type TreeItemProps<T extends VirtualItem> = ListChildComponentProps<
+  VirtualItemData<T>
+>;
+
+function areTreeItemPropsEqual<T extends VirtualItem>(
+  prev: TreeItemProps<T>,
+  next: TreeItemProps<T>
+) {
+  const { index, data: before } = prev;
+  const { data: after } = next;
+  const item = before.items[index];
+  if (index !== next.index || item !== after.items[index]) {
+    return false;
+  }
+
+  // The list shares these ids across all rows. Only their old and new owners change.
+  if (!isPlaceholderItem(item)) {
+    const wasTabbable = before.currentTabbable === item.id;
+    const isTabbable = after.currentTabbable === item.id;
+    if (
+      wasTabbable !== isTabbable ||
+      (isTabbable && before.isTreeItemFocused !== after.isTreeItemFocused) ||
+      (before.activeItemId === item.id) !== (after.activeItemId === item.id)
+    ) {
+      return false;
+    }
+  }
+
+  return (
+    before.renderItem === after.renderItem &&
+    before.onDefaultAction === after.onDefaultAction &&
+    before.onItemAction === after.onItemAction &&
+    before.onItemExpand === after.onItemExpand &&
+    before.getItemActions === after.getItemActions &&
+    before.getContextMenuGroups === after.getContextMenuGroups &&
+    areEqual({ style: prev.style }, { style: next.style })
+  );
+}
+
 function TreeItem<T extends VirtualItem>({
   index,
   data,
   style,
-}: ListChildComponentProps<VirtualItemData<T>>) {
+}: TreeItemProps<T>) {
   const { renderItem, items, activeItemId } = data;
   const item = useMemo(() => items[index], [items, index]);
   const focusRingProps = useFocusRing();
+
+  // Compared per row: with the ids themselves as dependencies every visible
+  // row was rendered again when another tab or row became the current one
+  const isActive = !isPlaceholderItem(item) && item.id === activeItemId;
+  const isFocused =
+    data.isTreeItemFocused &&
+    !isPlaceholderItem(item) &&
+    item.id === data.currentTabbable;
 
   const component = useMemo(() => {
     return renderItem({
       index,
       item,
-      isActive: !isPlaceholderItem(item) && item.id === activeItemId,
-      isFocused:
-        data.isTreeItemFocused &&
-        !isPlaceholderItem(item) &&
-        item.id === data.currentTabbable,
+      isActive,
+      isFocused,
       onItemAction: data.onItemAction,
       onItemExpand: data.onItemExpand,
       getItemActions: data.getItemActions,
@@ -285,9 +326,8 @@ function TreeItem<T extends VirtualItem>({
     renderItem,
     index,
     item,
-    activeItemId,
-    data.currentTabbable,
-    data.isTreeItemFocused,
+    isActive,
+    isFocused,
     data.onItemAction,
     data.getItemActions,
     data.onItemExpand,

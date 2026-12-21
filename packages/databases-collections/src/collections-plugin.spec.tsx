@@ -1,4 +1,5 @@
 import React from 'react';
+import { createStatsLoader } from './stores/collections-store';
 import { MongoDBInstance } from '@mongodb-js/mongodb-instance-model';
 import type { RenderWithConnectionsResult } from '@mongodb-js/testing-library-compass';
 import {
@@ -57,6 +58,32 @@ describe('Collections [Plugin]', function () {
     mongodbInstance.removeAllListeners();
     Sinon.resetHistory();
     cleanup();
+  });
+
+  it('limits stats requests and replaces pending rows on scroll', async function () {
+    const database = mongodbInstance.databases.get('foo');
+    if (!database) throw new Error('No test database');
+    const release: (() => void)[] = [];
+    const requests = Array.from({ length: 8 }, (_, i) => {
+      const collection = database.collections.add({
+        _id: 'foo.c' + i,
+        name: 'c' + i,
+      });
+      return Sinon.stub(collection, 'fetch').callsFake(
+        () => new Promise<void>((resolve) => release.push(resolve))
+      );
+    });
+    const stats = createStatsLoader(database, dataService);
+    stats.show(['foo.c0', 'foo.c1', 'foo.c2', 'foo.c3', 'foo.c4', 'foo.c5']);
+    expect(release).to.have.length(4);
+    stats.show(['foo.c6']);
+    release[0]();
+    await Promise.resolve();
+    expect(requests[4]).not.to.have.been.called;
+    expect(requests[5]).not.to.have.been.called;
+    expect(requests[6]).to.have.been.calledOnce;
+    expect(requests[7]).not.to.have.been.called;
+    release.forEach((resolve) => resolve());
   });
 
   describe('with loaded collections', function () {

@@ -28,6 +28,7 @@ import {
 import { setConnectionIsCSFLEEnabled } from '../../modules/data-service';
 import ConnectionsNavigation from './connections-navigation';
 import { Navigation } from './navigation/navigation';
+import { usePreference } from '@mongodb-js/compass-preferences-model/provider';
 import { SidebarHeader } from './header/sidebar-header';
 
 const TOAST_TIMEOUT_MS = 5000; // 5 seconds.
@@ -99,14 +100,16 @@ export function MultipleConnectionSidebar({
   onOpenConnectViaModal,
   isCompassWeb,
 }: MultipleConnectionSidebarProps) {
+  // Both dialogs stay mounted after first use. Undefined means never opened,
+  // null means closing or closed, and a connection id selects the open dialog.
   const [csfleModalConnectionId, setCsfleModalConnectionId] = useState<
-    string | undefined
-  >(undefined);
+    string | null
+  >();
   const [connectionsFilter, setConnectionsFilter] = useState<ConnectionsFilter>(
     INITIAL_CONNECTIONS_FILTER
   );
   const [connectionInfoModalConnectionId, setConnectionInfoModalConnectionId] =
-    useState<string | undefined>();
+    useState<string | null>();
 
   const maybeProtectConnectionString = useMaybeProtectConnectionString();
   const connectionsWithStatus = useConnectionsWithStatus();
@@ -145,7 +148,7 @@ export function MultipleConnectionSidebar({
   }, []);
 
   const onCloseConnectionInfo = useCallback(() => {
-    return setConnectionInfoModalConnectionId(undefined);
+    return setConnectionInfoModalConnectionId(null);
   }, []);
 
   const onCopyConnectionString = useCallback(
@@ -164,7 +167,7 @@ export function MultipleConnectionSidebar({
   }, []);
 
   const onCloseCsfleModal = useCallback(() => {
-    setCsfleModalConnectionId(undefined);
+    setCsfleModalConnectionId(null);
   }, []);
 
   // Folders can be deleted while the filter hides them. We remove those
@@ -182,6 +185,8 @@ export function MultipleConnectionSidebar({
       : { ...connectionsFilter, hiddenFolderIds };
   }, [connectionsFilter, folders]);
 
+  const isCompact = usePreference('compactDocuments');
+
   const onCsfleChanged = useCallback(
     (isEnabled: boolean) => {
       if (csfleModalConnectionId) {
@@ -192,14 +197,28 @@ export function MultipleConnectionSidebar({
   );
 
   return (
-    <ResizableSidebar data-testid="navigation-sidebar" useNewTheme={true}>
+    <ResizableSidebar
+      data-testid="navigation-sidebar"
+      useNewTheme={true}
+      storageKey="compass_sidebar_width"
+    >
       <aside className={sidebarStyles}>
         <>
           <SidebarHeader
             onAction={onSidebarAction}
             isCompassWeb={isCompassWeb}
+            navigation={
+              isCompact && (
+                <Navigation
+                  iconsOnly
+                  currentLocation={activeWorkspace?.type ?? null}
+                />
+              )
+            }
           />
-          <Navigation currentLocation={activeWorkspace?.type ?? null} />
+          {!isCompact && (
+            <Navigation currentLocation={activeWorkspace?.type ?? null} />
+          )}
           <HorizontalRule />
         </>
         <ConnectionsNavigation
@@ -241,20 +260,24 @@ export function MultipleConnectionSidebar({
           onMoveConnectionsToFolder={moveConnectionsToFolder}
           onMoveConnectionsToNewFolder={moveConnectionsToNewFolder}
         />
-        <MappedCsfleModal
-          connectionId={csfleModalConnectionId}
-          onClose={onCloseCsfleModal}
-          setConnectionIsCSFLEEnabled={onCsfleChanged}
-        />
-        <ConnectionInfoModal
-          connectionInfo={
-            connectionInfoModalConnectionId
-              ? findActiveConnection(connectionInfoModalConnectionId)
-              : undefined
-          }
-          isVisible={!!connectionInfoModalConnectionId}
-          close={onCloseConnectionInfo}
-        />
+        {csfleModalConnectionId !== undefined && (
+          <MappedCsfleModal
+            connectionId={csfleModalConnectionId ?? undefined}
+            onClose={onCloseCsfleModal}
+            setConnectionIsCSFLEEnabled={onCsfleChanged}
+          />
+        )}
+        {connectionInfoModalConnectionId !== undefined && (
+          <ConnectionInfoModal
+            connectionInfo={
+              connectionInfoModalConnectionId
+                ? findActiveConnection(connectionInfoModalConnectionId)
+                : undefined
+            }
+            isVisible={!!connectionInfoModalConnectionId}
+            close={onCloseConnectionInfo}
+          />
+        )}
       </aside>
     </ResizableSidebar>
   );

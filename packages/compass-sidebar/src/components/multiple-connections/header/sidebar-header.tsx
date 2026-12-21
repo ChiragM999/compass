@@ -22,6 +22,11 @@ const sidebarHeaderTextStyles = css({
   fontWeight: 600,
 });
 
+const navigationStyles = css({
+  marginLeft: 'auto',
+  marginRight: spacing[100],
+});
+
 type Action = 'open-compass-settings';
 
 const actions: ItemAction<Action>[] = [
@@ -40,9 +45,12 @@ const COMMIT_HASH = process.env.GIT_COMMIT_HASH;
 export function SidebarHeader({
   onAction,
   isCompassWeb,
+  navigation,
 }: {
   onAction(actionName: Action): void;
   isCompassWeb?: boolean;
+  /** Shown next to the settings button */
+  navigation?: React.ReactNode;
 }): React.ReactElement {
   const enableCompassWebSettings = usePreference('enableCompassWebSettings');
   return (
@@ -55,6 +63,7 @@ export function SidebarHeader({
           </>
         )}
       </Subtitle>
+      {navigation && <div className={navigationStyles}>{navigation}</div>}
       {(!isCompassWeb || enableCompassWebSettings) && (
         <ItemActionControls<Action>
           onAction={onAction}

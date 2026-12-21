@@ -7,6 +7,7 @@ import {
   userEvent,
 } from '@mongodb-js/testing-library-compass';
 import { expect } from 'chai';
+import sinon from 'sinon';
 import type { VirtualItem } from './use-virtual-navigation-tree';
 import { VirtualTree } from './virtual-list';
 
@@ -124,6 +125,102 @@ describe('virtual-list', function () {
       .getAllByRole('treeitem')
       .filter((el) => el.tabIndex === 0);
     expect(tabbableElements).to.have.lengthOf(1);
+  });
+
+  describe('row updates', function () {
+    const rows = normalizeItems(items);
+    const props: React.ComponentProps<typeof VirtualTree<MockTreeItem>> = {
+      items: rows,
+      getItemKey: (item) => item.name,
+      width: 200,
+      height: 400,
+      itemHeight: 30,
+      onDefaultAction: () => {},
+      onItemExpand: () => {},
+      onItemAction: () => {},
+      getItemActions: () => ({ actions: [] }),
+      getContextMenuGroups: () => [],
+      renderItem: ({ item, index, isActive, isFocused }) => (
+        <span aria-current={isActive} data-focused={isFocused}>
+          {index} {item.name}
+        </span>
+      ),
+    };
+
+    it('keeps keyed rows mounted across moves, resizes and same-id replacements', function () {
+      const { rerender } = render(<VirtualTree {...props} />);
+      const fruit = screen.getByTestId('Fruits');
+      const reordered = [rows[1], rows[0]];
+      rerender(<VirtualTree {...props} items={reordered} />);
+      expect(screen.getByTestId('Fruits')).to.equal(fruit);
+      expect(fruit).to.have.text('1 Fruits');
+      expect(fruit.style.top).to.equal('30px');
+      rerender(<VirtualTree {...props} items={reordered} itemHeight={40} />);
+      expect(fruit.style.top).to.equal('40px');
+      expect(fruit.style.height).to.equal('40px');
+      rerender(
+        <VirtualTree
+          {...props}
+          items={[rows[1], { ...rows[0], isExpanded: true }]}
+          itemHeight={40}
+        />
+      );
+      expect(fruit).to.have.attr('aria-expanded', 'true');
+    });
+
+    it('updates the renderer and Enter handler with unchanged items', async function () {
+      const { rerender } = render(<VirtualTree {...props} />);
+      userEvent.tab();
+      const fruit = screen.getByTestId('Fruits');
+      await waitFor(() => expect(document.activeElement).to.equal(fruit));
+      const onDefaultAction = sinon.spy();
+      rerender(<VirtualTree {...props} onDefaultAction={onDefaultAction} />);
+      userEvent.keyboard('{enter}');
+      expect(onDefaultAction).to.have.been.calledOnceWith(rows[0]);
+      rerender(
+        <VirtualTree
+          {...props}
+          onDefaultAction={onDefaultAction}
+          renderItem={({ item }) => item.name.toUpperCase()}
+        />
+      );
+      expect(fruit).to.have.text('FRUITS');
+      expect(document.activeElement).to.equal(fruit);
+    });
+
+    it('moves active and focus flags independently and restores the tab stop', async function () {
+      const tree = (activeItemId: string) => (
+        <>
+          <VirtualTree {...props} activeItemId={activeItemId} />
+          <button>After tree</button>
+        </>
+      );
+      const { rerender } = render(tree('Fruits'));
+      const fruit = screen.getByText('0 Fruits');
+      const veg = screen.getByText('1 Vegetables');
+      rerender(tree('Vegetables'));
+      expect(fruit).to.have.attr('aria-current', 'false');
+      expect(veg).to.have.attr('aria-current', 'true');
+      userEvent.tab();
+      await waitFor(() => expect(veg).to.have.attr('data-focused', 'true'));
+      userEvent.keyboard('{arrowup}');
+      await waitFor(() =>
+        expect(document.activeElement).to.equal(screen.getByTestId('Fruits'))
+      );
+      expect(fruit).to.have.attr('data-focused', 'true');
+      expect(veg).to.have.attr('data-focused', 'false');
+      expect(veg).to.have.attr('aria-current', 'true');
+      userEvent.tab();
+      expect(document.activeElement).to.equal(screen.getByText('After tree'));
+      await waitFor(() => expect(fruit).to.have.attr('data-focused', 'false'));
+      userEvent.tab({ shift: true });
+      await waitFor(() =>
+        expect(document.activeElement).to.equal(screen.getByTestId('Fruits'))
+      );
+      expect(
+        screen.getAllByRole('treeitem').filter((row) => row.tabIndex === 0)
+      ).to.deep.equal([screen.getByTestId('Fruits')]);
+    });
   });
 
   describe('keyboard list navigation', function () {

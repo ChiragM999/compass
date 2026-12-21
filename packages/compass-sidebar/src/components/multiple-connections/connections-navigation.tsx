@@ -5,6 +5,7 @@ import React, {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 import { connect } from 'react-redux';
@@ -29,6 +30,7 @@ import {
   Placeholder,
   showConfirmation,
   useContextMenuGroups,
+  useCurrentValueRef,
 } from '@mongodb-js/compass-components';
 import { ConnectionsNavigationTree } from '@mongodb-js/compass-connections-navigation';
 import type { MapDispatchToProps, MapStateToProps } from 'react-redux';
@@ -53,7 +55,12 @@ import {
   useFolders,
 } from '@mongodb-js/compass-connections/provider';
 import {
+  getCollectionPinLocation,
+  getCollectionPins,
+  sameCollection,
+  toggleCollectionPin,
   useOpenWorkspace,
+  useVisibleWorkspaceTabsKey,
   useWorkspacePlugins,
 } from '@mongodb-js/compass-workspaces/provider';
 import {
@@ -229,6 +236,31 @@ type ConnectionsNavigationProps = ConnectionsNavigationComponentProps &
   MapStateProps &
   MapDispatchProps;
 
+function getCollectionPinMenu(connectionId: string, namespace: string) {
+  const location = getCollectionPinLocation({ connectionId, namespace });
+  const isPinned = getCollectionPins().some((pin) =>
+    sameCollection(pin, location)
+  );
+  return {
+    telemetryLabel: 'Collection pins',
+    items: [
+      {
+        label: isPinned ? 'Unpin collection' : 'Pin collection',
+        onAction() {
+          try {
+            toggleCollectionPin(location);
+          } catch {
+            openToast('collection-pin', {
+              title: 'Could not save collection pins',
+              variant: 'warning',
+            });
+          }
+        },
+      },
+    ],
+  };
+}
+
 const ConnectionsNavigation: React.FC<ConnectionsNavigationProps> = ({
   connectionsWithStatus,
   activeWorkspace,
@@ -295,7 +327,11 @@ const ConnectionsNavigation: React.FC<ConnectionsNavigationProps> = ({
         const isWritable = connectionInstance?.isWritable ?? false;
 
         const isPerformanceTabSupportedOnConnection =
-          !isDataLake && !!isPerformanceTabSupported[connection.id];
+          !isDataLake &&
+          (isPerformanceTabSupported[connection.id] ??
+            (connectionInstance?.isAtlas === false &&
+              !connectionInstance.isLocalAtlas &&
+              !connection.atlasMetadata));
 
         connections.push({
           isReady,
@@ -325,6 +361,10 @@ const ConnectionsNavigation: React.FC<ConnectionsNavigationProps> = ({
     hasWorkspacePlugin,
   ]);
 
+  // Read by onItemAction only when an action runs. As a dependency it would
+  // give every row a new handler each time any database changes.
+  const connectionsRef = useCurrentValueRef(connections);
+
   const { supportsConnectionImportExport, openConnectionImportExportModal } =
     useOpenConnectionImportExportModal({ context: 'connectionsList' });
 
@@ -351,7 +391,8 @@ const ConnectionsNavigation: React.FC<ConnectionsNavigationProps> = ({
   const [folderModalTarget, setFolderModalTarget] = useState<FolderModalTarget>(
     { mode: 'create' }
   );
-  const [isFolderModalOpen, setFolderModalOpen] = useState(false);
+  // Leave the dialog mounted after the first open for its close transition.
+  const [isFolderModalOpen, setFolderModalOpen] = useState<boolean>();
 
   const renameFolderId =
     folderModalTarget.mode === 'rename' ? folderModalTarget.folderId : null;
@@ -542,7 +583,7 @@ const ConnectionsNavigation: React.FC<ConnectionsNavigationProps> = ({
 
   const onDeleteFolderWithConfirmation = useCallback(
     async (folder: { id: string; name: string }) => {
-      const connectionsInFolder = connections.filter(
+      const connectionsInFolder = connectionsRef.current.filter(
         ({ connectionInfo }) =>
           sidebarFolderAssignments[connectionInfo.id] === folder.id
       ).length;
@@ -575,7 +616,7 @@ const ConnectionsNavigation: React.FC<ConnectionsNavigationProps> = ({
       }
       await onDeleteFolder(folder.id);
     },
-    [onDeleteFolder, connections, sidebarFolderAssignments]
+    [onDeleteFolder, connectionsRef, sidebarFolderAssignments]
   );
 
   const {
@@ -845,10 +886,15 @@ const ConnectionsNavigation: React.FC<ConnectionsNavigationProps> = ({
             newTab: true,
           });
           return;
+        case 'open-in-split-view':
+          openCollectionWorkspace(connectionId, getNamespace(item), {
+            splitView: true,
+          });
+          return;
         case 'modify-view': {
           const coll = findCollection(
             getNamespace(item),
-            (connections.find(
+            (connectionsRef.current.find(
               (conn): conn is SidebarConnectedConnection =>
                 conn.connectionStatus === ConnectionStatus.Connected &&
                 conn.connectionInfo.id === connectionId
@@ -888,7 +934,7 @@ const ConnectionsNavigation: React.FC<ConnectionsNavigationProps> = ({
       onOpenConnectViaModal,
       moveConnectionsToFolder,
       onAddToNewFolder,
-      connections,
+      connectionsRef,
       openCollectionsWorkspace,
       openCollectionWorkspace,
       openEditViewWorkspace,
@@ -953,7 +999,14 @@ const ConnectionsNavigation: React.FC<ConnectionsNavigationProps> = ({
   );
 
   // auto-expanding on a workspace change
+  const visibleTabsKey = useVisibleWorkspaceTabsKey();
+  const expandedForKey = useRef<string | undefined>(undefined);
   useEffect(() => {
+    // Switching sides of a split should not expand what the user collapsed
+    if (visibleTabsKey && expandedForKey.current === visibleTabsKey) {
+      return;
+    }
+    expandedForKey.current = visibleTabsKey;
     if (
       activeWorkspace &&
       (activeWorkspace.type === 'Databases' ||
@@ -968,7 +1021,7 @@ const ConnectionsNavigation: React.FC<ConnectionsNavigationProps> = ({
         onDatabaseToggle(connectionId, namespace, true);
       }
     }
-  }, [activeWorkspace, onDatabaseToggle, onConnectionToggle]);
+  }, [activeWorkspace, visibleTabsKey, onDatabaseToggle, onConnectionToggle]);
 
   const isAtlasConnectionStorage = useContext(AtlasClusterConnectionsOnly);
 
@@ -1032,6 +1085,7 @@ const ConnectionsNavigation: React.FC<ConnectionsNavigationProps> = ({
           onItemExpand={onItemExpand}
           expanded={expanded}
           onMoveConnectionToFolder={onMoveConnectionToFolder}
+          getCollectionPinMenu={getCollectionPinMenu}
         />
       ) : connections.length === 0 ? (
         <div className={noDeploymentStyles}>
@@ -1050,7 +1104,7 @@ const ConnectionsNavigation: React.FC<ConnectionsNavigationProps> = ({
           )}
         </div>
       ) : null}
-      {enableFoldersForConnections && (
+      {enableFoldersForConnections && isFolderModalOpen !== undefined && (
         <FolderModal
           open={isFolderModalOpen}
           title={

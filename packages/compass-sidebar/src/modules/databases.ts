@@ -1,5 +1,6 @@
 import type { MongoDBInstance } from '@mongodb-js/mongodb-instance-model';
 import { type ConnectionInfo } from '@mongodb-js/connection-info';
+import { CLOSE_INSTANCE } from './instance';
 import type { RootAction, SidebarThunkAction } from '.';
 
 /**
@@ -109,6 +110,12 @@ export default function reducer(
         databases: action.databases,
       },
     };
+  }
+
+  if (action.type === CLOSE_INSTANCE && action.connectionId in state) {
+    const next = { ...state };
+    delete next[action.connectionId];
+    return next;
   }
 
   return state;

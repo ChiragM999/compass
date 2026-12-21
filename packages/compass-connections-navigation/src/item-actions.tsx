@@ -522,6 +522,11 @@ export const collectionContextMenuActions = ({
       label: 'Open in new tab',
       icon: 'OpenNewTab',
     },
+    {
+      action: 'open-in-split-view',
+      label: 'Open in split view',
+      icon: 'OpenNewTab',
+    },
   ];
 
   let writeActions: NavigationItemActions = [];

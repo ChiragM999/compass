@@ -129,6 +129,64 @@ export type SidebarActionableItem =
 
 export type SidebarTreeItem = PlaceholderTreeItem | SidebarActionableItem;
 
+function isSameParentItem(
+  value: unknown,
+  other: unknown,
+  unchangedIds: Set<string>
+): boolean {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof other === 'object' &&
+    other !== null &&
+    'id' in value &&
+    'id' in other &&
+    typeof value.id === 'string' &&
+    value.id === other.id &&
+    unchangedIds.has(value.id)
+  );
+}
+
+/**
+ * Keeps the previous object for every item whose fields did not change, so
+ * that rows memoized on their item are not rendered again each time the list
+ * is rebuilt (any change to any database rebuilds all of it). A database or
+ * collection item points at its parent item; that counts as unchanged when
+ * the parent itself is unchanged.
+ */
+export function reuseUnchangedTreeItems(
+  previous: SidebarTreeItem[],
+  next: SidebarTreeItem[]
+): SidebarTreeItem[] {
+  const previousById = new Map<string, SidebarTreeItem>();
+  for (const item of previous) {
+    previousById.set(item.id, item);
+  }
+  const unchangedIds = new Set<string>();
+  // The list holds every item of every expanded database and is rebuilt
+  // often, hence plain loops that allocate nothing per item
+  return next.map((item) => {
+    const before = previousById.get(item.id);
+    if (!before) {
+      return item;
+    }
+    for (const key in item) {
+      const value: unknown = Reflect.get(item, key);
+      const other: unknown = Reflect.get(before, key);
+      if (value !== other && !isSameParentItem(value, other, unchangedIds)) {
+        return item;
+      }
+    }
+    for (const key in before) {
+      if (!(key in item)) {
+        return item;
+      }
+    }
+    unchangedIds.add(item.id);
+    return before;
+  });
+}
+
 /**
  * Returns the id of the connection an item belongs to, or `null` for items that
  * are not tied to a connection (folders and placeholders).

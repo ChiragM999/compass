@@ -481,6 +481,7 @@ const CollectionsList: React.FunctionComponent<{
   namespace: string;
   collections: CollectionProps[];
   onCollectionClick: (id: string) => void;
+  onItemsInView?: (ids: string[]) => void;
   onDeleteCollectionClick?: (id: string) => void;
   onCreateCollectionClick?: () => void;
   onRefreshClick?: () => void;
@@ -488,6 +489,7 @@ const CollectionsList: React.FunctionComponent<{
 }> = ({
   namespace,
   collections,
+  onItemsInView,
   onCollectionClick,
   onDeleteCollectionClick,
   onCreateCollectionClick,
@@ -513,6 +515,7 @@ const CollectionsList: React.FunctionComponent<{
       namespace={namespace}
       columns={columns}
       items={collections}
+      onItemsInView={onItemsInView}
       itemType="collection"
       onItemClick={onCollectionClick}
       onDeleteItemClick={onDeleteCollectionClick}

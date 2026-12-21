@@ -10,7 +10,14 @@ import type {
 } from '@mongodb-js/compass-connections-navigation';
 import { type ConnectionInfo } from '@mongodb-js/connection-info';
 import type { Folder } from '@mongodb-js/connection-storage/provider';
-import { useCallback, useEffect, useMemo, useReducer, useRef } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useReducer,
+  useLayoutEffect,
+  useRef,
+} from 'react';
 
 type ExpandedDatabases = Record<
   SidebarDatabase['_id'],
@@ -328,6 +335,17 @@ const revertTemporaryExpandedFolders = (
   return cleared;
 };
 
+const hasTemporaryExpanded = ({
+  expanded,
+  expandedFolders,
+}: ConnectionsState): boolean =>
+  Object.values(expandedFolders).includes('tempExpanded') ||
+  Object.values(expanded).some(
+    ({ state, databases }) =>
+      state === 'tempExpanded' ||
+      Object.values(databases ?? {}).includes('tempExpanded')
+  );
+
 const collapseAll = (
   activeConnections: ConnectionInfo[]
 ): ExpandedConnections => {
@@ -474,6 +492,15 @@ const connectionsReducer = (
       };
     }
     case CLEAR_FILTER:
+      // A new state renders the whole tree again, and without a filter this
+      // runs for every change of the folders
+      if (
+        !state.filteredConnections &&
+        !state.filteredFolders &&
+        !hasTemporaryExpanded(state)
+      ) {
+        return state;
+      }
       return {
         ...state,
         filteredConnections: undefined,
@@ -520,6 +547,12 @@ const connectionsReducer = (
     }
     case CONNECTIONS_CHANGED: {
       const { connections } = action;
+      if (
+        Object.keys(state.expanded).length === connections.length &&
+        connections.every(({ id }) => state.expanded[id])
+      ) {
+        return state;
+      }
       // this is to get rid of stale connections. if the user connects again, they will start in the default state
       return {
         ...state,
@@ -676,7 +709,7 @@ export const useFilteredConnections = ({
   // so we use this conditional dependency to avoid too many calls
   const connectionsWhenFiltering = isFilterActive && connections;
   // A folder-only change filters by assignment, not by collection, so it shouldn't pay to fetch every one.
-  const shouldFetchCollections = !!filter.search || filter.excludeInactive;
+  const shouldFetchCollections = !!filter.search;
   useEffect(() => {
     if (!isFilterActive) {
       dispatch({ type: CLEAR_FILTER });
@@ -723,9 +756,11 @@ export const useFilteredConnections = ({
   // We are creating a ref for expanded and onDatabaseExpand because we would
   // like to keep a stable reference of onDatabaseToggle
   const expandedRef = useRef(expanded);
-  expandedRef.current = expanded;
   const onDatabaseExpandRef = useRef(onDatabaseExpand);
-  onDatabaseExpandRef.current = onDatabaseExpand;
+  useLayoutEffect(() => {
+    expandedRef.current = expanded;
+    onDatabaseExpandRef.current = onDatabaseExpand;
+  }, [expanded, onDatabaseExpand]);
 
   const onDatabaseToggle = useCallback(
     (connectionId: string, namespace: string, expand: boolean) => {
