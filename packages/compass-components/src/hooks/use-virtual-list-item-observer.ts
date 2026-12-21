@@ -25,7 +25,7 @@ export const useVirtualListItemObserver = <T>({
   estimatedItemSize: number;
   getItemSize(this: void, index: number): number;
 } => {
-  const [itemsHeights, setItemsHeights] = useState(
+  const [itemsHeights, setItemsHeights] = useState(() =>
     items.map(estimateItemInitialHeight)
   );
   const itemsHeightsRef = useRef(itemsHeights);

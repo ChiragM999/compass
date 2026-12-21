@@ -8,45 +8,82 @@ import { useDarkMode } from './use-theme';
 
 const scrollbarSize = 10;
 
+// Every element that matches a scrollbar style takes about twice as long to
+// style, even when it never scrolls. So there is no `*` here, and what lists and
+// editors repeat a lot (span, button, svg, input) is left out. With `:where` the
+// styles stay as easy to override as with `*`.
+const scrollableTags = [
+  'html',
+  'body',
+  'div',
+  'section',
+  'main',
+  'nav',
+  'aside',
+  'article',
+  'form',
+  'fieldset',
+  'ul',
+  'ol',
+  'dl',
+  'dd',
+  'pre',
+  'code',
+  'table',
+  'tbody',
+  'textarea',
+];
+
+function scrollables(...pseudos: string[]): string {
+  return scrollableTags
+    .flatMap((tag) => pseudos.map((pseudo) => `& :where(${tag})${pseudo}`))
+    .join(', ');
+}
+
+const hoveredThumbs = scrollables(
+  ':active::-webkit-scrollbar-thumb',
+  ':focus::-webkit-scrollbar-thumb',
+  ':hover::-webkit-scrollbar-thumb'
+);
+
 const scrollbarStyles = css({
-  '*::-webkit-scrollbar-thumb': {
+  [scrollables('::-webkit-scrollbar-thumb')]: {
     // Don't show a scrollbar unless the user is hovering over
     // the scrollable area. Horizontal scrollbars are always shown.
     backgroundColor: 'transparent',
     borderRadius: `${scrollbarSize}px`,
   },
-  '*::-webkit-scrollbar-track': {
+  [scrollables('::-webkit-scrollbar-track')]: {
     backgroundColor: 'transparent',
   },
 
-  '*::-webkit-scrollbar': {
+  [scrollables('::-webkit-scrollbar')]: {
     width: `${scrollbarSize}px`,
     '&:horizontal': {
       height: `${scrollbarSize}px`,
     },
   },
-  '*::-webkit-scrollbar-corner': {
+  [scrollables('::-webkit-scrollbar-corner')]: {
     background: 'transparent',
   },
 });
 
 const scrollbarLightModeStyles = css(
   {
-    '*:active::-webkit-scrollbar-thumb, *:focus::-webkit-scrollbar-thumb, *:hover::-webkit-scrollbar-thumb':
-      {
-        backgroundColor: rgba(palette.black, 0.12),
-        '&:hover': {
-          backgroundColor: rgba(palette.black, 0.2),
-        },
+    [hoveredThumbs]: {
+      backgroundColor: rgba(palette.black, 0.12),
+      '&:hover': {
+        backgroundColor: rgba(palette.black, 0.2),
       },
-    '*::-webkit-scrollbar-thumb': {
+    },
+    [scrollables('::-webkit-scrollbar-thumb')]: {
       '&:horizontal': {
         // Always show horizontal scrollbars so that folks without
         // trackpads or horizontal scrollable devices can easily scroll.
         backgroundColor: rgba(palette.black, 0.12),
       },
     },
-    '*::-webkit-scrollbar-track': {
+    [scrollables('::-webkit-scrollbar-track')]: {
       '&:hover': {
         backgroundColor: rgba(palette.black, 0.04),
       },
@@ -57,21 +94,20 @@ const scrollbarLightModeStyles = css(
 
 const scrollbarDarkModeStyles = css(
   {
-    '*:active::-webkit-scrollbar-thumb, *:focus::-webkit-scrollbar-thumb, *:hover::-webkit-scrollbar-thumb':
-      {
-        backgroundColor: rgba(palette.white, 0.2),
-        '&:hover': {
-          backgroundColor: rgba(palette.white, 0.25),
-        },
+    [hoveredThumbs]: {
+      backgroundColor: rgba(palette.white, 0.2),
+      '&:hover': {
+        backgroundColor: rgba(palette.white, 0.25),
       },
-    '*::-webkit-scrollbar-thumb': {
+    },
+    [scrollables('::-webkit-scrollbar-thumb')]: {
       '&:horizontal': {
         // Always show horizontal scrollbars so that folks without
         // trackpads or horizontal scrollable devices can easily scroll.
         backgroundColor: rgba(palette.white, 0.2),
       },
     },
-    '*::-webkit-scrollbar-track': {
+    [scrollables('::-webkit-scrollbar-track')]: {
       '&:hover': {
         backgroundColor: rgba(palette.white, 0.1),
       },

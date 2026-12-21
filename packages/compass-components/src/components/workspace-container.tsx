@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import { css, cx, keyframes } from '@leafygreen-ui/emotion';
 import { palette } from '@leafygreen-ui/palette';
 import { spacing } from '@leafygreen-ui/tokens';
@@ -23,7 +23,11 @@ const toolbarStyles = css({
 });
 
 const scrollBoxStyles = css({
-  flex: 1,
+  // Not "flex: 1". Its base size of 0% means the height of the content while
+  // the height of the tab is still unknown. Then the browser lays out the whole
+  // content at full height first and again in the visible height, on every
+  // change of it
+  flex: '1 1 0',
   width: '100%',
   minHeight: 0,
   position: 'relative',
@@ -138,6 +142,13 @@ function WorkspaceContainer({
     initialInView: initialTopInView,
   });
 
+  const attachSentinel = useCallback(
+    (node?: Element | null) => {
+      scrollDetectionTrigger(node);
+    },
+    [scrollDetectionTrigger]
+  );
+
   return (
     <div
       className={cx(
@@ -166,12 +177,10 @@ function WorkspaceContainer({
         )}
         <div ref={scrollableContainerRef} className={workspaceContentStyles}>
           {typeof children === 'function' ? (
-            // Ref is not used directly for "rendering"
-            // eslint-disable-next-line react-hooks/refs
-            children(scrollDetectionTrigger)
+            children(attachSentinel)
           ) : (
             <>
-              <div ref={scrollDetectionTrigger}></div>
+              <div ref={attachSentinel}></div>
               {children}
             </>
           )}
