@@ -1,47 +1,116 @@
-import React from 'react';
-import { cx } from '@mongodb-js/compass-components';
-import type { TableHeaderType } from '../../stores/grid-store';
+import React, { memo, useCallback } from 'react';
+import { css, cx, Icon, IconButton } from '@mongodb-js/compass-components';
+import type { HeaderProps } from './table-contract';
 
-export type HeaderCellRendererProps = {
-  displayName: string;
-  bsonType: TableHeaderType;
-  hide?: boolean;
-  subtable?: boolean;
-};
+const headerStyle = css({
+  display: 'flex',
+  alignItems: 'center',
+  width: '100%',
+  height: '100%',
+  minWidth: 0,
+  userSelect: 'none',
+});
 
-/**
-  Custom cell renderer for the headers.
- */
-class HeaderCellRenderer extends React.Component<HeaderCellRendererProps> {
-  constructor(props: HeaderCellRendererProps) {
-    super(props);
-  }
+const labelStyle = css({
+  flex: '1 1 auto',
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+});
 
-  refresh() {
-    return true;
-  }
+const pinStyle = css({
+  flex: 'none',
+  '&&': { width: 20, height: 20 },
+  [`.${headerStyle}:not(:hover) &:not(:focus):not([data-pinned])`]: {
+    opacity: 0,
+  },
+});
 
-  render() {
-    if (this.props.hide) {
-      return null;
-    }
-    let displayName = this.props.displayName;
-    if (this.props.displayName === '$new') {
-      displayName = 'New Field';
-    }
-    return (
-      <div
-        className={cx('table-view-cell-header', {
-          'table-view-cell-header-subtable-objectid':
-            this.props.subtable === true,
-        })}
-      >
-        <b>{displayName}</b> {this.props.bsonType}
-      </div>
-    );
-  }
+const resizeStyle = css({
+  flex: '0 0 6px',
+  height: '100%',
+  cursor: 'col-resize',
+  touchAction: 'none',
+  '&:hover': { backgroundColor: 'currentColor', opacity: 0.25 },
+});
 
-  static displayName = 'HeaderCellRenderer';
+function stopPropagation(event: React.SyntheticEvent) {
+  event.stopPropagation();
 }
 
-export default HeaderCellRenderer;
+function handlePinKeyDown(event: React.KeyboardEvent) {
+  if (event.key === 'Enter' || event.key === ' ') {
+    event.stopPropagation();
+  }
+}
+
+const pinIcon = <Icon glyph="Pin" size="xsmall" aria-hidden="true" />;
+
+function HeaderCellRenderer({
+  field,
+  pinning,
+  onResizeStart,
+  pinTabIndex,
+}: HeaderProps) {
+  const { kind, key, type, parent } = field;
+  const pinned = kind === 'field' && pinning.isPinned(key);
+  const toggle = pinned ? pinning.unpin : pinning.pin;
+  const action = pinned ? 'Unpin column' : 'Pin column';
+  const onToggle = useCallback(
+    (event: React.MouseEvent) => {
+      event.stopPropagation();
+      toggle(key);
+    },
+    [key, toggle]
+  );
+
+  if (kind === 'number' || kind === 'actions') {
+    return null;
+  }
+
+  const name =
+    kind === 'parentId'
+      ? '_id'
+      : kind === 'placeholder' && parent === 'Object'
+        ? 'New Field'
+        : key;
+  return (
+    <div
+      className={cx(headerStyle, 'table-view-cell-header', {
+        'table-view-cell-header-subtable-objectid': kind === 'parentId',
+      })}
+    >
+      <span className={labelStyle}>
+        <b>{name}</b> {type}
+      </span>
+      {kind === 'field' && (
+        <IconButton
+          type="button"
+          tabIndex={pinTabIndex}
+          aria-label={action}
+          title={action}
+          className={pinStyle}
+          active={pinned}
+          data-pinned={pinned || undefined}
+          onMouseDown={stopPropagation}
+          onKeyDown={handlePinKeyDown}
+          onClick={onToggle}
+        >
+          {pinIcon}
+        </IconButton>
+      )}
+      {onResizeStart && (
+        // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          className={resizeStyle}
+          onMouseDown={onResizeStart}
+          onTouchStart={onResizeStart}
+        />
+      )}
+    </div>
+  );
+}
+
+export default memo(HeaderCellRenderer);

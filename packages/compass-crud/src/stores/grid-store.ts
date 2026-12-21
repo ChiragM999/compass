@@ -1,7 +1,7 @@
 /* eslint-disable complexity */
 import type { Listenable, Store } from 'reflux';
 import Reflux from 'reflux';
-import { isEmpty, cloneDeep, forEach } from 'lodash';
+import { isEmpty, forEach } from 'lodash';
 import type { TypeCastTypes } from '@mongodb-js/hadron-type-checker';
 import TypeChecker from '@mongodb-js/hadron-type-checker';
 import { BaseRefluxStore } from './base-reflux-store';
@@ -71,9 +71,9 @@ class GridStoreImpl
   init() {
     const actions = this.options.actions;
 
-    this.columns = {};
-    this.showing = {};
-    this.stageRemove = {};
+    this.columns = Object.create(null);
+    this.showing = Object.create(null);
+    this.stageRemove = Object.create(null);
     this.listenTo(actions.addColumn, this.addColumn.bind(this));
     this.listenTo(actions.removeColumn, this.removeColumn.bind(this));
     this.listenTo(actions.resetColumns, this.resetColumns.bind(this));
@@ -148,12 +148,14 @@ class GridStoreImpl
    * to BSON types.
    */
   resetColumns(columns: Record<string, Record<string, TypeCastTypes>>) {
-    this.showing = {};
-    this.stageRemove = {};
-    this.columns = cloneDeep(columns);
+    this.showing = Object.create(null);
+    this.stageRemove = Object.create(null);
+    // Both field names (including __proto__) and UUIDs are literal keys.
+    this.columns = Object.create(null);
 
     const columnNames = Object.keys(columns);
     for (let i = 0; i < columnNames.length; i++) {
+      this.columns[columnNames[i]] = { ...columns[columnNames[i]] };
       this.setShowing(columnNames[i]);
     }
   }
@@ -177,7 +179,7 @@ class GridStoreImpl
           delete this.columns[key];
         }
       }
-      if (key in newDoc) {
+      if (Object.prototype.hasOwnProperty.call(newDoc, key)) {
         if (!(key in this.columns)) {
           this.columns[key] = {};
         }
@@ -334,7 +336,7 @@ class GridStoreImpl
    */
   elementRemoved(key: string, oid: string, isArray: boolean) {
     const params: Record<string, unknown> = Object.create(null);
-    const newShowing: typeof this.showing = {};
+    const newShowing: typeof this.showing = Object.create(null);
 
     /* If it's an array element, need to move subsequent elements up */
     if (isArray) {
@@ -495,7 +497,7 @@ class GridStoreImpl
         currentMax++;
         this.columns[currentMax] = {};
       }
-      const newShowing: typeof this.showing = {};
+      const newShowing: typeof this.showing = Object.create(null);
 
       /* For each col after the col inserted, move the values to the right */
       for (let index = currentMax; index > +newColId; index--) {

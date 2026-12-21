@@ -12,6 +12,11 @@ type ViewSwitcherProps = {
   onChange: (value: DocumentView) => void;
 };
 
+function preloadTableView() {
+  // @ts-expect-error the bundler resolves this path, see compass/src/main/index.ts
+  void import('./table-view/document-table-view').catch(() => undefined);
+}
+
 const ViewSwitcher = ({ activeView, onChange }: ViewSwitcherProps) => {
   const controlId = useId();
   return (
@@ -35,6 +40,7 @@ const ViewSwitcher = ({ activeView, onChange }: ViewSwitcherProps) => {
         glyph={<Icon glyph="CurlyBraces" />}
       />
       <SegmentedControlOption
+        onPointerEnter={preloadTableView}
         data-testid="toolbar-view-table"
         aria-label="Table View"
         value="Table"

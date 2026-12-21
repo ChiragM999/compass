@@ -1,61 +1,78 @@
-import React from 'react';
-import type { AgGridReactProps } from 'ag-grid-react';
-import { AgGridReact } from 'ag-grid-react';
-import { map } from 'lodash';
+import React, {
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { flushSync } from 'react-dom';
+import {
+  functionalUpdate,
+  getCoreRowModel,
+  useReactTable,
+  type ColumnDef,
+  type ColumnSizingState,
+  type ColumnSizingInfoState,
+} from '@tanstack/react-table';
+import {
+  defaultRangeExtractor,
+  useVirtualizer,
+  type Range,
+  type Rect,
+} from '@tanstack/react-virtual';
 import type { Document, Element } from '@mongodb-js/hadron-document';
-import HadronDocument from '@mongodb-js/hadron-document';
 import mongodbns from '@mongodb-js/mongodb-ns';
-import { cx, spacing, withDarkMode } from '@mongodb-js/compass-components';
-import type {
-  CellDoubleClickedEvent,
-  ColDef,
-  GridApi,
-  GridReadyEvent,
-  ValueGetterParams,
-  RowClassParams,
-  ColumnResizedEvent,
-} from 'ag-grid-community';
-import { AllCommunityModule } from 'ag-grid-community';
+import {
+  cx,
+  codePalette,
+  css,
+  formatBSONCellText,
+  spacing,
+  withDarkMode,
+  fontFamilies,
+} from '@mongodb-js/compass-components';
+import { useTabState } from '@mongodb-js/compass-workspaces/provider';
 import { withPreferences } from '@mongodb-js/compass-preferences-model/provider';
 import type {
-  BSONObject,
   CrudActions,
   CrudStore,
   TableState,
 } from '../../stores/crud-store';
-import type {
-  GridActions,
-  GridStoreTriggerParams,
-  TableHeaderType,
-} from '../../stores/grid-store';
+import type { GridActions, TableHeaderType } from '../../stores/grid-store';
 import BreadcrumbComponent from './breadcrumb';
-import CellRenderer from './cell-renderer';
-import RowNumberRenderer from './row-number-renderer';
+import CellRenderer, { collectionLabel } from './cell-renderer';
 import FullWidthCellRenderer from './full-width-cell-renderer';
 import RowActionsRenderer from './row-actions-renderer';
 import HeaderComponent from './header-cell-renderer';
-import type { DocumentTableRowNode } from './cell-editor';
-import CellEditor from './cell-editor';
-import { gridTheme } from './grid-theme';
+import { useColumnPinning } from './use-column-pinning';
+import { useDocumentTable } from './use-document-table';
+import { useTableKeyboard } from './use-table-keyboard';
+import {
+  TEST_IDS,
+  type Address,
+  type DocumentTableCommands,
+  type Entry,
+  type Field,
+  type TableKeyboard,
+  type Viewport,
+} from './table-contract';
 import './document-table-view.less';
-
-const MIXED = 'Mixed' as const;
-
-const gridModules = [AllCommunityModule];
 
 export type DocumentTableViewProps = {
   addColumn: GridActions['addColumn'];
   cleanCols: GridActions['cleanCols'];
   docs: Document[];
-  drillDown: CrudActions['drillDown'];
+  drillDown: (
+    doc: Document,
+    element: Element,
+    editParams?: NonNullable<TableState['editParams']>
+  ) => void;
   elementAdded: GridActions['elementAdded'];
   elementMarkRemoved: GridActions['elementMarkRemoved'];
   elementRemoved: GridActions['elementRemoved'];
   elementTypeChanged: GridActions['elementTypeChanged'];
-  error: unknown;
   isEditable: boolean;
   ns: string;
-  version: string;
   openInsertDocumentDialog?: CrudActions['openInsertDocumentDialog'];
   pathChanged: (path: (string | number)[], types: TableHeaderType[]) => void;
   removeColumn: GridActions['removeColumn'];
@@ -67,1011 +84,1036 @@ export type DocumentTableViewProps = {
   replaceDocument: CrudActions['replaceDocument'];
   updateDocument: CrudActions['updateDocument'];
   start: number;
-  store: CrudStore;
+  store: Pick<CrudStore, 'gridStore'>;
   table: TableState;
   className?: string;
   darkMode?: boolean;
-  timezone?: string;
-  legacyUUIDDisplayEncoding?: string;
+  compactDocuments?: boolean;
+  onDraftStart?: () => void;
+  pinnedColumns?: (string | number)[];
+  onPinnedColumnsChange?: (next: (string | number)[]) => void;
   columnWidths: Record<string, number>;
   onColumnWidthChange: (newColumnWidths: Record<string, number>) => void;
 };
 
-export type GridContext = {
-  path: (string | number)[];
-  removeFooter: (node: DocumentTableRowNode) => void;
-  handleUpdate: (doc: BSONObject) => void;
-  handleRemove: (node: DocumentTableRowNode) => void;
-  addFooter: (
-    node: DocumentTableRowNode,
-    data: DocumentTableRowNode['data'],
-    state: 'editing' | 'deleting'
-  ) => void;
-  handleClone: (data: { hadronDocument: Document }) => void;
+const HEADER_HEIGHT = 26;
+const FOOTER_HEIGHT = 38;
+const NUMBER_WIDTH = 30;
+const ACTION_WIDTH = spacing[7] + spacing[400];
+const DEFAULT_WIDTH = 200;
+const MIN_WIDTH = 36;
+const MIN_CENTER_WIDTH = 50;
+
+function fieldKey(field: Field) {
+  if (field.kind === 'field' || field.kind === 'placeholder') return field.key;
+}
+
+function autoSize(header: HTMLElement, grid: HTMLElement, index: number) {
+  const range = header.ownerDocument.createRange();
+  const measure = (node: HTMLElement) => {
+    range.selectNodeContents(node);
+    return range.getBoundingClientRect().width;
+  };
+  let width = measure(header) + 24;
+  for (const cell of grid.querySelectorAll<HTMLElement>(
+    `[role="gridcell"][aria-colindex="${index + 1}"]:is(.editable-element, :has(.editable-element))`
+  )) {
+    width = Math.max(
+      width,
+      measure(cell.querySelector<HTMLElement>('.editable-element') ?? cell) + 16
+    );
+  }
+  return Math.ceil(width);
+}
+
+function move<T>(items: readonly T[], source: T, target: T) {
+  const result = items.filter((item) => item !== source);
+  result.splice(items.indexOf(target), 0, source);
+  return result;
+}
+
+type VisibleColumn = {
+  field: Field;
+  index: number;
+  style: React.CSSProperties & { width: number };
+  headerStyle: React.CSSProperties;
 };
 
-/**
- * Represents the table view of the documents tab.
- */
-export class DocumentTableView extends React.Component<DocumentTableViewProps> {
-  AGGrid: React.ReactElement;
-  collection: string;
-  topLevel: boolean;
-  // eslint-disable-next-line @typescript-eslint/no-unsafe-function-type
-  unsubscribeGridStore?: Function;
-  gridApi?: GridApi;
+function keepMounted(indices: (number | undefined)[]) {
+  const required = indices.filter(
+    (index): index is number => index !== undefined && index >= 0
+  );
+  if (!required.length) return defaultRangeExtractor;
+  return (range: Range) => {
+    const result = new Set(defaultRangeExtractor(range));
+    for (const index of required) if (index < range.count) result.add(index);
+    return Array.from(result).sort((a, b) => a - b);
+  };
+}
 
-  constructor(props: DocumentTableViewProps) {
-    super(props);
-    const context: GridContext = {
-      addFooter: this.addFooter,
-      removeFooter: this.removeFooter,
-      handleUpdate: this.handleUpdate,
-      handleRemove: this.handleRemove,
-      handleClone: this.handleClone,
-      path: [],
-    };
-    const sharedGridProperties: AgGridReactProps = {
-      modules: gridModules,
-      theme: gridTheme,
-      gridOptions: {
-        context,
-        suppressDragLeaveHidesColumns: true,
-        onCellDoubleClicked: this.onCellDoubleClicked.bind(this),
-        getRowHeight({ data: { isFooter } }: { data: { isFooter: boolean } }) {
-          // deafult row style expects 28, "footer" row with leafygreen
-          // components needs to be 38 (minimum button height + padding)
-          return isFooter ? 38 : 28;
-        },
-        getRowStyle: this.updateWidth,
-        suppressPreventDefaultOnMouseWheel: true,
-        suppressRowTransform: true,
-        tabToNextCell: (params) => {
-          if (
-            !params.previousCellPosition ||
-            !params.nextCellPosition ||
-            params.previousCellPosition.rowIndex !==
-              params.nextCellPosition.rowIndex
-          ) {
-            return false;
-          }
-          return params.nextCellPosition;
-        },
-      },
-      onGridReady: this.onGridReady.bind(this),
-      isFullWidthRow: function ({ rowNode }) {
-        return rowNode.data.isFooter;
-      },
-      fullWidthCellRenderer: FullWidthCellRenderer,
-      fullWidthCellRendererParams: {
-        replaceDoc: this.props.replaceDoc,
-        cleanCols: this.props.cleanCols,
-        removeDocument: this.props.removeDocument,
-        replaceDocument: this.props.replaceDocument,
-        updateDocument: this.props.updateDocument,
-        darkMode: this.props.darkMode,
-      },
-      getRowId: function ({ data }) {
-        const fid = data.isFooter ? '1' : '0';
-        return String(data.hadronDocument.getStringId()) + fid;
-      },
-      onColumnResized: this.onColumnResized.bind(this),
-    };
-
-    this.collection = mongodbns(props.ns).collection;
-    this.topLevel = true;
-
-    this.AGGrid = React.createElement(AgGridReact, sharedGridProperties);
-  }
-
-  componentDidMount() {
-    this.unsubscribeGridStore = this.props.store.gridStore.listen(
-      this.modifyColumns,
-      this
+// During flings the compositor can move before React paints. Budget pixels
+// instead of a fixed column count so narrow and resized fields get equal cover.
+function columnRange(
+  columns: VisibleColumn[],
+  width: number,
+  direction: number
+) {
+  if (!direction) return defaultRangeExtractor;
+  return ({ startIndex, endIndex }: Range) => {
+    let before = width * (direction < 0 ? 1.5 : 0.5);
+    let after = width * (direction > 0 ? 1.5 : 0.5);
+    while (startIndex > 0 && before > 0) {
+      before -= columns[--startIndex].style.width;
+    }
+    while (endIndex + 1 < columns.length && after > 0) {
+      after -= columns[++endIndex].style.width;
+    }
+    return Array.from(
+      { length: endIndex - startIndex + 1 },
+      (_, i) => startIndex + i
     );
-  }
-
-  componentWillUnmount() {
-    this.unsubscribeGridStore?.();
-    this.gridApi?.destroy?.();
-  }
-
-  componentDidUpdate(prevProps: DocumentTableViewProps) {
-    // Rebuilding row data remounts footer rows, which drops their local status
-    // (e.g. a just-received update error), so only do it when inputs change.
-    if (
-      this.props.table !== prevProps.table ||
-      this.props.docs !== prevProps.docs
-    ) {
-      this.handleBreadcrumbChange();
-    }
-
-    // @note: Durran: Since all the values are getting passed down as props now
-    //   and the components are decoupled from the stores, we need a way to know
-    //   if a document was just inserted in order to add it dynamically to the grid.
-    if (this.props.docs.length > prevProps.docs.length) {
-      this.handleInsert();
-    }
-  }
-
-  /**
-   * Handle cloning of the document.
-   */
-  handleClone = ({ hadronDocument }: { hadronDocument: Document }) => {
-    const clonedDoc = hadronDocument.generateObject({
-      excludeInternalFields: true,
-    });
-    void this.props.openInsertDocumentDialog?.(clonedDoc, true);
   };
+}
 
-  /**
-   * AG-Grid lifecycle method. This is called when the grid has loaded.
-   * @param {Object} params - a reference to the gridAPI and the columnAPI.
-   */
-  onGridReady(params: GridReadyEvent) {
-    this.gridApi = params.api;
+type OffsetListener = (value: number, scrolling: boolean) => void;
 
-    this.handleBreadcrumbChange();
-  }
-
-  /**
-   * Callback for when a cell is double clicked.
-   *
-   * @param {Object} event
-   *     node {RowNode} - the RowNode for the row in question
-   *     data {*} - the user provided data for the row in question
-   */
-  onCellDoubleClicked(event: CellDoubleClickedEvent) {
-    this.addFooter(event.node, event.data, 'editing');
-  }
-
-  /**
-   * Callback for when a column's width is changed
-   *
-   * @param {Object} event
-   *     finished {Boolean} - indicates the end of a stream of column resize events
-   */
-  onColumnResized(event: ColumnResizedEvent) {
-    if (event.finished) {
-      const columnState = this.gridApi?.getColumnState() || [];
-      const currentColumnWidths: Record<string, number> = Object.create(null);
-      for (const column of columnState) {
-        if (column.width) currentColumnWidths[column.colId] = column.width;
-      }
-      this.props.onColumnWidthChange(currentColumnWidths);
-    }
-  }
-
-  /**
-   * Add a row to the table that represents the update/cancel footer for the
-   * row directly above. The row will be a full-width row that has the same
-   * hadron-document as the 'document row' above.
-   *
-   * @param {RowNode} node - The RowNode for the document row.
-   * @param {object} data - The data for the document row.
-   * @param {String} state - Either an editing or deleting footer.
-   */
-  addFooter = (
-    node: DocumentTableRowNode,
-    data: DocumentTableRowNode['data'],
-    state: 'editing' | 'deleting'
-  ) => {
-    /* Ignore clicks on footers or document rows that already have footers */
-    if (!this.props.isEditable || data.isFooter || data.hasFooter) {
-      return;
-    }
-
-    /* Add footer below this row */
-    node.data.hasFooter = true;
-    node.data.state = state;
-    this.gridApi?.refreshCells({
-      rowNodes: [node],
-      columns: ['$rowActions'],
-      force: true,
-    });
-
-    const newData = {
-      hadronDocument: data.hadronDocument,
-      hasFooter: false,
-      isFooter: true,
-      state: state,
+function useGridViewport(box: React.RefObject<HTMLDivElement>) {
+  const [size, setSize] = useState({ width: 0, height: 0 });
+  const [direction, setDirection] = useState(0);
+  const position = useRef({ x: 0, y: 0 });
+  const horizontal = useRef<OffsetListener>();
+  const vertical = useRef<OffsetListener>();
+  const observeElementOffset = useCallback(
+    (
+      instance: { options: { horizontal: boolean } },
+      notify: OffsetListener
+    ) => {
+      const listener = instance.options.horizontal ? horizontal : vertical;
+      listener.current = notify;
+      return () => {
+        listener.current = undefined;
+      };
+    },
+    []
+  );
+  const update = useCallback((node: HTMLDivElement, scrolling: boolean) => {
+    // Reading the second axis after committing the first forces layout.
+    const { scrollLeft: x, scrollTop: y } = node;
+    const dx = x - position.current.x;
+    const dy = y - position.current.y;
+    position.current = { x, y };
+    const fastX = scrolling && Math.abs(dx) >= MIN_WIDTH;
+    const publish = () => {
+      if (fastX) setDirection(Math.sign(dx));
+      else if (!scrolling) setDirection(0);
+      horizontal.current?.(x, false);
+      vertical.current?.(y, false);
     };
-    this.gridApi?.applyTransaction({
-      add: [newData],
-      addIndex: (node.rowIndex ?? 0) + 1,
-    });
-  };
-
-  /**
-   * A row has finished editing and the footer needs to be removed and the state
-   * set back to null.
-   *
-   * @param {RowNode} node - The RowNode of the footer that is being removed.
-   */
-  removeFooter = (node: DocumentTableRowNode) => {
-    if (!this.gridApi) return;
-    /* rowId is the document row */
-    const rowId = (node.data.hadronDocument.getStringId() as string) + '0';
-    const dataNode = this.gridApi.getRowNode(rowId);
-    if (!dataNode) return;
-
-    dataNode.data.hasFooter = false;
-    dataNode.data.state = null;
-    this.gridApi.refreshCells({
-      rowNodes: [dataNode],
-      columns: ['$rowActions'],
-      force: true,
-    });
-    this.gridApi.clearFocusedCell();
-    this.gridApi.applyTransaction({ remove: [node.data] });
-  };
-
-  /**
-   * A row has either been deleted or updated successfully. Deletes both the footer
-   * and the document row.
-   *
-   * @param {RowNode} node - The RowNode of the footer of the document that is being removed.
-   */
-  handleRemove = (node: DocumentTableRowNode) => {
-    const oid = node.data.hadronDocument.getStringId() as string;
-
-    /* rowId is the document row */
-    const rowId = oid + '0';
-    const dataNode = this.gridApi?.getRowNode(rowId) as DocumentTableRowNode;
-
-    /* Update the row numbers */
-    this.updateRowNumbers(dataNode.data.rowNumber, false);
-
-    /* Remove the footer */
-    this.removeFooter(node);
-
-    /* Update the headers */
-    for (const element of node.data.hadronDocument.elements) {
-      this.props.elementRemoved(String(element.currentKey), oid, false);
-    }
-
-    /* Update the grid */
-    this.gridApi?.applyTransaction({ remove: [dataNode.data] });
-  };
-
-  /**
-   * A row has been updated successfully. We need to set the data to the new
-   * values and redraw that row.
-   *
-   * @param {Object} data - The new data of the row that has been updated.
-   */
-  handleUpdate = (data: BSONObject) => {
-    if (!this.gridApi) return;
-    const rowId = String(data._id) + '0';
-    const dataNode = this.gridApi.getRowNode(rowId);
-    if (!dataNode) return;
-    const rowNumber = dataNode.data.rowNumber;
-
-    const newData = {
-      hadronDocument: new HadronDocument(data),
-      isFooter: false,
-      hasFooter: false,
-      state: null,
-      rowNumber: rowNumber,
+    // Commit both ranges together before paint on jumps. Ordinary small
+    // steps stay inside the existing overscan and can use React batching.
+    if (fastX || (scrolling && Math.abs(dy) >= 26)) flushSync(publish);
+    else publish();
+  }, []);
+  const onScroll = useCallback(
+    (event: React.UIEvent<HTMLDivElement>) => {
+      if (box.current) update(event.currentTarget, true);
+    },
+    [box, update]
+  );
+  useLayoutEffect(() => {
+    const node = box.current;
+    if (!node) return;
+    const measure = () => {
+      const { clientWidth: width, clientHeight: height } = node;
+      setSize((prev) =>
+        prev.width === width && prev.height === height
+          ? prev
+          : { width, height }
+      );
+      // Resizing may clamp the scroll offsets before the next scroll event.
+      update(node, false);
     };
-
-    for (let i = 0; i < this.props.docs.length; i++) {
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    // A large native wheel step can expose unmounted cells on the compositor
+    // before the scroll event arrives. Apply that step and its range together.
+    const wheel = (event: WheelEvent) => {
       if (
-        this.props.docs[i].getStringId() ===
-        newData.hadronDocument.getStringId()
-      ) {
-        this.props.docs[i] = newData.hadronDocument;
-        break;
-      }
-    }
-
-    dataNode.setData(newData);
-    this.gridApi.redrawRows({ rowNodes: [dataNode] });
-
-    const footerRowId = String(data._id) + '1';
-    const footerNode = this.gridApi.getRowNode(footerRowId);
-    if (footerNode) {
-      this.removeFooter(footerNode);
-    }
-
-    this.props.cleanCols();
-  };
-
-  /**
-   * Add a column to the grid to the right of the column with colId.
-   *
-   * @param {String} colIdBefore - The new column will be inserted after the column
-   * with colId.
-   * @param {String} headerName - The field of a new column from insert document dialog
-   * @param {String} colType - The type of a new column from document insert dialog
-   * @param {Array} path - The series of field names. Empty at top-level.
-   * @param {Boolean} updateArray - If we need to update the array element
-   * headers because of an insert.
-   */
-  addGridColumn(
-    colIdBefore: string | null,
-    headerName: string,
-    colType: TableHeaderType | '',
-    path: (string | number)[],
-    updateArray?: boolean
-  ) {
-    if (!this.gridApi) return;
-    const columnHeaders = map(this.gridApi.getAllGridColumns(), (col) =>
-      col.getColDef()
-    );
-
-    let i = 0;
-    while (i < columnHeaders.length) {
-      if (
-        !updateArray &&
-        String(columnHeaders[i].colId) === String(headerName)
-      ) {
+        !event.cancelable ||
+        event.defaultPrevented ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey ||
+        event.deltaMode !== WheelEvent.DOM_DELTA_PIXEL ||
+        Math.max(Math.abs(event.deltaX), Math.abs(event.deltaY)) < 12 ||
+        (event.target instanceof HTMLElement &&
+          event.target.closest('.table-view-cell-editor'))
+      )
         return;
-      }
-      i++;
-    }
-
-    i = 0;
-    while (i < columnHeaders.length) {
-      if (String(columnHeaders[i].colId) === String(colIdBefore)) {
-        if (updateArray) {
-          let j = i + 1;
-          while (j < columnHeaders.length) {
-            if (!String(columnHeaders[j].colId).includes('$')) {
-              const newId = String(columnHeaders[j].colId) + '1';
-              columnHeaders[j].colId = newId;
-              columnHeaders[j].headerName = newId;
-              columnHeaders[j].valueGetter = function (
-                params: ValueGetterParams
-              ) {
-                return params.data.hadronDocument.getChild([...path, newId]);
-              };
-              /* The bsonType is updated from the GridStore */
-            }
-            j++;
-          }
-        }
-        break;
-      }
-      i++;
-    }
-
-    const parentType = updateArray ? 'Array' : 'Object';
-
-    // Newly added columns are always editable.
-    const newColDef = this.createColumnHeader(
-      colType,
-      true,
-      [...path, headerName],
-      parentType
-    );
-    columnHeaders.splice(i + 1, 0, newColDef);
-
-    this.gridApi?.setGridOption('columnDefs', columnHeaders);
-    if (updateArray) {
-      this.gridApi?.refreshCells({ force: true });
-    }
-  }
-
-  /**
-   * Remove a list of columns from the grid.
-   *
-   * @param {Array} colIds - The list of colIds that will be removed.
-   */
-  removeColumns(colIds: string[]) {
-    if (!this.gridApi) return;
-    const columnHeaders = map(this.gridApi.getAllGridColumns(), (col) =>
-      col.getColDef()
-    );
-
-    const newCols = [];
-    for (let i = 0; i < columnHeaders.length; i++) {
-      if (!colIds.includes(String(columnHeaders[i].colId))) {
-        newCols.push(columnHeaders[i]);
-      }
-    }
-    this.gridApi?.setGridOption('columnDefs', newCols);
-  }
-
-  /**
-   * When the header component's types have changed, need to update the
-   * HeaderComponentParams in the column definitions.
-   *
-   * @param {Object} showing - A mapping of columnId to new displayed type.
-   * @param {Object} columnHeaders - The column definitions. We get them from
-   * calling gridApi.getColumns(), except when we are initializing the
-   * grid (since gridApi doesn't exist until the grid is ready).
-   */
-  updateHeaders = (
-    showing: Record<string, TableHeaderType>,
-    columnHeaders: ColDef[]
-  ) => {
-    const colIds = Object.keys(showing);
-    for (let i = 0; i < columnHeaders.length; i++) {
-      if (colIds.includes(String(columnHeaders[i].colId))) {
-        columnHeaders[i].headerComponentParams.bsonType =
-          showing[String(columnHeaders[i].colId)];
-      }
-    }
-  };
-
-  /**
-   * This is called when there is a change to the data so that the column headers
-   * must be modified. This is called when a element is added, deleted, or the
-   * type has changed and the headers need to be updated to reflect the new type
-   * of the column.
-   *
-   * @param {Object} params - The set of optional params.
-   *   Adding a column:
-   *    params.add.colIdBefore - The columnId that the new column will be added next to.
-   *    params.add.path - An array of field names. Will be empty for top level.
-   *    params.add.newColId - Either $new or the index if it is an array element.
-   *    params.add.isArray - If we're adding to an array view.
-   *    params.add.colType - The type of the column that we're adding, if we know.
-   *   Deleting columns:
-   *    params.remove.colIds - The array of columnIds to be deleted.
-   *   Updating headers:
-   *    params.updateHeaders.showing - A mapping of columnId to BSON type. The
-   *      new bson type will be forwarded to the column headers.
-   *   Refreshing:
-   *    params.refresh.oid - The OID string of the row to redraw.
-   *   Editing:
-   *    params.edit.rowIndex - The index of row of the cell to start editing.
-   *    params.edit.colId - The colId of the cell to start editing.
-   */
-  modifyColumns = (params: GridStoreTriggerParams) => {
-    if (!this.gridApi) return;
-    if (params.add) {
-      this.addGridColumn(
-        params.add.colIdBefore,
-        params.add.newColId,
-        params.add.colType,
-        params.add.path,
-        params.add.isArray
-      );
-    }
-    if (params.remove) {
-      this.removeColumns(params.remove.colIds);
-    }
-    if (params.updateHeaders) {
-      const columnHeaders = map(this.gridApi.getAllGridColumns(), (col) =>
-        col.getColDef()
-      );
-
-      this.updateHeaders(params.updateHeaders.showing, columnHeaders);
-      this.gridApi.refreshHeader();
-    }
-    if (params.refresh) {
-      const node = this.gridApi.getRowNode(String(params.refresh.oid) + '0');
-      if (node) {
-        this.gridApi.refreshCells({ rowNodes: [node], force: true });
-      }
-    }
-    if (params.edit) {
-      this.gridApi.setFocusedCell(params.edit.rowIndex, params.edit.colId);
-      this.gridApi.startEditingCell({
-        rowIndex: params.edit.rowIndex,
-        colKey: params.edit.colId,
-      });
-    }
-  };
-
-  /**
-   * A row has been inserted or deleted and we need to update the row numbers.
-   *
-   * @param {Number} index - The index where the row was inserted.
-   * @param {boolean} insert - If the row has been inserted.
-   */
-  updateRowNumbers(index: number, insert: boolean) {
-    const add = insert ? 1 : -1;
-    this.gridApi?.forEachNodeAfterFilterAndSort(function (node) {
-      if (!node.data.isFooter && node.data.rowNumber >= index) {
-        node.data.rowNumber += add;
-      }
-    });
-    this.gridApi?.refreshCells({ columns: ['$rowNumber'] });
-  }
-
-  /**
-   * Insert a document row into the grid. If the row is added because a document
-   * has been added using the insert document modal, then we don't open it in
-   * edit mode.
-   *
-   * @param {Object} doc - The new document to be added.
-   * @param {Number} index - The AG-Grid row index (counting footers)
-   * @param {Number} lineNumber - The line number to be shown for the document (not including footers)
-   */
-  insertRow(doc: Document, index: number, lineNumber: number) {
-    /* Create the new data */
-    const data = {
-      hadronDocument: doc,
-      isFooter: false,
-      hasFooter: false,
-      state: null,
-      rowNumber: lineNumber,
+      const { scrollLeft, scrollTop } = node;
+      node.scrollBy(event.deltaX, event.deltaY);
+      if (scrollLeft === node.scrollLeft && scrollTop === node.scrollTop)
+        return;
+      event.preventDefault();
+      update(node, true);
     };
+    node.addEventListener('wheel', wheel, { passive: false });
+    node.addEventListener('scrollend', measure);
+    return () => {
+      observer.disconnect();
+      node.removeEventListener('wheel', wheel);
+      node.removeEventListener('scrollend', measure);
+    };
+  }, [box, update]);
+  return { ...size, observeElementOffset, onScroll, direction };
+}
 
-    if (this.topLevel) {
-      /* Update row numbers */
-      this.updateRowNumbers(lineNumber, true);
+// The available center changes with pins and resizing even when the grid
+// element itself has not resized.
+function useCenterRect(width: number, height: number) {
+  const listener = useRef<(rect: Rect) => void>();
+  useLayoutEffect(() => {
+    listener.current?.({ width, height });
+  }, [width, height]);
+  return useCallback(
+    (_instance: unknown, notify: (rect: Rect) => void) => {
+      listener.current = notify;
+      notify({ width, height });
+      return () => {
+        listener.current = undefined;
+      };
+    },
+    [width, height]
+  );
+}
 
-      /* Update grid API */
-      this.gridApi?.applyTransaction({ add: [data], addIndex: index });
+function revealOffset(
+  current: number,
+  viewport: number,
+  start: number,
+  size: number
+) {
+  if (start < current || size > viewport) return start;
+  return Math.max(current, start + size - viewport);
+}
 
-      /* Update the headers */
-      for (const element of data.hadronDocument.elements) {
-        this.props.elementAdded(
-          String(element.currentKey),
-          element.currentType,
-          doc.getStringId() as string
-        );
+const EMPTY_ORDER: string[] = [];
+
+type CellMap = Map<string, HTMLDivElement>;
+function cellKey({ uuid, columnId }: Address) {
+  return uuid + ':' + columnId;
+}
+
+type CellContext = {
+  entry: Extract<Entry, { kind: 'document' }>;
+  commands: DocumentTableCommands;
+  editing: boolean;
+  editorRevision?: number;
+  cells: CellMap;
+  colors: string;
+  cellEvents: TableKeyboard['cellEvents'];
+};
+
+// Keep the shared BSON formatter (including truncation and bidi isolation).
+// Only plain text has a title. Dates, binary and other rich values keep their
+// own component, preferences and hints.
+function plainValue(value: Element) {
+  const type = value.currentType;
+  if (type === 'Array' || type === 'Object') return collectionLabel(value);
+  const formatted = formatBSONCellText<Element['currentType']>(
+    type,
+    value.currentValue
+  );
+  if (!formatted) return;
+  return (
+    <span
+      className={`element-value element-value-is-${type.toLowerCase()}`}
+      title={formatted.title}
+    >
+      {formatted.children}
+    </span>
+  );
+}
+
+const valueColors = (
+  palette: typeof codePalette.light | typeof codePalette.dark
+) =>
+  css({
+    '& > .element-value-is-objectid': { color: palette[5] },
+    '& > .element-value-is-string': { color: palette[7] },
+    '& > .element-value-is-int32, & > .element-value-is-int64, & > .element-value-is-double, & > .element-value-is-decimal128':
+      { color: palette[9] },
+    '& > .element-value-is-boolean': { color: palette[10] },
+  });
+const lightColors = valueColors(codePalette.light);
+const darkColors = valueColors(codePalette.dark);
+
+const BodyCell = React.memo(function BodyCell({
+  entry,
+  commands,
+  editing,
+  editorRevision,
+  cells,
+  cellEvents,
+  colors,
+  column: { field, style, index },
+  focused,
+  isActive,
+  showActions,
+}: CellContext & {
+  column: VisibleColumn;
+  focused: boolean;
+  isActive: boolean;
+  showActions: boolean;
+}) {
+  const uuid = entry.doc.uuid;
+  const address = { uuid, columnId: field.id };
+  const key = cellKey(address);
+
+  const [interactive, setInteractive] = useState<string>();
+  const events = cellEvents(address);
+  const number = field.kind === 'number';
+  const actions = field.kind === 'actions';
+  const value = number || actions ? undefined : commands.value(address);
+  const plain =
+    value &&
+    !isActive &&
+    !editing &&
+    !focused &&
+    interactive !== uuid &&
+    !value.decrypted &&
+    !value.isAdded() &&
+    !value.isModified() &&
+    !value.isRemoved() &&
+    value.isCurrentTypeValid()
+      ? plainValue(value)
+      : undefined;
+  const expandable = typeof plain === 'string' && field.kind !== 'parentId';
+  return (
+    <div
+      {...events}
+      onMouseEnter={expandable ? () => setInteractive(uuid) : undefined}
+      tabIndex={focused ? 0 : -1}
+      role="gridcell"
+      aria-colindex={index + 1}
+      data-field={fieldKey(field)}
+      className={cx(
+        'table-view-body-cell',
+        isActive && 'table-view-active',
+        number && 'table-view-cell-row-number',
+        field.kind === 'parentId' && 'table-view-parent-id',
+        plain !== undefined && 'table-view-plain editable-element',
+        plain !== undefined && colors
+      )}
+      style={style}
+      ref={(node) => {
+        if (node) cells.set(key, node);
+        else cells.delete(key);
+      }}
+    >
+      {number ? (
+        entry.line
+      ) : actions ? (
+        showActions ? (
+          <RowActionsRenderer entry={entry} commands={commands} />
+        ) : null
+      ) : (
+        (plain ?? (
+          <CellRenderer
+            key={uuid}
+            initiallyInteractive={interactive === uuid}
+            entry={entry}
+            field={field}
+            element={value}
+            active={isActive}
+            editorRevision={isActive ? editorRevision : undefined}
+            editing={editing}
+            commands={commands}
+          />
+        ))
+      )}
+    </div>
+  );
+});
+
+const BodyRow = React.memo(function BodyRow({
+  entry,
+  top,
+  height,
+  rowIndex,
+  documentIndex,
+  columns,
+  commands,
+  active,
+  editorRevision,
+  focusedColumn,
+  editing,
+  cells,
+  cellEvents,
+  colors,
+}: CellContext & {
+  top: number;
+  height: number;
+  rowIndex: number;
+  documentIndex: number;
+  columns: VisibleColumn[];
+  active?: string;
+  focusedColumn?: string;
+}) {
+  const [hovered, setHovered] = useState<string>();
+  const interactive = hovered === entry.doc.uuid;
+  const activate = interactive ? undefined : () => setHovered(entry.doc.uuid);
+  const geometry: React.CSSProperties & {
+    '--row-top': string;
+    '--row-height': string;
+  } = {
+    top,
+    height,
+    '--row-top': top + 'px',
+    '--row-height': height + 'px',
+  };
+  return (
+    // Grid cells own roving focus. Focusing any cell also mounts its row actions.
+    // eslint-disable-next-line jsx-a11y/interactive-supports-focus
+    <div
+      role="row"
+      onMouseEnter={activate}
+      data-testid={TEST_IDS.row}
+      data-document-index={documentIndex}
+      aria-rowindex={rowIndex}
+      className="table-view-row"
+      style={geometry}
+    >
+      {columns.map((column) => (
+        <BodyCell
+          key={column.field.id}
+          column={column}
+          entry={entry}
+          commands={commands}
+          cells={cells}
+          colors={colors}
+          cellEvents={cellEvents}
+          isActive={active === column.field.id}
+          editing={editing}
+          editorRevision={
+            active === column.field.id ? editorRevision : undefined
+          }
+          focused={focusedColumn === column.field.id}
+          showActions={
+            column.field.kind === 'actions' &&
+            (interactive || focusedColumn !== undefined)
+          }
+        />
+      ))}
+    </div>
+  );
+});
+
+// Allocate from the last committed window. A document keeps its slot across
+// footer insertions, range jumps and focus changes for as long as it is mounted.
+function useRowSlots(ids: string[]) {
+  const previous = useRef(new Map<string, number>());
+  const slots = new Map<string, number>();
+  for (const id of ids) {
+    const slot = previous.current.get(id);
+    if (slot !== undefined) slots.set(id, slot);
+  }
+  const used = new Set(slots.values());
+  // Inserting a recycled node ahead of an editor can make React move the
+  // editor itself and lose native input focus. Reuse only after survivors.
+  const old = new Set(previous.current.values());
+  let remaining = slots.size;
+  let next = 0;
+  let fresh = 0;
+  for (const id of ids) {
+    if (slots.has(id)) {
+      remaining--;
+      continue;
+    }
+    if (remaining) {
+      while (old.has(fresh)) fresh++;
+      used.add(fresh);
+      slots.set(id, fresh++);
+      continue;
+    }
+    while (used.has(next)) next++;
+    slots.set(id, next++);
+  }
+  useLayoutEffect(() => {
+    previous.current = slots;
+  }, [slots]);
+  return slots;
+}
+
+function DocumentTableView(props: DocumentTableViewProps) {
+  'use no memo';
+  const { snapshot, commands } = useDocumentTable(props);
+  const { entries, fields, active } = snapshot;
+  const {
+    columnWidths,
+    onColumnWidthChange,
+    table: { path, types },
+  } = props;
+  const pathId = JSON.stringify(path);
+  const [orders, setOrders] = useTabState<Record<string, string[]>>(
+    'columnOrder',
+    {}
+  );
+  const [localPins, setLocalPins] = useState<
+    Record<string, (string | number)[]>
+  >({});
+  const setPathPins = useCallback(
+    (keys: (string | number)[]) =>
+      setLocalPins((current) => ({ ...current, [pathId]: keys })),
+    [pathId]
+  );
+  const changePins = props.onPinnedColumnsChange ?? setPathPins;
+  const pinning = useColumnPinning({
+    pinned: props.pinnedColumns ?? localPins[pathId],
+    onChange: changePins,
+    path,
+  });
+  const box = useRef<HTMLDivElement>(null);
+  const { width, height, observeElementOffset, onScroll, direction } =
+    useGridViewport(box);
+  const rowHeight = props.compactDocuments ? 26 : 28;
+  const [cells] = useState(() => new Map<string, HTMLDivElement>());
+  const [core] = useState(() => getCoreRowModel<Entry>());
+  const data = useMemo(() => Array.from(entries), [entries]);
+  const columns = useMemo(
+    () =>
+      fields.map((field): ColumnDef<Entry> => ({
+        id: field.id,
+        size:
+          field.kind === 'number'
+            ? NUMBER_WIDTH
+            : field.kind === 'actions'
+              ? ACTION_WIDTH
+              : DEFAULT_WIDTH,
+        minSize: field.kind === 'number' ? NUMBER_WIDTH : MIN_WIDTH,
+        enableResizing: field.kind === 'field',
+      })),
+    [fields]
+  );
+  const sizing = useMemo(() => {
+    const result: ColumnSizingState = {};
+    for (const field of fields) {
+      const value = columnWidths[String(field.key)];
+      if (field.kind === 'field' && typeof value === 'number')
+        result[field.id] = Math.max(MIN_WIDTH, value);
+    }
+    return result;
+  }, [fields, columnWidths]);
+  const byId = useMemo(() => new Map(fields.map((f) => [f.id, f])), [fields]);
+  const pins = useMemo(() => {
+    const left: string[] = [];
+    const right: string[] = [];
+    const keys = new Map<string | number, Field>();
+    // Drop only the visual pins that would cover the center. Keep tab preferences intact.
+    let space = width - NUMBER_WIDTH - ACTION_WIDTH - MIN_CENTER_WIDTH;
+    function pin(field: Field) {
+      const size = sizing[field.id] ?? DEFAULT_WIDTH;
+      if (space >= size) {
+        left.push(field.id);
+        space -= size;
       }
     }
-  }
-
-  /**
-   * Handle insert of a new document.
-   */
-  handleInsert() {
-    if (!this.props.error) {
-      const doc = this.props.docs[this.props.docs.length - 1];
-      for (const element of doc.elements) {
-        this.addGridColumn(
-          null,
-          String(element.currentKey),
-          element.currentType,
-          []
-        );
-      }
+    for (const f of fields) {
+      if (f.kind === 'number') left.unshift(f.id);
+      if (f.kind === 'actions') right.push(f.id);
+      if (f.kind === 'parentId') pin(f);
+      if (f.kind === 'field') keys.set(f.key, f);
     }
-  }
-
-  /**
-   * When the component is updated, handle any changes to the paths.
-   */
-  handleBreadcrumbChange() {
-    // the state may get an intermediate
-    // update before data are ready.
-    if (!this.gridApi) {
-      return;
+    for (const key of pinning.left) {
+      const field = keys.get(key);
+      if (field) pin(field);
     }
-
-    const params = this.props.table;
-    if (params.path.length === 0) {
-      this.topLevel = true;
-
-      const headers = this.createColumnHeaders([], []);
-
-      this.gridApi.getGridOption('context').path = [];
-      this.gridApi.setGridOption('columnDefs', headers);
-      this.gridApi.setGridOption(
-        'rowData',
-
-        this.createRowData(this.props.docs, this.props.start)
+    return { left, right };
+  }, [width, fields, sizing, pinning.left]);
+  const dragged = useRef<Field>();
+  const resizeInfo = useRef<ColumnSizingInfoState>();
+  const table = useReactTable({
+    data,
+    columns,
+    getCoreRowModel: core,
+    getRowId: (entry) => entry.kind + ':' + entry.doc.uuid,
+    state: {
+      columnPinning: pins,
+      columnSizing: sizing,
+      columnOrder: orders[pathId] ?? EMPTY_ORDER,
+    },
+    onColumnOrderChange: (updater) =>
+      setOrders((current) => ({
+        ...current,
+        [pathId]: functionalUpdate(updater, current[pathId] ?? EMPTY_ORDER),
+      })),
+    columnResizeMode: 'onEnd',
+    // The resize handler computes the final widths inside this updater,
+    // immediately before invoking the controlled sizing callback.
+    onColumnSizingInfoChange: (updater) => {
+      resizeInfo.current = functionalUpdate(
+        updater,
+        resizeInfo.current ?? table.initialState.columnSizingInfo
       );
-    } else if (
-      params.types[params.types.length - 1] === 'Object' ||
-      params.types[params.types.length - 1] === 'Array'
-    ) {
-      this.topLevel = false;
-
-      const headers = this.createColumnHeaders(params.path, params.types);
-      headers.push(this.createObjectIdHeader());
-
-      if (headers.length <= 3) {
-        headers.push(
-          this.createPlaceholderHeader(
-            params.types[params.types.length - 1] === 'Array',
-            params.path
+    },
+    onColumnSizingChange: (updater) => {
+      const next = functionalUpdate(updater, sizing);
+      const changed: [string, number][] = [];
+      for (const [id, value] of Object.entries(next)) {
+        const field = byId.get(id);
+        if (field && sizing[id] !== value)
+          changed.push([String(field.key), Math.max(MIN_WIDTH, value)]);
+      }
+      if (changed.length) onColumnWidthChange(Object.fromEntries(changed));
+    },
+  });
+  const rows = table.getRowModel().rows;
+  const left = table.getLeftLeafColumns();
+  const center = table.getCenterLeafColumns();
+  const right = table.getRightLeafColumns();
+  const leftWidth = table.getLeftTotalSize();
+  const rightWidth = table.getRightTotalSize();
+  const centerWidth = Math.max(0, width - leftWidth - rightWidth);
+  const centerHeight = Math.max(0, height - HEADER_HEIGHT);
+  const visualFields = useMemo(
+    () =>
+      [...left, ...center, ...right].flatMap((col) => byId.get(col.id) ?? []),
+    [left, center, right, byId]
+  );
+  const moveField = useCallback(
+    (source: Field, target: Field) => {
+      if (
+        source.kind !== 'field' ||
+        target.kind !== 'field' ||
+        source.id === target.id
+      )
+        return;
+      if (pins.left.includes(target.id)) {
+        changePins(move(pinning.left, source.key, target.key));
+      } else {
+        if (pins.left.includes(source.id)) pinning.unpin(source.key);
+        table.setColumnOrder(
+          move(
+            visualFields.map((field) => field.id),
+            source.id,
+            target.id
           )
         );
       }
+    },
+    [changePins, pinning, pins.left, table, visualFields]
+  );
 
-      this.gridApi.getGridOption('context').path = params.path;
-      this.gridApi.setGridOption(
-        'rowData',
-
-        this.createRowData(this.props.docs, this.props.start)
-      );
-      this.gridApi.setGridOption('columnDefs', headers);
-    }
-    this.gridApi.refreshCells({ force: true });
-
-    if (this.gridApi) {
-      this.addFooters();
-    }
-
-    /* Use this call to open cell for editing so that we're guaranteed the cell
-    has already been created before we start editing it. */
-    if (params.editParams) {
-      const strColId = String(params.editParams.colId);
-      this.gridApi.ensureColumnVisible(strColId);
-      this.gridApi.setFocusedCell(params.editParams.rowIndex, strColId);
-      this.gridApi.startEditingCell({
-        rowIndex: params.editParams.rowIndex,
-        colKey: strColId,
+  // Column identity and geometry stay stable across changes to the visible slice.
+  const layout = useMemo(() => {
+    let offset = leftWidth;
+    const start: VisibleColumn[] = [];
+    const middle: VisibleColumn[] = [];
+    const end: VisibleColumn[] = [];
+    const add = (
+      list: VisibleColumn[],
+      id: string,
+      style: VisibleColumn['style']
+    ) => {
+      const field = byId.get(id);
+      if (field)
+        list.push({
+          field,
+          index: start.length + middle.length + end.length,
+          headerStyle: style,
+          style:
+            list === middle
+              ? {
+                  ...style,
+                  position: 'fixed',
+                  top: 'var(--row-top)',
+                  height: 'var(--row-height)',
+                }
+              : { ...style, position: 'absolute' },
+        });
+    };
+    for (const col of left)
+      add(start, col.id, {
+        position: 'sticky',
+        left: col.getStart('left'),
+        width: sizing[col.id] ?? col.getSize(),
+        zIndex: 2,
       });
-    } else if (
-      params.path.length &&
-      params.types[params.types.length - 1] === 'Array'
-    ) {
-      this.gridApi.ensureColumnVisible('0');
+    for (const col of center) {
+      const width = sizing[col.id] ?? col.getSize();
+      add(middle, col.id, { position: 'absolute', left: offset, width });
+      offset += width;
     }
-  }
-
-  /**
-   * Set the width of the document footer based on the width of the columns.
-   * If there are more columns than can displayed, set the width to 100%.
-   * Assigned to the AG-Grid callback getRowStyle.
-   *
-   * @param {Object} params - AG-Grid params object. This function uses the
-   * state of the row in params.node.data.state.
-   *
-   * @returns {Object} - A CSS style object containing the correct width.
-   */
-  updateWidth = (params: RowClassParams) => {
-    if (!this.gridApi) return;
-    const allColumns = this.gridApi.getColumns() ?? [];
-    const rootPanel = document.querySelector('.ag-root-wrapper');
-    const tableWidth = rootPanel ? (rootPanel as any).offsetWidth : 0;
-    if (
-      params.node.data.state === 'editing' ||
-      params.node.data.state === 'deleting'
-    ) {
-      let width = 30;
-      const newColumn = this.gridApi.getColumn('$new');
-      for (let i = 0; i < allColumns.length - 2; i++) {
-        width = width + 200;
-      }
-      if (width > tableWidth || newColumn) {
-        return { width: '100%' };
-      }
-      return { width: `${width}px` };
-    }
-  };
-
-  /**
-   * Go through and add modified footers to documents that are edited.
-   */
-  addFooters() {
-    /* Add footers for modified rows */
-    this.gridApi?.forEachNodeAfterFilterAndSort((node) => {
-      if (node.data.hadronDocument.isModified()) {
-        this.addFooter(node, node.data, 'editing');
+    for (const col of right)
+      add(end, col.id, {
+        position: 'sticky',
+        right: col.getAfter('right'),
+        width: col.getSize(),
+        marginLeft: 'auto',
+        zIndex: 2,
+      });
+    return { start, middle, end };
+  }, [byId, center, left, leftWidth, right, sizing]);
+  const rowInfo = useMemo(() => {
+    const indices = new Map<string, number>();
+    const footers: number[] = [];
+    const offsets: number[] = [];
+    const documents: number[] = [];
+    let offset = 0;
+    entries.forEach((entry, index) => {
+      offsets.push(offset);
+      if (entry.kind === 'document') {
+        documents[index] = indices.size;
+        indices.set(entry.doc.uuid, index);
+        offset += rowHeight;
+      } else {
+        // Footer components own pending requests and errors even while offscreen.
+        footers.push(index - 1, index);
+        offset += FOOTER_HEIGHT;
       }
     });
+    return { indices, footers, offsets, documents, rows };
+  }, [entries, rowHeight, rows]);
+  const viewport = useMemo<Viewport>(
+    () => ({
+      cell: (address) => cells.get(cellKey(address)),
+      reveal: ({ uuid, columnId }, axis) => {
+        const node = box.current;
+        const index = rowInfo.indices.get(uuid);
+        if (!node || index === undefined) return;
+        if (axis !== 'horizontal')
+          node.scrollTop = revealOffset(
+            node.scrollTop,
+            centerHeight,
+            rowInfo.offsets[index],
+            rowHeight
+          );
+        const col = center.find((c) => c.id === columnId);
+        if (col)
+          node.scrollLeft = revealOffset(
+            node.scrollLeft,
+            centerWidth,
+            col.getStart('center'),
+            col.getSize()
+          );
+      },
+    }),
+    [cells, rowInfo, rowHeight, center, centerWidth, centerHeight]
+  );
+  const orderedModel = useMemo(
+    () => ({ snapshot: { ...snapshot, fields: visualFields }, commands }),
+    [snapshot, visualFields, commands]
+  );
+  const keyboard = useTableKeyboard(orderedModel, viewport);
+  const pending = keyboard.pending;
+  const rowRange = useMemo(
+    () =>
+      keepMounted([
+        ...rowInfo.footers,
+        active ? rowInfo.indices.get(active.uuid) : undefined,
+        pending ? rowInfo.indices.get(pending.uuid) : undefined,
+      ]),
+    [rowInfo, active, pending]
+  );
+  const colRange = useMemo(
+    () => columnRange(layout.middle, centerWidth, direction),
+    [layout.middle, centerWidth, direction]
+  );
+  const vertical = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => box.current,
+    overscan: 10,
+    estimateSize: (index) =>
+      rows[index].original.kind === 'footer' ? FOOTER_HEIGHT : rowHeight,
+    // Virtual invalidates cached estimates when the key function changes.
+    getItemKey: useCallback(
+      (index: number) => rowInfo.rows[index].id,
+      [rowInfo]
+    ),
+    observeElementOffset,
+    observeElementRect: useCenterRect(centerWidth, centerHeight),
+    rangeExtractor: rowRange,
+  });
+  const horizontal = useVirtualizer({
+    horizontal: true,
+    count: center.length,
+    getScrollElement: () => box.current,
+    overscan: 1,
+    rangeExtractor: colRange,
+    estimateSize: (index) => layout.middle[index].style.width,
+    getItemKey: useCallback(
+      (index: number) => layout.middle[index].field.id,
+      [layout.middle]
+    ),
+    observeElementOffset,
+    observeElementRect: useCenterRect(centerWidth, centerHeight),
+  });
+  const visible = horizontal.getVirtualItems();
+  // Add focus targets only outside the overscan range. Changing the range
+  // extractor for every arrow would recreate the columns of every row.
+  function outsideRange(columnId?: string) {
+    if (!columnId) return -1;
+    const index = center.findIndex((col) => col.id === columnId);
+    return visible.some((item) => item.index === index) ? -1 : index;
   }
-
-  createPlaceholderHeader(isArray: boolean, path: (string | number)[]) {
-    const name = isArray ? 0 : '$new';
-    const type = isArray ? 'Array' : 'Object';
-    return this.createColumnHeader('String', true, [...path, name], type);
-  }
-
-  createObjectIdHeader(): ColDef {
-    return {
-      headerName: '_id',
-      colId: '$_id',
-      cellClass: 'ag-cell-subtable-objectid',
-      valueGetter: function (params: ValueGetterParams) {
-        return params.data.hadronDocument.get('_id');
-      },
-      headerComponent: HeaderComponent,
-      headerComponentParams: {
-        hide: false,
-        bsonType: 'ObjectId',
-        subtable: true,
-      },
-      cellRenderer: CellRenderer,
-      cellRendererParams: {
-        elementAdded: this.props.elementAdded,
-        elementRemoved: this.props.elementRemoved,
-        elementTypeChanged: this.props.elementTypeChanged,
-        drillDown: this.props.drillDown,
-        timezone: this.props.timezone,
-        darkMode: this.props.darkMode,
-        legacyUUIDDisplayEncoding: this.props.legacyUUIDDisplayEncoding,
-      },
-      editable: false,
-      cellEditor: CellEditor,
-      pinned: 'left',
-    };
-  }
-
-  /**
-   * Create a single column header given a field name, a type, and if it's editable.
-   * TODO: Use AG-Grid's default column headers.
-   *
-   * @param {String} type - The type of the column.
-   * @param {boolean} isEditable - If the column is read-only.
-   * @param {Array} path - The list of path segments, including the key of this
-   * column. Will always have at least 1 element.
-   * @param {String} parentType - The type of the sub elements being rendered.
-   * Can be either array or object.
-   *
-   * @returns {Object} A column definition for this header.
-   */
-  createColumnHeader = (
-    type: TableHeaderType | '',
-    isEditable: boolean,
-    path: (string | number)[],
-    parentType: TableHeaderType
-  ): ColDef => {
-    return {
-      headerName: String(path[path.length - 1]),
-      colId: String(path[path.length - 1]),
-      valueGetter: function (params) {
-        const child = params.data.hadronDocument.getChild(path);
-        if (path.length <= 1) {
-          return child;
-        }
-        const parent = params.node?.data.hadronDocument.getChild(
-          path.slice(0, path.length - 1)
-        );
-        if (parent === undefined) {
-          return child;
-        }
-        /* If we're drilling down into an array, don't get object elements and
-           vice versa */
-        if (parentType !== parent.currentType) {
-          return undefined;
-        }
-        return child;
-      },
-      valueSetter: function (params) {
-        if (params.oldValue === undefined && params.newValue === undefined) {
-          return false;
-        }
-        return (
-          params.newValue.isEdited() ||
-          params.newValue.isAdded() ||
-          params.newValue.isRemoved()
-        );
-      },
-
-      headerComponent: HeaderComponent,
-      headerComponentParams: {
-        hide: false,
-        bsonType: type,
-      },
-
-      cellRenderer: CellRenderer,
-      cellRendererParams: {
-        elementAdded: this.props.elementAdded,
-        elementRemoved: this.props.elementRemoved,
-        elementTypeChanged: this.props.elementTypeChanged,
-        drillDown: this.props.drillDown,
-        parentType: parentType,
-        timezone: this.props.timezone,
-        darkMode: this.props.darkMode,
-        legacyUUIDDisplayEncoding: this.props.legacyUUIDDisplayEncoding,
-      },
-
-      editable: function (params) {
-        if (!isEditable || params.node.data.state === 'deleting') {
-          return false;
-        } else if (path.length <= 1) {
-          return true;
-        }
-        const parent = params.node.data.hadronDocument.getChild(
-          path.slice(0, path.length - 1)
-        );
-        if (!parent || parent.currentType !== parentType) {
-          return false;
-        }
-        if (
-          parent.currentType === 'Array' &&
-          params.column.getColId() !== '$_id'
-        ) {
-          let maxKey = 0;
-          if (parent.elements.lastElement) {
-            maxKey = +parent.elements.lastElement.currentKey + 1;
-          }
-          if (+params.column.getColId() > maxKey) {
-            return false;
-          }
-        }
-        return true;
-      },
-
-      cellEditor: CellEditor,
-      cellEditorParams: {
-        addColumn: this.props.addColumn,
-        removeColumn: this.props.removeColumn,
-        renameColumn: this.props.renameColumn,
-        elementAdded: this.props.elementAdded,
-        elementRemoved: this.props.elementRemoved,
-        version: this.props.version,
-        elementTypeChanged: this.props.elementTypeChanged,
-        elementMarkRemoved: this.props.elementMarkRemoved,
-        drillDown: this.props.drillDown,
-        timezone: this.props.timezone,
-        darkMode: this.props.darkMode,
-        legacyUUIDDisplayEncoding: this.props.legacyUUIDDisplayEncoding,
-      },
-      resizable: true,
-      width: this.props.columnWidths?.[String(path[path.length - 1])],
-    };
-  };
-
-  /**
-   * Define all the columns in table and their renderer components.
-   * First, add the line number column that is pinned to the left.
-   * Second, add a column for each of the field names in each of the documents.
-   * Third, get the displayed type for the headers of each of the field columns.
-   * Last, add the document level actions column that is pinned to the right.
-   *
-   * @param {Array} path - The list of path segments. Empty when top-level.
-   * @param {Array} types - The list of types. If element is not of the correct
-   * type, then don't render it.
-   *
-   * @returns {object} the ColHeaders, which is a list of colDefs.
-   */
-  createColumnHeaders = (
-    path: (string | number)[],
-    types: TableHeaderType[]
-  ): ColDef[] => {
-    const headers: Record<string, ColDef> = Object.create(null);
-    const headerTypes: Record<
-      string,
-      Record<string, TableHeaderType>
-    > = Object.create(null);
-    const isEditable = this.props.isEditable;
-    const parentType = types.length ? types[types.length - 1] : 'Object';
-
-    const addHeader = this.createColumnHeader;
-
-    headers.hadronRowNumber = {
-      headerName: 'Row',
-      field: 'rowNumber',
-      colId: '$rowNumber',
-      width: 30,
-      pinned: 'left',
-      headerComponent: HeaderComponent,
-      headerComponentParams: {
-        hide: true,
-      },
-      cellRenderer: RowNumberRenderer,
-    };
-
-    /* Make column definitions + track type for header components */
-    for (let i = 0; i < this.props.docs.length; i++) {
-      /* Get the top-level element/document in the view */
-      let topLevel: Document | Element = this.props.docs[i];
-
-      if (path.length > 0) {
-        topLevel = topLevel.getChild(path)!;
-        /* Don't render columns if type doesn't match */
-        if (!topLevel || topLevel.currentType !== parentType) {
-          continue;
-        }
-      }
-
-      if (topLevel === undefined) {
-        continue;
-      }
-
-      for (const element of topLevel.elements ?? []) {
-        const key = element.currentKey;
-        const type = element.currentType;
-        headers[key] = addHeader(type, isEditable, [...path, key], parentType);
-
-        if (!(key in headerTypes)) {
-          headerTypes[key] = {};
-        }
-        headerTypes[key][String(this.props.docs[i].getStringId())] = type;
-      }
-    }
-
-    /* Set header types correctly in GridStore */
-    this.props.resetColumns(headerTypes);
-
-    /* Set header types correctly in the column definitions to be passed to
-     the grid. This is handled here for the initial header values, and then
-     in the GridStore for any subsequent updates. */
-    const columnHeaders = Object.values(headers);
-    const showing: Record<string, TableHeaderType> = Object.create(null);
-
-    map(headerTypes, function (oids, key) {
-      const colTypes = Object.values(oids);
-      let currentType = colTypes[0];
-      for (let i = 0; i < colTypes.length; i++) {
-        if (currentType !== colTypes[i]) {
-          currentType = MIXED;
-          break;
-        }
-      }
-      showing[key] = currentType;
-    });
-    this.updateHeaders(showing, columnHeaders);
-
-    /* Add the invisible pinned column to the right that has the document
-       level action buttons */
-    columnHeaders.push({
-      colId: '$rowActions',
-      valueGetter: function (params) {
-        return params.data;
-      },
-
-      headerComponent: HeaderComponent,
-      headerComponentParams: {
-        hide: true,
-      },
-
-      cellRenderer: RowActionsRenderer,
-      cellRendererParams: {
-        nested: path.length !== 0,
-        isEditable: this.props.isEditable,
-        copyToClipboard: this.props.copyToClipboard,
-        timezone: this.props.timezone,
-      },
-      editable: false,
-      pinned: 'right',
-      // button group width + padding (8 * 2)
-      width: spacing[7] + spacing[400],
-    });
-
-    /* Return the updated column definitions */
-    return columnHeaders;
-  };
-
-  /**
-   * Create data for each document row. Contains a HadronDocument and some
-   * metadata.
-   *
-   * @param {Array} documents - A list of HadronDocuments.
-   * @param {Number} index - The index of the first document of the page.
-   *
-   * @returns {Array} A list of HadronDocument wrappers.
-   */
-  createRowData = (documents: Document[], index: number) => {
-    return documents.map((doc, i) => {
-      return {
-        /* The same doc is shared between a document row and it's footer */
-        hadronDocument: doc,
-        /* Is this row an footer row or document row? */
-        isFooter: false,
-        /* If this is a document row, does it already have a footer? */
-        hasFooter: false,
-        /* If this is a footer, state is 'editing' or 'deleting' */
-        state: null,
-        /* Add a row number for the first column */
-        rowNumber: i + index,
-      };
-    });
-  };
-
-  /**
-   * Render the document table view.
-   *
-   * @returns {React.Component} The component.
-   */
-  render() {
-    return (
+  const activeExtra = outsideRange(active?.columnId);
+  const pendingExtra = outsideRange(pending?.columnId);
+  const mounted = useMemo(() => {
+    const indices = visible.map((item) => item.index);
+    if (activeExtra >= 0) indices.push(activeExtra);
+    if (pendingExtra >= 0 && pendingExtra !== activeExtra)
+      indices.push(pendingExtra);
+    if (activeExtra >= 0 || pendingExtra >= 0) indices.sort((a, b) => a - b);
+    return [
+      ...layout.start,
+      ...indices.map((i) => layout.middle[i]),
+      ...layout.end,
+    ];
+  }, [layout, visible, activeExtra, pendingExtra]);
+  const headers = table.getFlatHeaders();
+  const { ns, pathChanged } = props;
+  const breadcrumb = useMemo(
+    () => (
+      <BreadcrumbComponent
+        collection={mongodbns(ns).collection}
+        path={path}
+        types={types}
+        pathChanged={(next, nextTypes) => {
+          commands.finish();
+          pathChanged(next, nextTypes);
+        }}
+      />
+    ),
+    [ns, path, types, commands, pathChanged]
+  );
+  const headerRow = useMemo(
+    () => (
       <div
-        className={cx(
-          'document-table-view-container',
-          this.props.darkMode && 'document-table-view-container-darkmode'
-        )}
-        data-testid="document-list"
+        role="row"
+        aria-rowindex={1}
+        className="table-view-head"
+        style={{ height: HEADER_HEIGHT }}
       >
-        <div className={cx('ag-parent', this.props.className)}>
-          <BreadcrumbComponent
-            collection={this.collection}
-            pathChanged={this.props.pathChanged}
-            path={this.props.table.path}
-            types={this.props.table.types}
-          />
-          {this.AGGrid}
+        {mounted.map(({ field, index, headerStyle: style }) => {
+          const header = headers[index];
+          const canResize = header.column.getCanResize();
+          const resize = (size: number) =>
+            table.setColumnSizing((previous) => ({
+              ...previous,
+              [field.id]: size,
+            }));
+          return (
+            <div
+              key={field.id}
+              role="columnheader"
+              tabIndex={-1}
+              aria-colindex={index + 1}
+              style={style}
+              data-field={fieldKey(field)}
+              aria-keyshortcuts={
+                field.kind === 'field' ? 'Enter Space F2' : undefined
+              }
+              draggable={field.kind === 'field'}
+              onDragStart={(event) => {
+                if (field.kind !== 'field') return;
+                dragged.current = field;
+                event.dataTransfer.effectAllowed = 'move';
+              }}
+              onDragEnd={() => {
+                dragged.current = undefined;
+              }}
+              onDragOver={(event) => {
+                if (dragged.current && field.kind === 'field')
+                  event.preventDefault();
+              }}
+              onDrop={(event) => {
+                if (!dragged.current) return;
+                event.preventDefault();
+                moveField(dragged.current, field);
+                dragged.current = undefined;
+              }}
+              onDoubleClick={(event) => {
+                if (
+                  canResize &&
+                  box.current &&
+                  event.target instanceof HTMLElement &&
+                  event.target.closest('[role="separator"]')
+                ) {
+                  resize(autoSize(event.currentTarget, box.current, index));
+                }
+              }}
+              onKeyDown={(event) => {
+                if (field.kind !== 'field') return;
+                const headerNode = event.currentTarget;
+                if (event.target !== headerNode) {
+                  if (event.key === 'Escape')
+                    headerNode.focus({ preventScroll: true });
+                  return;
+                }
+                if (
+                  event.key === 'Enter' ||
+                  event.key === ' ' ||
+                  event.key === 'F2'
+                ) {
+                  event.preventDefault();
+                  const button = headerNode.querySelector('button');
+                  if (event.key === 'F2')
+                    button?.focus({ preventScroll: true });
+                  else button?.click();
+                  return;
+                }
+                if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')
+                  return;
+                const direction = event.key === 'ArrowLeft' ? -1 : 1;
+                if (event.altKey && canResize) {
+                  resize(header.getSize() + direction);
+                } else if (event.shiftKey || event.ctrlKey || event.metaKey) {
+                  const neighbor = visualFields[index + direction];
+                  if (neighbor) moveField(field, neighbor);
+                } else return;
+                event.preventDefault();
+                event.stopPropagation();
+              }}
+              aria-label={
+                field.kind === 'number'
+                  ? 'Row'
+                  : field.kind === 'actions'
+                    ? 'Actions'
+                    : undefined
+              }
+            >
+              <HeaderComponent
+                field={field}
+                pinning={pinning}
+                pinTabIndex={-1}
+                onResizeStart={
+                  canResize
+                    ? (event) => {
+                        event.preventDefault();
+                        header.getResizeHandler()(event);
+                      }
+                    : undefined
+                }
+              />
+            </div>
+          );
+        })}
+      </div>
+    ),
+    [headers, mounted, moveField, pinning, table, visualFields]
+  );
+  const items = vertical.getVirtualItems();
+  const slots = useRowSlots(items.map((item) => rows[item.index].id));
+  const total = leftWidth + horizontal.getTotalSize() + rightWidth;
+  const footerWidth = fields.some((f) => f.kind === 'placeholder')
+    ? width
+    : Math.min(width, total - rightWidth);
+  return (
+    <div
+      data-testid="document-list"
+      className={cx(
+        'document-table-view-container',
+        props.compactDocuments && 'document-table-view-container-compact',
+        props.darkMode && 'document-table-view-container-darkmode'
+      )}
+    >
+      <div className={cx('table-view-wrapper', props.className)}>
+        {breadcrumb}
+        <div
+          ref={box}
+          {...keyboard.gridProps}
+          onScroll={onScroll}
+          role="grid"
+          aria-label="Documents"
+          aria-rowcount={rows.length + 1}
+          aria-colcount={visualFields.length}
+          className="table-view-grid"
+          data-testid={TEST_IDS.grid}
+          style={{ fontFamily: fontFamilies.code }}
+        >
+          <div
+            className="table-view-content"
+            style={{
+              width: total,
+              height: HEADER_HEIGHT + vertical.getTotalSize(),
+            }}
+          >
+            {headerRow}
+            <div
+              className="table-view-pane"
+              style={{ width, marginTop: -HEADER_HEIGHT }}
+            >
+              {items.map((item) => {
+                const row = rows[item.index];
+                const entry = row.original;
+                const top = HEADER_HEIGHT + item.start;
+                const rowIndex = item.index + 2;
+                if (entry.kind === 'footer')
+                  return (
+                    <div
+                      role="row"
+                      key={row.id}
+                      data-footer-index={rowInfo.documents[item.index - 1]}
+                      aria-rowindex={rowIndex}
+                      className="table-view-row"
+                      style={{ top, height: item.size }}
+                    >
+                      <div
+                        role="gridcell"
+                        aria-colspan={visualFields.length}
+                        aria-colindex={1}
+                        className="table-view-footer"
+                        style={{ width: footerWidth }}
+                      >
+                        <FullWidthCellRenderer
+                          entry={entry}
+                          commands={commands}
+                        />
+                      </div>
+                    </div>
+                  );
+                const next = entries[item.index + 1];
+                return (
+                  <BodyRow
+                    key={slots.get(row.id)}
+                    entry={entry}
+                    top={top}
+                    height={item.size}
+                    rowIndex={rowIndex}
+                    documentIndex={rowInfo.documents[item.index]}
+                    columns={mounted}
+                    commands={commands}
+                    cells={cells}
+                    active={
+                      active?.uuid === entry.doc.uuid
+                        ? active.columnId
+                        : undefined
+                    }
+                    editing={next?.kind === 'footer' && next.mode === 'editing'}
+                    focusedColumn={
+                      keyboard.focused?.uuid === entry.doc.uuid
+                        ? keyboard.focused.columnId
+                        : undefined
+                    }
+                    editorRevision={
+                      active?.uuid === entry.doc.uuid
+                        ? snapshot.editorRevision
+                        : undefined
+                    }
+                    colors={props.darkMode ? darkColors : lightColors}
+                    cellEvents={keyboard.cellEvents}
+                  />
+                );
+              })}
+            </div>
+          </div>
         </div>
       </div>
-    );
-  }
-
-  static displayName = 'DocumentTableView';
+    </div>
+  );
 }
 
 export default withPreferences(withDarkMode(DocumentTableView), [
-  'legacyUUIDDisplayEncoding',
-  'timezone',
+  'compactDocuments',
 ]);

@@ -1,265 +1,169 @@
 import React from 'react';
 import { expect } from 'chai';
-import { Int32 } from 'bson';
+import { Binary, Int32 } from 'bson';
+import HadronDocument from '@mongodb-js/hadron-document';
+import { DocumentList } from '@mongodb-js/compass-components';
 import {
   render,
   screen,
-  cleanup,
   userEvent,
+  fireEvent,
+  within,
 } from '@mongodb-js/testing-library-compass';
-
 import {
-  getNode,
-  getApi,
-  getColumn,
-  getActions,
-  notCalledExcept,
-  getContext,
-  cellRendererParams,
-} from '../../../test/aggrid-helper';
+  getCellProps,
+  expectOnlyCommand,
+  expectOnlyActions,
+  renderTable,
+  cell,
+  useTableViewport,
+} from '../../../test/document-table-helper';
 import CellRenderer from './cell-renderer';
 
+function renderCell(doc: HadronDocument, editing = false) {
+  const props = getCellProps(doc);
+  const view = render(<CellRenderer {...props} editing={editing} />);
+  return {
+    ...view,
+    ...props,
+    address: { uuid: doc.uuid, columnId: props.field.id },
+  };
+}
+
+function undo(doc: HadronDocument) {
+  const { actions } = renderTable([
+    doc,
+    new HadronDocument({ _id: '2', field1: 'other' }),
+  ]);
+  const target = cell(0, 'field1');
+  userEvent.hover(target);
+  userEvent.click(within(target).getByRole('button', { name: 'Undo change' }));
+  return actions;
+}
+
 describe('<CellRenderer />', function () {
-  afterEach(cleanup);
+  useTableViewport();
 
   describe('#render', function () {
-    const api = getApi();
-    const column = getColumn();
-    const actions = getActions();
-    const context = getContext([]);
-
     describe('element is valid', function () {
       it('renders the element value correctly', function () {
-        const rowNode = getNode({ field1: 'value' });
-        const value = rowNode.data.hadronDocument.get('field1')!;
-        render(
-          <CellRenderer
-            {...cellRendererParams}
-            api={api}
-            column={column}
-            node={rowNode}
-            value={value}
-            drillDown={actions.drillDown}
-            elementAdded={actions.elementAdded}
-            elementRemoved={actions.elementRemoved}
-            elementTypeChanged={actions.elementTypeChanged}
-            timezone="UTC"
-            context={context}
-          />
-        );
+        const doc = new HadronDocument({ _id: '1', field1: 'value' });
+        renderCell(doc);
         expect(screen.getByText('value')).to.exist;
       });
 
       it('does not render the undo button', function () {
-        const rowNode = getNode({ field1: 'value' });
-        const value = rowNode.data.hadronDocument.get('field1')!;
-        render(
-          <CellRenderer
-            {...cellRendererParams}
-            api={api}
-            column={column}
-            node={rowNode}
-            value={value}
-            drillDown={actions.drillDown}
-            elementAdded={actions.elementAdded}
-            elementRemoved={actions.elementRemoved}
-            elementTypeChanged={actions.elementTypeChanged}
-            timezone="UTC"
-            context={context}
-          />
-        );
+        const doc = new HadronDocument({ _id: '1', field1: 'value' });
+        renderCell(doc);
         expect(screen.queryByLabelText('Undo change')).to.not.exist;
       });
     });
 
     describe('element is added', function () {
       it('renders the cell as added with value and undo button', function () {
-        const rowNode = getNode({});
-        rowNode.data.hadronDocument.insertEnd('field1', 'value');
-        const value = rowNode.data.hadronDocument.get('field1')!;
-        const { container } = render(
-          <CellRenderer
-            {...cellRendererParams}
-            api={api}
-            column={column}
-            node={rowNode}
-            value={value}
-            drillDown={actions.drillDown}
-            elementAdded={actions.elementAdded}
-            elementRemoved={actions.elementRemoved}
-            elementTypeChanged={actions.elementTypeChanged}
-            timezone="UTC"
-            context={context}
-          />
-        );
+        const doc = new HadronDocument({ _id: '1' });
+        doc.insertEnd('field1', 'value');
+        const { container } = renderCell(doc);
         expect(screen.getByText('value')).to.exist;
         expect(container.querySelector('.table-view-cell-is-added')).to.exist;
-        // Undo button should be present for added elements
         expect(screen.getByLabelText('Undo change')).to.exist;
       });
     });
 
     describe('element is modified', function () {
       it('renders the element as modified with undo button', function () {
-        const rowNode = getNode({ field1: 'value' });
-        rowNode.data.hadronDocument.get('field1')!.edit('a new value');
-        const value = rowNode.data.hadronDocument.get('field1')!;
-        const { container } = render(
-          <CellRenderer
-            {...cellRendererParams}
-            api={api}
-            column={column}
-            node={rowNode}
-            value={value}
-            drillDown={actions.drillDown}
-            elementAdded={actions.elementAdded}
-            elementRemoved={actions.elementRemoved}
-            elementTypeChanged={actions.elementTypeChanged}
-            timezone="UTC"
-            context={context}
-          />
-        );
+        const doc = new HadronDocument({ _id: '1', field1: 'value' });
+        doc.get('field1')?.edit('a new value');
+        const { container } = renderCell(doc);
         expect(screen.getByText('a new value')).to.exist;
         expect(container.querySelector('.table-view-cell-is-edited')).to.exist;
-        // Undo button should be present for modified elements
         expect(screen.getByLabelText('Undo change')).to.exist;
       });
     });
 
     describe('element is removed', function () {
       it('renders the element as removed with undo button', function () {
-        const rowNode = getNode({ field1: 'value' });
-        rowNode.data.hadronDocument.get('field1')!.remove();
-        const value = rowNode.data.hadronDocument.get('field1')!;
-        const { container } = render(
-          <CellRenderer
-            {...cellRendererParams}
-            api={api}
-            column={column}
-            node={rowNode}
-            value={value}
-            drillDown={actions.drillDown}
-            elementAdded={actions.elementAdded}
-            elementRemoved={actions.elementRemoved}
-            elementTypeChanged={actions.elementTypeChanged}
-            timezone="UTC"
-            context={context}
-          />
-        );
+        const doc = new HadronDocument({ _id: '1', field1: 'value' });
+        doc.get('field1')?.remove();
+        const { container } = renderCell(doc);
         expect(container.querySelector('.table-view-cell-is-deleted')).to.exist;
         expect(screen.getByText('Deleted field')).to.exist;
-        // Undo button should be present for removed elements
         expect(screen.getByLabelText('Undo change')).to.exist;
       });
     });
 
     describe('element is invalid', function () {
       it('renders the element as invalid', function () {
-        const rowNode = getNode({ field1: 'value' });
-        rowNode.data.hadronDocument
-          .get('field1')!
-          .setInvalid('invalid', 'String', 'message');
-        const value = rowNode.data.hadronDocument.get('field1')!;
-        const { container } = render(
-          <CellRenderer
-            {...cellRendererParams}
-            api={api}
-            column={column}
-            node={rowNode}
-            value={value}
-            drillDown={actions.drillDown}
-            elementAdded={actions.elementAdded}
-            elementRemoved={actions.elementRemoved}
-            elementTypeChanged={actions.elementTypeChanged}
-            timezone="UTC"
-            context={context}
-          />
-        );
+        const doc = new HadronDocument({ _id: '1', field1: 'value' });
+        doc.get('field1')?.setInvalid('invalid', 'String', 'message');
+        const { container } = renderCell(doc);
         expect(container.querySelector('.table-view-cell-is-invalid')).to.exist;
         expect(screen.getByText('invalid')).to.exist;
       });
     });
 
     describe('element is empty', function () {
+      it('clears an added field while its column is being removed', function () {
+        const doc = new HadronDocument({ _id: '1' });
+        doc.insertEnd('field1', 'draft');
+        const props = getCellProps(doc);
+        const { rerender } = render(<CellRenderer {...props} />);
+        expect(screen.getByText('draft')).to.exist;
+        rerender(<CellRenderer {...props} element={undefined} />);
+        expect(screen.getByText('No field')).to.exist;
+        expect(screen.queryByLabelText('Undo change')).not.to.exist;
+      });
+
       it('renders the element as empty without undo button', function () {
-        const rowNode = getNode({});
-        const value = undefined;
-        const { container } = render(
-          <CellRenderer
-            {...cellRendererParams}
-            api={api}
-            column={column}
-            node={rowNode}
-            value={value}
-            drillDown={actions.drillDown}
-            elementAdded={actions.elementAdded}
-            elementRemoved={actions.elementRemoved}
-            elementTypeChanged={actions.elementTypeChanged}
-            timezone="UTC"
-            context={context}
-          />
-        );
+        const doc = new HadronDocument({ _id: '1' });
+        const { container } = renderCell(doc);
         expect(container.querySelector('.table-view-cell-is-empty')).to.exist;
         expect(screen.getByText('No field')).to.exist;
-        // No undo button for empty elements
+        expect(screen.queryByLabelText('Undo change')).not.to.exist;
         expect(screen.queryByLabelText('Expand')).to.not.exist;
       });
     });
 
     describe('index of element is out of range', function () {
       it('renders the element as uneditable', function () {
-        const rowNode = getNode({ array: [1, 2] });
-        const value = undefined;
-        const context2 = getContext(['array']);
-        const column2 = getColumn(4);
-        const { container } = render(
-          <CellRenderer
-            {...cellRendererParams}
-            api={api}
-            column={column2}
-            node={rowNode}
-            value={value}
-            drillDown={actions.drillDown}
-            elementAdded={actions.elementAdded}
-            elementRemoved={actions.elementRemoved}
-            elementTypeChanged={actions.elementTypeChanged}
-            timezone="UTC"
-            context={context2}
-          />
+        const doc = new HadronDocument({ _id: '1', array: [1, 2] });
+        renderTable(
+          [doc, new HadronDocument({ _id: '2', array: [1, 2, 3, 4, 5] })],
+          [],
+          {
+            table: {
+              doc: null,
+              editParams: null,
+              path: ['array'],
+              types: ['Array'],
+            },
+          }
         );
-        const uneditable = container.querySelector(
+        const uneditable = cell(0, '4').querySelector(
           '.table-view-cell-is-uneditable'
         );
         expect(uneditable).to.exist;
         expect(uneditable?.textContent).to.equal('');
-        // No buttons for uneditable elements
         expect(screen.queryByLabelText('Expand')).to.not.exist;
       });
     });
 
     describe('parent type of element is incorrect', function () {
       it('is array, object expected - renders as uneditable', function () {
-        const rowNode = getNode({ array: [1, 2] });
-        const value = rowNode.data.hadronDocument.getChild(['array', 1])!;
-        const context2 = getContext(['array']);
-        const column2 = getColumn(1);
-        const { container } = render(
-          <CellRenderer
-            {...cellRendererParams}
-            api={api}
-            column={column2}
-            node={rowNode}
-            value={value}
-            drillDown={actions.drillDown}
-            elementAdded={actions.elementAdded}
-            elementRemoved={actions.elementRemoved}
-            elementTypeChanged={actions.elementTypeChanged}
-            context={context2}
-            timezone="UTC"
-            parentType={'Object'}
-          />
+        const doc = new HadronDocument({ _id: '1', array: [1, 2] });
+        renderTable(
+          [doc, new HadronDocument({ _id: '2', array: { 1: 'one' } })],
+          [],
+          {
+            table: {
+              doc: null,
+              editParams: null,
+              path: ['array'],
+              types: ['Object'],
+            },
+          }
         );
-        const uneditable = container.querySelector(
+        const uneditable = cell(0, '1').querySelector(
           '.table-view-cell-is-uneditable'
         );
         expect(uneditable).to.exist;
@@ -268,27 +172,19 @@ describe('<CellRenderer />', function () {
       });
 
       it('is object, array expected - renders as uneditable', function () {
-        const rowNode = getNode({ obj: { field1: 1, field2: 2 } });
-        const value = rowNode.data.hadronDocument.getChild(['obj', 'field1'])!;
-        const context2 = getContext(['obj']);
-        const column2 = getColumn('field1');
-        const { container } = render(
-          <CellRenderer
-            {...cellRendererParams}
-            api={api}
-            column={column2}
-            node={rowNode}
-            value={value}
-            drillDown={actions.drillDown}
-            elementAdded={actions.elementAdded}
-            elementRemoved={actions.elementRemoved}
-            elementTypeChanged={actions.elementTypeChanged}
-            context={context2}
-            timezone="UTC"
-            parentType={'Array'}
-          />
-        );
-        const uneditable = container.querySelector(
+        const doc = new HadronDocument({
+          _id: '1',
+          obj: { field1: 1, field2: 2 },
+        });
+        renderTable([doc, new HadronDocument({ _id: '2', obj: ['one'] })], [], {
+          table: {
+            doc: null,
+            editParams: null,
+            path: ['obj'],
+            types: ['Array'],
+          },
+        });
+        const uneditable = cell(0, '0').querySelector(
           '.table-view-cell-is-uneditable'
         );
         expect(uneditable).to.exist;
@@ -298,76 +194,29 @@ describe('<CellRenderer />', function () {
     });
 
     describe('element is expandable', function () {
-      it('renders the element with expand button', function () {
-        const rowNode = getNode({ field1: { subfield1: 1 } });
-        const value = rowNode.data.hadronDocument.get('field1')!;
-        render(
-          <CellRenderer
-            {...cellRendererParams}
-            api={api}
-            column={column}
-            node={rowNode}
-            value={value}
-            drillDown={actions.drillDown}
-            elementAdded={actions.elementAdded}
-            elementRemoved={actions.elementRemoved}
-            elementTypeChanged={actions.elementTypeChanged}
-            timezone="UTC"
-            context={context}
-          />
-        );
-        expect(screen.getByText('{} 1 fields')).to.exist;
-        // Expand button should be present for expandable elements
+      it('shows the expand button when the pointer enters the cell', function () {
+        const doc = new HadronDocument({ _id: '1', field1: { subfield1: 1 } });
+        renderCell(doc);
+        const label = screen.getByText('{} 1 fields');
+        expect(screen.queryByLabelText('Expand field')).not.to.exist;
+        userEvent.hover(label);
         expect(screen.getByLabelText('Expand field')).to.exist;
       });
     });
 
     describe('element is array', function () {
       it('renders the element correctly', function () {
-        const rowNode = getNode({ field1: [1, 2, 3] });
-        const value = rowNode.data.hadronDocument.get('field1')!;
-        render(
-          <CellRenderer
-            {...cellRendererParams}
-            api={api}
-            column={column}
-            node={rowNode}
-            value={value}
-            drillDown={actions.drillDown}
-            elementAdded={actions.elementAdded}
-            elementRemoved={actions.elementRemoved}
-            elementTypeChanged={actions.elementTypeChanged}
-            timezone="UTC"
-            context={context}
-          />
-        );
+        const doc = new HadronDocument({ _id: '1', field1: [1, 2, 3] });
+        renderCell(doc);
         expect(screen.getByText('[] 3 elements')).to.exist;
       });
     });
 
     describe('element is expandable and modified', function () {
       it('renders both undo and expand buttons', function () {
-        const rowNode = getNode({ field1: { subfield1: 1 } });
-        rowNode.data.hadronDocument
-          .getChild(['field1', 'subfield1'])!
-          .edit('a new value');
-        const value = rowNode.data.hadronDocument.get('field1')!;
-        const { container } = render(
-          <CellRenderer
-            {...cellRendererParams}
-            api={api}
-            column={column}
-            node={rowNode}
-            value={value}
-            drillDown={actions.drillDown}
-            elementAdded={actions.elementAdded}
-            elementRemoved={actions.elementRemoved}
-            elementTypeChanged={actions.elementTypeChanged}
-            timezone="UTC"
-            context={context}
-          />
-        );
-        // Both undo button (with left position) and expand button should be present
+        const doc = new HadronDocument({ _id: '1', field1: { subfield1: 1 } });
+        doc.getChild(['field1', 'subfield1'])?.edit('a new value');
+        const { container } = renderCell(doc);
         expect(container.querySelector('.table-view-cell-circle-button-left'))
           .to.exist;
         expect(screen.getByLabelText('Undo change')).to.exist;
@@ -376,243 +225,156 @@ describe('<CellRenderer />', function () {
     });
   });
 
-  describe('#actions', function () {
-    const column = getColumn();
-    const context = getContext([]);
+  describe('display options', function () {
+    it('updates timezone and legacy UUID text on the same mounted cells', function () {
+      const date = getCellProps(
+        new HadronDocument({
+          _id: '1',
+          field1: new Date('2024-01-01T00:00:00Z'),
+        })
+      );
+      const binary = getCellProps(
+        new HadronDocument({
+          _id: '2',
+          field1: Binary.createFromHexString(
+            '0123456789abcdef0123456789abcdef',
+            Binary.SUBTYPE_UUID_OLD
+          ),
+        })
+      );
+      const cells = (
+        <>
+          <CellRenderer {...date} />
+          <CellRenderer {...binary} />
+        </>
+      );
+      const { container, rerender } = render(
+        <DocumentList.BSONDisplayOptionsProvider
+          timezone="UTC"
+          legacyUUIDDisplayEncoding=""
+        >
+          {cells}
+        </DocumentList.BSONDisplayOptionsProvider>
+      );
+      const hint = () =>
+        screen.getByTestId('date-with-timezone-hint').textContent;
+      const utc = hint();
+      expect(utc).to.include('2024');
+      expect(container.textContent).to.include(
+        "Binary.createFromBase64('ASNFZ4mrze8BI0VniavN7w==', 3)"
+      );
+      rerender(
+        <DocumentList.BSONDisplayOptionsProvider
+          timezone="America/New_York"
+          legacyUUIDDisplayEncoding="LegacyJavaUUID"
+        >
+          {cells}
+        </DocumentList.BSONDisplayOptionsProvider>
+      );
+      expect(hint()).not.to.equal(utc);
+      expect(hint()).to.include('2023');
+      expect(container.textContent).to.include(
+        "LegacyJavaUUID('efcdab89-6745-2301-efcd-ab8967452301')"
+      );
+    });
+    it('shows the decrypted indicator with the field value', function () {
+      renderCell(
+        new HadronDocument({
+          _id: '1',
+          field1: 'value',
+          [Symbol.for('@@mdb.decryptedKeys')]: ['field1'],
+        })
+      );
+      expect(screen.getByText('value')).to.exist;
+      expect(screen.getByTestId('hadron-document-element-decrypted-icon')).to
+        .exist;
+    });
+  });
 
+  describe('#actions', function () {
     describe('undo', function () {
       it('clicking undo on an element reverts it to original value', function () {
-        const rowNode = getNode({ field1: 'value' });
-        rowNode.data.hadronDocument.get('field1')!.edit('a new value');
-        const value = rowNode.data.hadronDocument.get('field1')!;
-        const api = getApi();
-        const actions = getActions();
-        render(
-          <CellRenderer
-            {...cellRendererParams}
-            api={api}
-            column={column}
-            node={rowNode}
-            value={value}
-            drillDown={actions.drillDown}
-            elementAdded={actions.elementAdded}
-            elementRemoved={actions.elementRemoved}
-            elementTypeChanged={actions.elementTypeChanged}
-            timezone="UTC"
-            context={context}
-          />
-        );
-        const undoButton = screen.getByRole('button', { name: 'Undo change' });
-        expect(undoButton).to.exist;
-        userEvent.click(undoButton);
-        // After undo, element should not be modified
-        expect(value.isModified()).to.equal(false);
-        // Renders the original element
-        expect(screen.getByText('value')).to.exist;
+        const doc = new HadronDocument({ _id: '1', field1: 'value' });
+        const value = doc.get('field1');
+        value?.edit('a new value');
+        undo(doc);
+        expect(value?.isModified()).to.equal(false);
+        expect(within(cell(0, 'field1')).getByText('value')).to.exist;
       });
 
       it('clicking undo on an added element calls elementRemoved action', function () {
-        const rowNode = getNode({});
-        rowNode.data.hadronDocument.insertEnd('field1', 'value');
-        const value = rowNode.data.hadronDocument.get('field1')!;
-        const api = getApi();
-        const actions = getActions();
-        render(
-          <CellRenderer
-            {...cellRendererParams}
-            api={api}
-            column={column}
-            node={rowNode}
-            value={value}
-            drillDown={actions.drillDown}
-            elementAdded={actions.elementAdded}
-            elementRemoved={actions.elementRemoved}
-            elementTypeChanged={actions.elementTypeChanged}
-            timezone="UTC"
-            context={context}
-          />
+        const doc = new HadronDocument({ _id: '1' });
+        doc.insertEnd('field1', 'value');
+        const actions = undo(doc);
+        expect(actions.elementRemoved).to.have.been.calledOnceWithExactly(
+          'field1',
+          doc.uuid,
+          false
         );
-        const undoButton = screen.getByRole('button', { name: 'Undo change' });
-        userEvent.click(undoButton);
-        expect(actions.elementRemoved.callCount).to.equal(1);
-        expect(
-          actions.elementRemoved.alwaysCalledWithExactly('field1', '1', false)
-        ).to.equal(true);
-        notCalledExcept(actions, ['elementRemoved']);
-        notCalledExcept(api, []);
-        // Renders an empty element
-        expect(screen.getByText('No field')).to.exist;
+        expectOnlyActions(actions, 'elementRemoved');
+        expect(within(cell(0, 'field1')).getByText('No field')).to.exist;
       });
 
       it('clicking undo on a type changed element calls elementTypeChanged action', function () {
-        const rowNode = getNode({ field1: 'value' });
-        rowNode.data.hadronDocument.get('field1')!.edit(new Int32(100));
-        const value = rowNode.data.hadronDocument.get('field1')!;
-        const api = getApi();
-        const actions = getActions();
-        render(
-          <CellRenderer
-            {...cellRendererParams}
-            api={api}
-            column={column}
-            node={rowNode}
-            value={value}
-            drillDown={actions.drillDown}
-            elementAdded={actions.elementAdded}
-            elementRemoved={actions.elementRemoved}
-            elementTypeChanged={actions.elementTypeChanged}
-            timezone="UTC"
-            context={context}
-          />
+        const doc = new HadronDocument({ _id: '1', field1: 'value' });
+        doc.get('field1')?.edit(new Int32(100));
+        const actions = undo(doc);
+        expect(actions.elementTypeChanged).to.have.been.calledOnceWithExactly(
+          'field1',
+          'String',
+          doc.uuid
         );
-        const undoButton = screen.getByRole('button', { name: 'Undo change' });
-        userEvent.click(undoButton);
-        expect(actions.elementTypeChanged.callCount).to.equal(1);
-        expect(
-          actions.elementTypeChanged.alwaysCalledWithExactly(
-            'field1',
-            'String',
-            '1'
-          )
-        ).to.equal(true);
-        notCalledExcept(actions, ['elementTypeChanged']);
-        notCalledExcept(api, []);
-        // Renders the original value
-        expect(screen.getByText('value')).to.exist;
+        expectOnlyActions(actions, 'elementTypeChanged');
+        expect(within(cell(0, 'field1')).getByText('value')).to.exist;
       });
 
       it('clicking undo on a removed element calls elementAdded action', function () {
-        const rowNode = getNode({ field1: 'value' });
-        rowNode.data.hadronDocument.get('field1')!.remove();
-        const value = rowNode.data.hadronDocument.get('field1')!;
-        const api = getApi();
-        const actions = getActions();
-        render(
-          <CellRenderer
-            {...cellRendererParams}
-            api={api}
-            column={column}
-            node={rowNode}
-            value={value}
-            drillDown={actions.drillDown}
-            elementAdded={actions.elementAdded}
-            elementRemoved={actions.elementRemoved}
-            elementTypeChanged={actions.elementTypeChanged}
-            timezone="UTC"
-            context={context}
-          />
+        const doc = new HadronDocument({ _id: '1', field1: 'value' });
+        doc.get('field1')?.remove();
+        const actions = undo(doc);
+        expect(actions.elementAdded).to.have.been.calledOnceWithExactly(
+          'field1',
+          'String',
+          doc.uuid
         );
-        const undoButton = screen.getByRole('button', { name: 'Undo change' });
-        userEvent.click(undoButton);
-        expect(actions.elementAdded.callCount).to.equal(1);
-        expect(
-          actions.elementAdded.alwaysCalledWithExactly('field1', 'String', '1')
-        ).to.equal(true);
-        notCalledExcept(actions, ['elementAdded']);
-        notCalledExcept(api, []);
-        // Renders the original value
-        expect(screen.getByText('value')).to.exist;
+        expectOnlyActions(actions, 'elementAdded');
+        expect(within(cell(0, 'field1')).getByText('value')).to.exist;
       });
     });
 
     describe('drill down', function () {
       it('clicking expand button calls drillDown action', function () {
-        const api = getApi();
-        const actions = getActions();
-        const rowNode = getNode({ field1: { subfield1: 1 } });
-        const value = rowNode.data.hadronDocument.get('field1')!;
-        render(
-          <CellRenderer
-            {...cellRendererParams}
-            api={api}
-            column={column}
-            node={rowNode}
-            value={value}
-            drillDown={actions.drillDown}
-            elementAdded={actions.elementAdded}
-            elementRemoved={actions.elementRemoved}
-            elementTypeChanged={actions.elementTypeChanged}
-            timezone="UTC"
-            context={context}
-          />
+        const doc = new HadronDocument({ _id: '1', field1: { subfield1: 1 } });
+        const { actions } = renderTable([doc]);
+        userEvent.hover(screen.getByText('{} 1 fields'));
+        userEvent.click(screen.getByRole('button', { name: 'Expand field' }));
+        expect(actions.drillDown).to.have.been.calledOnceWithExactly(
+          doc,
+          doc.get('field1')
         );
-        const expandButton = screen.getByRole('button', {
-          name: 'Expand field',
-        });
-        userEvent.click(expandButton);
-        expect(actions.drillDown.callCount).to.equal(1);
-        expect(
-          actions.drillDown.alwaysCalledWithExactly(
-            rowNode.data.hadronDocument,
-            value
-          )
-        ).to.equal(true);
-        notCalledExcept(actions, ['drillDown']);
-        notCalledExcept(api, []);
+        expectOnlyActions(actions, 'drillDown');
       });
     });
 
     describe('in non-editing mode', function () {
       it('clicking does not start editing', function () {
-        const api = getApi();
-        const actions = getActions();
-        const rowNode = getNode({ field1: 'value' });
-        const value = rowNode.data.hadronDocument.get('field1')!;
-        const { container } = render(
-          <CellRenderer
-            {...cellRendererParams}
-            api={api}
-            column={column}
-            node={rowNode}
-            value={value}
-            drillDown={actions.drillDown}
-            elementAdded={actions.elementAdded}
-            elementRemoved={actions.elementRemoved}
-            elementTypeChanged={actions.elementTypeChanged}
-            timezone="UTC"
-            context={context}
-          />
+        const { commands } = renderCell(
+          new HadronDocument({ _id: '1', field1: 'value' })
         );
-        const cell = container.querySelector('.table-view-cell');
-        userEvent.click(cell!);
-        notCalledExcept(actions, []);
-        notCalledExcept(api, []);
+        fireEvent.click(screen.getByText('value'));
+        expectOnlyCommand(commands);
       });
     });
 
     describe('in editing mode', function () {
       it('clicking starts editing', function () {
-        const api = getApi();
-        const actions = getActions();
-        const rowNode = getNode({ field1: 'value' });
-        rowNode.data.state = 'editing';
-        const value = rowNode.data.hadronDocument.get('field1')!;
-        const { container } = render(
-          <CellRenderer
-            {...cellRendererParams}
-            api={api}
-            column={column}
-            node={rowNode}
-            value={value}
-            drillDown={actions.drillDown}
-            elementAdded={actions.elementAdded}
-            elementRemoved={actions.elementRemoved}
-            elementTypeChanged={actions.elementTypeChanged}
-            timezone="UTC"
-            context={context}
-          />
+        const { commands, address } = renderCell(
+          new HadronDocument({ _id: '1', field1: 'value' }),
+          true
         );
-        const cell = container.querySelector('.table-view-cell');
-        userEvent.click(cell!);
-        expect(api.startEditingCell.callCount).to.equal(1);
-        expect(
-          api.startEditingCell.alwaysCalledWithExactly({
-            rowIndex: 0,
-            colKey: 'field1',
-          })
-        );
-        notCalledExcept(actions, []);
-        notCalledExcept(api, ['startEditingCell']);
+        fireEvent.click(screen.getByText('value'));
+        expect(commands.begin).to.have.been.calledOnceWithExactly(address);
+        expectOnlyCommand(commands, 'begin');
       });
     });
   });

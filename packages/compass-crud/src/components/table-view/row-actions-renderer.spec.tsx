@@ -2,61 +2,74 @@ import React from 'react';
 import {
   render,
   screen,
-  cleanup,
   userEvent,
+  within,
 } from '@mongodb-js/testing-library-compass';
+import HadronDocument from '@mongodb-js/hadron-document';
 import { expect } from 'chai';
 import sinon from 'sinon';
-
 import {
-  getNode,
-  getContext,
-  notCalledExcept,
-} from '../../../test/aggrid-helper';
+  getEntry,
+  getCommands,
+  expectOnlyCommand,
+  renderTable,
+  row,
+  useTableViewport,
+} from '../../../test/document-table-helper';
 import RowActionsRenderer from './row-actions-renderer';
 
+function renderActions(access: 'all' | 'edit' | null = 'all') {
+  const entry = getEntry(new HadronDocument({ _id: '1', field1: 'value' }));
+  const commands = getCommands();
+  commands.rowActions.returns(access);
+  const selectRow = sinon.spy();
+  render(
+    <div role="row" tabIndex={-1} onClick={selectRow} onKeyDown={selectRow}>
+      <RowActionsRenderer entry={entry} commands={commands} />
+    </div>
+  );
+  expect(commands.rowActions).to.have.been.calledWithExactly(entry.doc.uuid);
+  return { commands, uuid: entry.doc.uuid, selectRow };
+}
+
 describe('<RowActionsRenderer />', function () {
-  afterEach(cleanup);
+  useTableViewport();
 
   describe('#render', function () {
     it('renders all action buttons at top-level', function () {
-      const rowNode = getNode({ field1: 'value' });
-      const value = rowNode.data.hadronDocument.get('field1');
-
-      render(
-        <RowActionsRenderer
-          value={value}
-          node={rowNode}
-          context={undefined}
-          data={undefined}
-          nested={false}
-          copyToClipboard={sinon.spy()}
-          isEditable
-        />
-      );
-
+      const { commands, uuid, selectRow } = renderActions();
       expect(screen.getByTitle('Edit Document')).to.exist;
       expect(screen.getByTitle('Copy Document')).to.exist;
       expect(screen.getByTitle('Clone Document')).to.exist;
       expect(screen.getByTitle('Delete Document')).to.exist;
+      userEvent.click(screen.getByRole('button', { name: 'Copy Document' }));
+      expect(commands.copy).to.have.been.calledOnceWithExactly(uuid);
+      expectOnlyCommand(commands, 'copy');
+      expect(selectRow).not.to.have.been.called;
+    });
+
+    it('restores actions after cancelling a draft and copies without selecting the row', function () {
+      const doc = new HadronDocument({ _id: '1', field1: 'value' });
+      const { actions } = renderTable([doc]);
+      for (const name of ['Edit Document', 'Delete Document']) {
+        userEvent.hover(row(0));
+        userEvent.click(within(row(0)).getByTitle(name));
+        expect(within(row(0)).queryByTestId('table-view-row-actions')).not.to
+          .exist;
+        userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+        userEvent.hover(row(0));
+        expect(
+          within(
+            within(row(0)).getByTestId('table-view-row-actions')
+          ).getAllByRole('button')
+        ).to.have.length(4);
+      }
+      userEvent.click(within(row(0)).getByTitle('Copy Document'));
+      expect(actions.copyToClipboard).to.have.been.calledOnceWithExactly(doc);
     });
 
     it('renders only edit button when nested', function () {
-      const rowNode = getNode({ field1: 'value' });
-      const value = rowNode.data.hadronDocument.get('field1');
-
-      render(
-        <RowActionsRenderer
-          value={value}
-          node={rowNode}
-          context={undefined}
-          data={undefined}
-          nested={true}
-          copyToClipboard={sinon.spy()}
-          isEditable
-        />
-      );
-
+      renderActions('edit');
       expect(screen.getByTitle('Edit Document')).to.exist;
       expect(screen.queryByTitle('Copy Document')).to.not.exist;
       expect(screen.queryByTitle('Clone Document')).to.not.exist;
@@ -64,21 +77,7 @@ describe('<RowActionsRenderer />', function () {
     });
 
     it('does not render buttons when not editable', function () {
-      const rowNode = getNode({ field1: 'value' });
-      const value = rowNode.data.hadronDocument.get('field1');
-
-      render(
-        <RowActionsRenderer
-          value={value}
-          node={rowNode}
-          context={undefined}
-          data={undefined}
-          nested={true}
-          copyToClipboard={sinon.spy()}
-          isEditable={false}
-        />
-      );
-
+      renderActions(null);
       expect(screen.queryByTitle('Edit Document')).to.not.exist;
       expect(screen.queryByTitle('Copy Document')).to.not.exist;
       expect(screen.queryByTitle('Clone Document')).to.not.exist;
@@ -87,110 +86,41 @@ describe('<RowActionsRenderer />', function () {
   });
 
   describe('#actions', function () {
-    it('clicking edit button calls context.addFooter with editing', function () {
-      const rowNode = getNode({ field1: 'value' });
-      const data = rowNode.data;
-      const value = rowNode.data.hadronDocument.get('field1');
-      const context = getContext([]);
-
-      render(
-        <RowActionsRenderer
-          value={value}
-          node={rowNode}
-          context={context}
-          data={data}
-          nested={false}
-          copyToClipboard={sinon.spy()}
-          isEditable
-        />
-      );
-
+    it('clicking edit button opens the editing footer', function () {
+      const { commands, uuid } = renderActions();
       userEvent.click(screen.getByTitle('Edit Document'));
-
-      expect(context.addFooter.callCount).to.equal(1);
-      expect(
-        context.addFooter.calledWithExactly(rowNode, rowNode.data, 'editing')
-      ).to.be.true;
-      notCalledExcept(context, ['addFooter']);
+      expect(commands.openFooter).to.have.been.calledOnceWithExactly(
+        uuid,
+        'editing'
+      );
+      expectOnlyCommand(commands, 'openFooter');
     });
 
-    it('clicking clone button calls context.handleClone', function () {
-      const rowNode = getNode({ field1: 'value' });
-      const data = rowNode.data;
-      const value = rowNode.data.hadronDocument.get('field1');
-      const context = getContext([]);
-
-      render(
-        <RowActionsRenderer
-          value={value}
-          node={rowNode}
-          context={context}
-          data={data}
-          nested={false}
-          copyToClipboard={sinon.spy()}
-          isEditable
-        />
-      );
-
+    it('clicking clone button clones the selected document', function () {
+      const { commands, uuid } = renderActions();
       userEvent.click(screen.getByTitle('Clone Document'));
-
-      expect(context.handleClone.callCount).to.equal(1);
-      expect(context.handleClone.calledWithExactly(data)).to.be.true;
-      notCalledExcept(context, ['handleClone']);
+      expect(commands.clone).to.have.been.calledOnceWithExactly(uuid);
+      expectOnlyCommand(commands, 'clone');
     });
 
-    it('clicking delete button calls context.addFooter with deleting', function () {
-      const rowNode = getNode({ field1: 'value' });
-      const data = rowNode.data;
-      const value = rowNode.data.hadronDocument.get('field1');
-      const context = getContext([]);
-
-      render(
-        <RowActionsRenderer
-          value={value}
-          node={rowNode}
-          context={context}
-          data={data}
-          nested={false}
-          copyToClipboard={sinon.spy()}
-          isEditable
-        />
-      );
-
+    it('clicking delete button opens the deleting footer', function () {
+      const { commands, uuid } = renderActions();
       userEvent.click(screen.getByTitle('Delete Document'));
-
-      expect(context.addFooter.callCount).to.equal(1);
-      expect(
-        context.addFooter.calledWithExactly(rowNode, rowNode.data, 'deleting')
-      ).to.be.true;
-      notCalledExcept(context, ['addFooter']);
+      expect(commands.openFooter).to.have.been.calledOnceWithExactly(
+        uuid,
+        'deleting'
+      );
+      expectOnlyCommand(commands, 'openFooter');
     });
 
-    it('clicking edit button when nested calls context.addFooter with editing', function () {
-      const rowNode = getNode({ field1: 'value' });
-      const data = rowNode.data;
-      const value = rowNode.data.hadronDocument.get('field1');
-      const context = getContext([]);
-
-      render(
-        <RowActionsRenderer
-          value={value}
-          node={rowNode}
-          context={context}
-          data={data}
-          nested={true}
-          copyToClipboard={sinon.spy()}
-          isEditable
-        />
-      );
-
+    it('clicking edit button when nested opens the editing footer', function () {
+      const { commands, uuid } = renderActions('edit');
       userEvent.click(screen.getByTitle('Edit Document'));
-
-      expect(context.addFooter.callCount).to.equal(1);
-      expect(
-        context.addFooter.calledWithExactly(rowNode, rowNode.data, 'editing')
-      ).to.be.true;
-      notCalledExcept(context, ['addFooter']);
+      expect(commands.openFooter).to.have.been.calledOnceWithExactly(
+        uuid,
+        'editing'
+      );
+      expectOnlyCommand(commands, 'openFooter');
     });
   });
 });

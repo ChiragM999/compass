@@ -1,205 +1,219 @@
 @import (reference) 'mongodb-compass/src/app/styles/index.less';
 
-:root {
-  --compass-ag-grid-background: @palette__white;
-  --compass-ag-grid-header-background: @palette__gray--light-3;
-  --compass-ag-grid-header-background-hover: @palette__gray--light-2;
-  --compass-ag-grid-background-hover: @palette__gray--light-3;
-  --compass-ag-grid-shadow: fade(@palette__black, 15%);
-  --compass-ag-grid-border: @palette__gray--light-2;
-  --compass-ag-grid-shadow-inset: @palette__gray--light-1;
-  --compass-ag-grid-breadcrumb-active-border: @palette__green--dark-1;
-  --compass-ag-grid-full-width-row-border: @palette__blue--light-1;
-  --compass-ag-grid-full-width-row-size: 2px;
-  --compass-ag-grid-empty-cell-background: @palette__gray--light-3;
-  --compass-ag-grid-header-border: @palette__gray--light-1;
-  --compass-ag-grid-cell-editor-background: @palette__white;
-  --compass-ag-grid-cell-editor-border: @palette__gray--light-1;
-  --compass-ag-grid-deleted-cell-background: @palette__red--light-3;
-  --compass-ag-grid-deleted-cell-border: @palette__red--light-2;
-  --compass-ag-grid-edited-cell-background: @palette__yellow--light-3;
-  --compass-ag-grid-edited-cell-border: @palette__yellow--light-3;
-  --compass-ag-grid-added-cell-background: @palette__green--light-3;
-  --compass-ag-grid-added-cell-border: @palette__green--light-2;
-  --compass-ag-grid-invalid-cell-background: @palette__red--light-2;
-  --compass-ag-grid-invalid-cell-border: @palette__red--base;
-}
-
 .document-table-view-container {
+  --compass-table-background: @palette__white;
+  --compass-table-header-background: @palette__gray--light-3;
+  --compass-table-header-background-hover: @palette__gray--light-2;
+  --compass-table-background-hover: @palette__gray--light-3;
+  --compass-table-shadow: fade(@palette__black, 15%);
+  --compass-table-border: @palette__gray--light-2;
+  --compass-table-shadow-inset: @palette__gray--light-1;
+  --compass-table-breadcrumb-active-border: @palette__green--dark-1;
+  --compass-table-full-width-row-border: @palette__blue--light-1;
+  --compass-table-full-width-row-size: 2px;
+  --compass-table-empty-cell-background: @palette__gray--light-3;
+  --compass-table-header-border: @palette__gray--light-1;
+  --compass-table-cell-editor-background: @palette__white;
+  --compass-table-cell-editor-border: @palette__gray--light-1;
+  --compass-table-deleted-cell-background: @palette__red--light-3;
+  --compass-table-deleted-cell-border: @palette__red--light-2;
+  --compass-table-edited-cell-background: @palette__yellow--light-3;
+  --compass-table-edited-cell-border: @palette__yellow--light-3;
+  --compass-table-added-cell-background: @palette__green--light-3;
+  --compass-table-added-cell-border: @palette__green--light-2;
+  --compass-table-invalid-cell-background: @palette__red--light-2;
+  --compass-table-invalid-cell-border: @palette__red--base;
+
   &-darkmode {
-    --compass-ag-grid-background: @palette__gray--dark-3;
-    --compass-ag-grid-header-background: @palette__gray--dark-2;
-    --compass-ag-grid-header-background-hover: @palette__gray--dark-1;
-    --compass-ag-grid-background-hover: @palette__gray--dark-2;
-    --compass-ag-grid-shadow: fade(@palette__black, 15%);
-    --compass-ag-grid-border: @palette__gray--dark-2;
-    --compass-ag-grid-shadow-inset: @palette__gray--dark-1;
-    --compass-ag-grid-breadcrumb-active-border: @palette__green--dark-1;
-    --compass-ag-grid-full-width-row-border: transparent;
-    --compass-ag-grid-full-width-row-size: 0;
-    --compass-ag-grid-empty-cell-background: @palette__black;
-    --compass-ag-grid-header-border: @palette__gray--dark-2;
-    --compass-ag-grid-cell-editor-background: @palette__gray--dark-3;
-    --compass-ag-grid-cell-editor-border: @palette__gray--dark-2;
-    --compass-ag-grid-deleted-cell-background: @palette__red--dark-3;
-    --compass-ag-grid-deleted-cell-border: @palette__red--dark-2;
-    --compass-ag-grid-edited-cell-background: @palette__yellow--dark-3;
-    --compass-ag-grid-edited-cell-border: @palette__yellow--dark-3;
-    --compass-ag-grid-added-cell-background: @palette__green--dark-3;
-    --compass-ag-grid-added-cell-border: @palette__green--dark-2;
-    --compass-ag-grid-invalid-cell-background: @palette__red--dark-2;
-    --compass-ag-grid-invalid-cell-border: @palette__red--base;
+    --compass-table-background: @palette__gray--dark-3;
+    --compass-table-header-background: @palette__gray--dark-2;
+    --compass-table-header-background-hover: @palette__gray--dark-1;
+    --compass-table-background-hover: @palette__gray--dark-2;
+    --compass-table-shadow: fade(@palette__black, 15%);
+    --compass-table-border: @palette__gray--dark-2;
+    --compass-table-shadow-inset: @palette__gray--dark-1;
+    --compass-table-breadcrumb-active-border: @palette__green--dark-1;
+    --compass-table-full-width-row-border: transparent;
+    --compass-table-full-width-row-size: 0;
+    --compass-table-empty-cell-background: @palette__black;
+    --compass-table-header-border: @palette__gray--dark-2;
+    --compass-table-cell-editor-background: @palette__gray--dark-3;
+    --compass-table-cell-editor-border: @palette__gray--dark-2;
+    --compass-table-deleted-cell-background: @palette__red--dark-3;
+    --compass-table-deleted-cell-border: @palette__red--dark-2;
+    --compass-table-edited-cell-background: @palette__yellow--dark-3;
+    --compass-table-edited-cell-border: @palette__yellow--dark-3;
+    --compass-table-added-cell-background: @palette__green--dark-3;
+    --compass-table-added-cell-border: @palette__green--dark-2;
+    --compass-table-invalid-cell-background: @palette__red--dark-2;
+    --compass-table-invalid-cell-border: @palette__red--base;
   }
 
   width: 100%;
   height: 100%;
 
-  .ag {
-    &-dnd-ghost {
-      background: var(--compass-ag-grid-background);
-      border-color: var(--compass-ag-grid-border);
+  .ag-header-breadcrumb {
+    &-home-icon {
+      margin-right: 5px;
+      vertical-align: text-top;
     }
+    &-container {
+      display: flex;
+    }
+    &-tab {
+      height: 25px;
+      padding: 4px 10px;
+      font-weight: bold;
+      font-size: 12px;
+      text-overflow: ellipsis;
+      overflow: hidden;
+      display: block;
+      white-space: nowrap;
+      background-color: var(--compass-table-header-background);
+      border-radius: 3px 3px 0 0;
+      border: none;
+      box-shadow: 0 -1px 6px 0 var(--compass-table-shadow);
+      cursor: pointer;
+      &-active {
+        border-left: 5px solid var(--compass-table-breadcrumb-active-border);
+      }
+    }
+  }
 
-    &-parent {
-      height: 100%;
-    }
-
-    &-root {
-      background-color: var(--compass-ag-grid-background);
-      box-shadow: 0 0px 6px 0 var(--compass-ag-grid-shadow);
-      border-radius: 0px 3px 3px 3px;
-    }
-    &-bl-full-height {
-      background-color: var(--compass-ag-grid-background);
-      box-shadow: 0 0px 6px 0 var(--compass-ag-grid-shadow);
-      border-radius: 0px 3px 3px 3px;
-    }
-    &-header {
-      background: var(--compass-ag-grid-header-background);
-      box-shadow:
-        0 2px 10px 0 var(--compass-ag-grid-shadow),
-        inset 0 -1px 0 0 var(--compass-ag-grid-shadow-inset);
-      &-cell {
-        border: 0;
-        line-height: 25px;
-        padding-left: 7px;
-
-        &:hover {
-          background-color: var(--compass-ag-grid-header-background-hover);
-          cursor: grab;
-        }
+  .table-view-wrapper {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    box-sizing: border-box;
+  }
+  .table-view-grid {
+    position: relative;
+    flex: 1 1 0;
+    min-height: 0;
+    overflow: auto;
+    font-size: 12px;
+    background: var(--compass-table-background);
+    box-shadow: 0 0 6px var(--compass-table-shadow);
+    border-radius: 0 3px 3px 3px;
+    user-select: text;
+    overflow-anchor: none;
+    contain: layout style paint;
+  }
+  // The spacer establishes the containing block for fixed center cells.
+  // They scroll with it, bypassing the sticky pane that holds both edges.
+  // Keeping one DOM row preserves grid semantics, selection and hover.
+  .table-view-pane {
+    position: sticky;
+    left: 0;
+  }
+  .table-view-content {
+    contain: layout;
+    position: relative;
+    min-width: 100%;
+  }
+  .table-view-head,
+  .table-view-row {
+    width: 100%;
+    display: flex;
+    background: var(--compass-table-background);
+  }
+  .table-view-head {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    line-height: 25px;
+    font-weight: bold;
+    background: var(--compass-table-header-background);
+    box-shadow:
+      0 2px 10px var(--compass-table-shadow),
+      inset 0 -1px var(--compass-table-shadow-inset);
+    > div {
+      padding-left: 7px;
+      &[draggable='true'] {
+        cursor: grab;
       }
-      &-container {
-        position: static;
-      }
-      &-breadcrumb {
-        &-home-icon {
-          margin-right: 5px;
-          vertical-align: text-top;
-        }
-        &-container {
-          display: flex;
-        }
-        &-tab {
-          height: 25px;
-          padding: 4px 10px;
-          font-weight: bold;
-          font-size: 12px;
-          text-overflow: ellipsis;
-          overflow: hidden;
-          display: block;
-          white-space: nowrap;
-          background-color: var(--compass-ag-grid-header-background);
-          border-radius: 3px 3px 0 0;
-          border: none;
-          box-shadow: 0 -1px 6px 0 var(--compass-ag-grid-shadow);
-          cursor: pointer;
-          &-active {
-            border-left: 5px solid
-              var(--compass-ag-grid-breadcrumb-active-border);
-          }
-        }
-      }
-      &-viewport {
-        margin-right: 0 !important;
+      &:hover {
+        background: var(--compass-table-header-background-hover);
       }
     }
-    &-row {
-      box-sizing: border-box;
-      background-color: var(--compass-ag-grid-background);
-      &-hover {
-        background-color: var(--compass-ag-grid-background-hover);
-        .table-view-cell,
-        .table-view-cell-row-number,
-        .table-view-cell-is-empty,
-        .table-view-cell-is-uneditable {
-          background-color: var(--compass-ag-grid-background-hover);
-        }
-        .ag-cell-first-right-pinned {
-          z-index: 4;
-        }
-        .table-view-row-actions-panel {
-          visibility: visible;
-        }
-      }
-
-      &-focus {
-        background-color: var(--compass-ag-grid-background);
+  }
+  .table-view-row {
+    position: absolute;
+    left: 0;
+    &:hover {
+      background: var(--compass-table-background-hover);
+      .table-view-cell-is-empty,
+      .table-view-cell-is-uneditable {
+        background: inherit;
       }
     }
-    &-full-width-row {
-      background: var(--compass-ag-grid-background);
-      border-bottom: var(--compass-ag-grid-full-width-row-size) solid
-        var(--compass-ag-grid-full-width-row-border);
-    }
-    &-cell {
-      border-right: 0.5px solid var(--compass-ag-grid-border);
-      border-bottom: 0.5px solid var(--compass-ag-grid-border);
-      position: absolute;
-
-      outline: 0;
-      &-focus {
-        overflow: visible !important;
-      }
-      &-subtable-objectid {
-        border-right: 3px solid var(--compass-ag-grid-border);
-        border-bottom: 0;
-        .table-view-cell {
-          border-bottom: 0.5px solid var(--compass-ag-grid-border);
-        }
+    &:hover,
+    &:focus-within {
+      .table-view-row-actions-panel {
+        visibility: visible;
       }
     }
-    &-popup-editor {
-      outline: 0;
+  }
+  .table-view-body-cell,
+  .table-view-head > div {
+    box-sizing: border-box;
+    overflow: hidden;
+    background: inherit;
+    height: 100%;
+    flex: none;
+    border-right: 0.5px solid var(--compass-table-border);
+    border-bottom: 0.5px solid var(--compass-table-border);
+    &:focus-visible {
+      outline-offset: -2px;
     }
-    &-pinned-right {
-      &-header {
-        width: 0 !important;
-      }
-      &-cols {
-        &-container {
-          margin-top: 1px;
-          border-left: 1px solid var(--compass-ag-grid-border);
-          .ag {
-            &-row {
-              border: 0;
-              background: transparent;
-            }
-            &-cell {
-              border: 0;
-              overflow: visible;
-            }
-          }
-        }
+    &:hover,
+    &:focus-within {
+      .table-view-cell-circle-button {
+        opacity: 1;
       }
     }
-    &-pinned-left {
-      &-header {
-        position: relative;
-      }
+  }
+  .table-view-body-cell:not(.table-view-active) {
+    contain: strict;
+  }
+  .table-view-plain {
+    padding: 1px 6px 0;
+    line-height: 26px;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    cursor: text;
+    > .element-value {
+      display: block;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
-    &-body-viewport {
-      width: 100%;
+  }
+  .table-view-parent-id {
+    border-right: 3px solid var(--compass-table-border);
+  }
+  .table-view-active {
+    overflow: visible;
+    z-index: 4 !important;
+  }
+  .table-view-footer {
+    position: sticky;
+    left: 0;
+    background: var(--compass-table-background);
+    border-bottom: var(--compass-table-full-width-row-size) solid
+      var(--compass-table-full-width-row-border);
+  }
+  &-compact {
+    .table-view-wrapper {
+      padding-bottom: 4px;
+    }
+    .table-view-row-actions {
+      height: 24px;
+    }
+    .table-view-plain,
+    .table-view-cell,
+    .table-view-cell-is-empty {
+      line-height: 24px;
     }
   }
   .table-view-row-actions {
@@ -214,9 +228,10 @@
     &-panel {
       display: flex;
       justify-content: center;
+      visibility: hidden;
       width: 100%;
-      background: var(--compass-ag-grid-background);
-      border-bottom: 0.5px solid var(--compass-ag-grid-border);
+      background: var(--compass-table-background);
+      border-bottom: 0.5px solid var(--compass-table-border);
       padding: 0 8px;
     }
   }
@@ -239,8 +254,8 @@
       height: 20px;
       border: none;
       border-radius: 50%;
-      background: var(--compass-ag-grid-background);
-      box-shadow: 0 2px 5px 0 var(--compass-ag-grid-shadow);
+      background: var(--compass-table-background);
+      box-shadow: 0 2px 5px 0 var(--compass-table-shadow);
       cursor: pointer;
 
       &-undo {
@@ -274,7 +289,7 @@
     }
 
     &-is-empty {
-      background-color: var(--compass-ag-grid-empty-cell-background);
+      background-color: var(--compass-table-empty-cell-background);
       line-height: 26px;
       margin: 1px;
       padding-left: 5px;
@@ -282,13 +297,7 @@
     }
 
     &-is-uneditable {
-      background: var(--compass-ag-grid-background);
-    }
-
-    &:hover {
-      .table-view-cell-circle-button {
-        opacity: 1;
-      }
+      background: var(--compass-table-background);
     }
 
     &-is-deleted,
@@ -310,40 +319,33 @@
         min-height: 24px;
         z-index: 1;
       }
-
-      &:hover {
-        .table-view-cell-circle-button {
-          opacity: 1;
-        }
-      }
     }
 
     &-is-deleted {
-      background-color: var(--compass-ag-grid-deleted-cell-background);
-      border: 1px solid var(--compass-ag-grid-deleted-cell-border);
+      background-color: var(--compass-table-deleted-cell-background);
+      border: 1px solid var(--compass-table-deleted-cell-border);
     }
 
     &-is-edited {
-      background-color: var(--compass-ag-grid-edited-cell-background);
-      border: 1px solid var(--compass-ag-grid-edited-cell-border);
+      background-color: var(--compass-table-edited-cell-background);
+      border: 1px solid var(--compass-table-edited-cell-border);
     }
 
     &-is-added {
-      background-color: var(--compass-ag-grid-added-cell-background);
-      border: 1px solid var(--compass-ag-grid-added-cell-border);
+      background-color: var(--compass-table-added-cell-background);
+      border: 1px solid var(--compass-table-added-cell-border);
     }
 
     &-is-invalid {
-      background-color: var(--compass-ag-grid-invalid-cell-background);
-      border: 1px solid var(--compass-ag-grid-invalid-cell-border);
+      background-color: var(--compass-table-invalid-cell-background);
+      border: 1px solid var(--compass-table-invalid-cell-border);
     }
 
     &-row-number {
       display: flex;
       align-items: center;
       justify-content: center;
-      color: var(--compass-ag-grid-row-number-text);
-      height: 27px;
+      height: 100%;
     }
 
     &-header {
@@ -351,21 +353,10 @@
       white-space: nowrap;
       overflow: hidden;
       text-align: left;
-      border-right: 0.5px solid var(--compass-ag-grid-border);
       user-select: none;
 
-      & > * {
-        user-select: none;
-      }
-
-      &-icon {
-        float: right;
-        line-height: 25px;
-        margin-right: 5px;
-      }
-
       &-subtable-objectid {
-        border-right: 3px solid var(--compass-ag-grid-header-border);
+        border-right: 3px solid var(--compass-table-header-border);
         position: relative;
       }
     }
@@ -378,10 +369,10 @@
     justify-content: center;
     align-items: center;
     height: 32px;
-    background: var(--compass-ag-grid-cell-editor-background);
-    border: 1px solid var(--compass-ag-grid-cell-editor-border);
+    background: var(--compass-table-cell-editor-background);
+    border: 1px solid var(--compass-table-cell-editor-border);
     border-radius: 2px;
-    box-shadow: 0 2px 6px 0 var(--compass-ag-grid-shadow);
+    box-shadow: 0 2px 6px 0 var(--compass-table-shadow);
     outline: 0;
     padding: 1px 5px;
     margin-top: -2px;

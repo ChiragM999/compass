@@ -10,3 +10,8 @@ declare module '*.less' {
 declare module '*.css' {
   export default undefined;
 }
+
+declare module 'reflux-core/lib/Keep' {
+  export const createdStores: unknown[];
+  export const createdActions: unknown[];
+}

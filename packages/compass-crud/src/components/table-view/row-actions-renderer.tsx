@@ -1,90 +1,55 @@
-import React, { useCallback, useMemo } from 'react';
+import React from 'react';
 import type { ItemAction } from '@mongodb-js/compass-components';
 import { ItemActionGroup } from '@mongodb-js/compass-components';
+import type { DocumentTableCommands, Entry } from './table-contract';
 
 type RowActionsRendererProps = {
-  api?: any;
-  value?: any;
-  node?: any;
-  context?: any;
-  data?: any;
-  nested?: boolean;
-  isEditable: boolean;
-  copyToClipboard: (data: any) => void;
+  entry: Extract<Entry, { kind: 'document' }>;
+  commands: DocumentTableCommands;
 };
 
 type RowAction = 'edit' | 'remove' | 'clone' | 'copy';
 
-const RowActionsRenderer: React.FunctionComponent<RowActionsRendererProps> = ({
-  context,
-  copyToClipboard,
-  node,
-  data,
-  nested,
-  value,
-  isEditable,
-}) => {
-  const rowActions: ItemAction<RowAction>[] = useMemo(() => {
-    const edit: ItemAction<RowAction> = {
-      action: 'edit',
-      label: 'Edit Document',
-      icon: 'Edit',
-    };
+const edit: ItemAction<RowAction>[] = [
+  { action: 'edit', label: 'Edit Document', icon: 'Edit' },
+];
+const all: ItemAction<RowAction>[] = [
+  ...edit,
+  { action: 'copy', label: 'Copy Document', icon: 'Copy' },
+  { action: 'clone', label: 'Clone Document', icon: 'Clone' },
+  { action: 'remove', label: 'Delete Document', icon: 'Trash' },
+];
 
-    if (nested) {
-      return [edit];
+export default function RowActionsRenderer({
+  entry,
+  commands,
+}: RowActionsRendererProps) {
+  'use no memo';
+  const { uuid } = entry.doc;
+  const allowed = commands.rowActions(uuid);
+  if (!allowed) return null;
+  const onAction = (action: RowAction) => {
+    switch (action) {
+      case 'edit':
+        return commands.openFooter(uuid, 'editing');
+      case 'remove':
+        return commands.openFooter(uuid, 'deleting');
+      case 'clone':
+        return commands.clone(uuid);
+      case 'copy':
+        return commands.copy(uuid);
     }
-
-    return [
-      edit,
-      { action: 'copy', label: 'Copy Document', icon: 'Copy' },
-      { action: 'clone', label: 'Clone Document', icon: 'Clone' },
-      { action: 'remove', label: 'Delete Document', icon: 'Trash' },
-    ];
-  }, [nested]);
-
-  const onAction = useCallback(
-    (action: RowAction) => {
-      switch (action) {
-        case 'edit':
-          context.addFooter(node, data, 'editing');
-          break;
-        case 'remove':
-          context.addFooter(node, data, 'deleting');
-          break;
-        case 'clone':
-          context.handleClone(data);
-          break;
-        case 'copy':
-          copyToClipboard(data.hadronDocument);
-          break;
-        default:
-          break;
-      }
-    },
-    [copyToClipboard, context, data, node]
-  );
-
-  if (
-    value?.state === 'editing' ||
-    value?.state === 'deleting' ||
-    !isEditable
-  ) {
-    return null;
-  }
-
+  };
   return (
     <div className="table-view-row-actions">
       <div className="table-view-row-actions-panel">
         <ItemActionGroup<RowAction>
           data-testid="table-view-row-actions"
-          actions={rowActions}
+          actions={allowed === 'all' ? all : edit}
           onAction={onAction}
           iconSize="xsmall"
-        ></ItemActionGroup>
+        />
       </div>
     </div>
   );
-};
-
-export default RowActionsRenderer;
+}

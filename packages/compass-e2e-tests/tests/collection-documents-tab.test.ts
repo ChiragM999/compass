@@ -32,6 +32,14 @@ import { allowServerWarnings } from '../helpers/test-runner-global-fixtures.ts';
 
 const { expect } = chai;
 
+function firstTableRow(browser: CompassBrowser) {
+  const selector = `${Selectors.DocumentTableContainer} [data-testid="document-table-grid"] [data-testid="document-table-row"][data-document-index="0"]`;
+  // Background collection tabs can stay mounted with the same document indexes.
+  return browser.waitUntil(() =>
+    browser.$$(selector).find((row) => row.isDisplayed())
+  );
+}
+
 interface RecentQuery {
   [key: string]: string;
 }
@@ -666,18 +674,18 @@ FindIterable<Document> result = collection.find(filter)
     await browser.runFindOperation('Documents', '{ i: 33 }');
     await browser.clickVisible(Selectors.SelectTableView);
 
-    const document = browser.$('.ag-grid-scrolling-container .ag-row-first');
-    expect(await document.$('[col-id="_id"]').getText()).to.match(
+    const document = await firstTableRow(browser);
+    expect(await document.$('[data-field="_id"]').getText()).to.match(
       /^ObjectId\('[a-f0-9]{24}('\))?$/ // ') now gets cut off. sometimes.
     );
-    expect(await document.$('[col-id="i"]').getText()).to.equal('33');
-    expect(await document.$('[col-id="j"]').getText()).to.equal('0');
+    expect(await document.$('[data-field="i"]').getText()).to.equal('33');
+    expect(await document.$('[data-field="j"]').getText()).to.equal('0');
 
-    const value = document.$('[col-id="j"] .element-value');
+    const value = document.$('[data-field="j"] .element-value');
     await value.doubleClick();
 
     const input = document.$(
-      '[col-id="j"] [data-testid="table-view-cell-editor-value-input"]'
+      '[data-field="j"] [data-testid="table-view-cell-editor-value-input"]'
     );
     await browser.setValueVisible(input, '-100');
 
@@ -691,11 +699,13 @@ FindIterable<Document> result = collection.find(filter)
     await browser.runFindOperation('Documents', '{ i: 33 }');
     await browser.clickVisible(Selectors.SelectTableView);
 
-    const modifiedDocument = browser.$(
-      '.ag-grid-scrolling-container .ag-row-first'
+    const modifiedDocument = await firstTableRow(browser);
+    expect(await modifiedDocument.$('[data-field="i"]').getText()).to.equal(
+      '33'
     );
-    expect(await modifiedDocument.$('[col-id="i"]').getText()).to.equal('33');
-    expect(await modifiedDocument.$('[col-id="j"]').getText()).to.equal('-100');
+    expect(await modifiedDocument.$('[data-field="j"]').getText()).to.equal(
+      '-100'
+    );
   });
 
   it('can copy a document from the contextual toolbar', async function () {
@@ -1046,13 +1056,11 @@ FindIterable<Document> result = collection.find(filter)
         await browser.clickVisible(Selectors.SelectTableView);
         await browser.$(Selectors.DocumentTableContainer).waitForDisplayed();
 
-        const document = browser.$(
-          '.ag-grid-scrolling-container .ag-row-first'
-        );
+        const document = await firstTableRow(browser);
         await document.waitForDisplayed();
 
         // enter edit mode
-        const value = document.$('[col-id="phone"] .element-value');
+        const value = document.$('[data-field="phone"] .element-value');
         await value.doubleClick();
 
         // remove the required field

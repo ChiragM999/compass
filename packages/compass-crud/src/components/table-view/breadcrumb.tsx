@@ -8,78 +8,53 @@ const ICON_TYPE: Partial<Record<TableHeaderType, string>> = {
   Object: '{ }',
 };
 
-export type BreadcrumbComponentProps = {
+type BreadcrumbComponentProps = {
   collection: string;
   pathChanged: (path: (string | number)[], types: TableHeaderType[]) => void;
   path: (string | number)[];
   types: TableHeaderType[];
 };
 
-class BreadcrumbComponent extends React.PureComponent<BreadcrumbComponentProps> {
-  constructor(props: BreadcrumbComponentProps) {
-    super(props);
-    this.onTabClicked = this.onTabClicked.bind(this);
-  }
-
-  onTabClicked(index: number) {
-    this.props.pathChanged(
-      this.props.path.slice(0, index + 1),
-      this.props.types.slice(0, index + 1)
-    );
-  }
-
-  onHomeClicked() {
-    this.props.pathChanged([], []);
-  }
-
-  getPathClassName(i: number) {
-    if (i === this.props.path.length - 1) {
-      return `${BEM_BASE}-tab ${BEM_BASE}-tab-active`;
-    }
-    return `${BEM_BASE}-tab`;
-  }
-
-  render() {
-    return (
-      <div className={`${BEM_BASE}-container`}>
-        <button
-          type="button"
-          onClick={this.onHomeClicked.bind(this)}
-          className={`${BEM_BASE}-tab`}
-        >
-          <Icon
-            glyph="Home"
-            size="xsmall"
-            className={`${BEM_BASE}-home-icon`}
-          ></Icon>
-          {this.props.collection}
-        </button>
-        {this.props.path.map((name, i) => {
-          let displayName = '';
-          if (typeof name === 'number' && i > 0) {
-            displayName = String(this.props.path[i - 1]) + '.';
-          }
-          displayName = displayName.concat(String(name));
-          return (
-            <button
-              type="button"
-              key={i}
-              onClick={() => this.onTabClicked(i)}
-              className={this.getPathClassName(i)}
-            >
-              {displayName} {ICON_TYPE[this.props.types[i]]}
-            </button>
-          );
-        })}
-      </div>
-    );
-  }
-
-  static defaultPropTypes = {
-    collection: '',
-  };
-
-  static displayName = 'BreadcrumbComponent';
+export default function BreadcrumbComponent({
+  collection,
+  pathChanged,
+  path,
+  types,
+}: BreadcrumbComponentProps) {
+  return (
+    <div className={`${BEM_BASE}-container`}>
+      <button
+        type="button"
+        onClick={() => pathChanged([], [])}
+        className={`${BEM_BASE}-tab`}
+      >
+        <Icon glyph="Home" size="xsmall" className={`${BEM_BASE}-home-icon`} />
+        {collection}
+      </button>
+      {path.map((name, i) => {
+        const active = i === path.length - 1;
+        const label =
+          typeof name === 'number' && i > 0
+            ? `${path[i - 1]}.${name}`
+            : String(name);
+        return (
+          <button
+            type="button"
+            key={i}
+            onClick={() =>
+              pathChanged(path.slice(0, i + 1), types.slice(0, i + 1))
+            }
+            aria-current={active ? 'location' : undefined}
+            className={
+              active
+                ? `${BEM_BASE}-tab ${BEM_BASE}-tab-active`
+                : `${BEM_BASE}-tab`
+            }
+          >
+            {label} {ICON_TYPE[types[i]]}
+          </button>
+        );
+      })}
+    </div>
+  );
 }
-
-export default BreadcrumbComponent;

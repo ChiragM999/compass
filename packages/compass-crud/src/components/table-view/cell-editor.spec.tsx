@@ -1,732 +1,348 @@
 import React from 'react';
 import { expect } from 'chai';
 import { ObjectId } from 'bson';
+import HadronDocument from '@mongodb-js/hadron-document';
 import {
-  render,
   screen,
-  cleanup,
+  render,
   userEvent,
+  fireEvent,
   within,
 } from '@mongodb-js/testing-library-compass';
-
 import {
-  getNode,
-  getApi,
-  getColumn,
-  getActions,
-  getContext,
-  notCalledExcept,
-  cellEditorParams,
-} from '../../../test/aggrid-helper';
-
+  cell,
+  editCell,
+  expectOnlyActions,
+  getCellProps,
+  renderTable,
+  useTableViewport,
+} from '../../../test/document-table-helper';
 import CellEditor from './cell-editor';
 
+function edit(
+  doc = new HadronDocument({ _id: '1', field1: 'value' }),
+  key = 'field1',
+  path: string[] = [],
+  others: HadronDocument[] = []
+) {
+  const view = renderTable([doc, ...others], path);
+  editCell(0, key);
+  return { ...view, doc };
+}
+
+function addField() {
+  const view = edit(
+    new HadronDocument({ _id: '1', field1: 'value', fieldname: 'original' })
+  );
+  userEvent.click(button('Add field'));
+  userEvent.click(screen.getByTestId('add-field-after'));
+  return view;
+}
+
+function editEmpty(...values: unknown[]) {
+  return edit(
+    new HadronDocument({ _id: '1' }),
+    'field1',
+    [],
+    values.map(
+      (field1, i) => new HadronDocument({ _id: String(i + 2), field1 })
+    )
+  );
+}
+
+function input(name = 'Value') {
+  return screen.getByRole<HTMLInputElement>('textbox', { name });
+}
+
+function button(name: string | RegExp) {
+  return screen.getByRole('button', { name });
+}
+
+function finish(target: HTMLElement, key = 'Enter') {
+  fireEvent.keyDown(target, { key, keyCode: key === 'Enter' ? 13 : 27 });
+  expect(screen.queryByTestId('table-view-cell-editor-value-input')).not.to
+    .exist;
+  expect(screen.queryByRole('textbox', { name: 'Field Name' })).not.to.exist;
+}
+
+function expectNoButtons(...names: string[]) {
+  for (const name of names)
+    expect(screen.queryByRole('button', { name })).not.to.exist;
+}
+
 describe('<CellEditor />', function () {
-  afterEach(cleanup);
+  useTableViewport();
 
   describe('#render', function () {
-    const api = getApi();
-    const column = getColumn('field1', {
-      headerName: 'field1',
-      headerComponentParams: { bsonType: 'String' },
-    });
-    const actions = getActions();
-    const context = getContext([]);
-
     describe('editable element', function () {
       it('renders the input field and type dropdown', function () {
-        const rowNode = getNode({ field1: 'value' });
-        const value = rowNode.data.hadronDocument.get('field1')!;
-        const { container } = render(
-          <CellEditor
-            {...cellEditorParams}
-            api={api}
-            column={column}
-            node={rowNode}
-            value={value}
-            removeColumn={actions.removeColumn}
-            renameColumn={actions.renameColumn}
-            elementAdded={actions.elementAdded}
-            elementRemoved={actions.elementRemoved}
-            elementTypeChanged={actions.elementTypeChanged}
-            elementMarkRemoved={actions.elementMarkRemoved}
-            drillDown={actions.drillDown}
-            addColumn={actions.addColumn}
-            timezone="UTC"
-            context={context}
-          />
-        );
+        const { container } = edit();
         expect(container.querySelector('.table-view-cell-editor')).to.exist;
         expect(
           container.querySelector('.editable-element-value-wrapper-is-string')
         ).to.exist;
-        expect(container.querySelector('.table-view-cell-editor-types')).to
-          .exist;
+        expect(input().value).to.equal('value');
+        expect(button(/Field type/).textContent).to.include('String');
       });
 
       it('renders the add field and remove field buttons', function () {
-        const rowNode = getNode({ field1: 'value' });
-        const value = rowNode.data.hadronDocument.get('field1')!;
-        render(
-          <CellEditor
-            {...cellEditorParams}
-            api={api}
-            column={column}
-            node={rowNode}
-            value={value}
-            removeColumn={actions.removeColumn}
-            renameColumn={actions.renameColumn}
-            elementAdded={actions.elementAdded}
-            elementRemoved={actions.elementRemoved}
-            elementTypeChanged={actions.elementTypeChanged}
-            elementMarkRemoved={actions.elementMarkRemoved}
-            drillDown={actions.drillDown}
-            addColumn={actions.addColumn}
-            timezone="UTC"
-            context={context}
-          />
-        );
-        // Add field button exists
-        expect(screen.getByRole('button', { name: 'Add field' })).to.exist;
-        // Remove field button exists
-        expect(screen.getByRole('button', { name: 'Remove field' })).to.exist;
-        // Does not render field name input or expand button for simple element
-        expect(screen.queryByRole('textbox', { name: 'Field Name' })).to.not
+        edit();
+        expect(button('Add field')).to.exist;
+        expect(button('Remove field')).to.exist;
+        expect(screen.queryByRole('textbox', { name: 'Field Name' })).not.to
           .exist;
-        expect(screen.queryByRole('button', { name: 'Expand field' })).to.not
-          .exist;
+        expectNoButtons('Expand field');
       });
     });
 
     describe('newly added element', function () {
       it('renders fieldname input, value input, and type dropdown', function () {
-        const rowNode = getNode({});
-        rowNode.data.hadronDocument.insertEnd('$new', '');
-        const value = rowNode.data.hadronDocument.get('$new')!;
-        const { container } = render(
-          <CellEditor
-            {...cellEditorParams}
-            api={api}
-            column={column}
-            node={rowNode}
-            value={value}
-            removeColumn={actions.removeColumn}
-            renameColumn={actions.renameColumn}
-            elementAdded={actions.elementAdded}
-            elementRemoved={actions.elementRemoved}
-            elementTypeChanged={actions.elementTypeChanged}
-            elementMarkRemoved={actions.elementMarkRemoved}
-            drillDown={actions.drillDown}
-            addColumn={actions.addColumn}
-            timezone="UTC"
-            context={context}
-          />
-        );
-        expect(screen.getByRole('textbox', { name: 'Field Name' })).to.exist;
-        expect(screen.getByRole('textbox', { name: 'Value' })).to.exist;
-        expect(container.querySelector('.table-view-cell-editor-input-types'))
-          .to.exist;
-        // Does not render add/remove/expand buttons for newly added element
-        expect(screen.queryByRole('button', { name: 'Add field' })).to.not
-          .exist;
-        expect(screen.queryByRole('button', { name: 'Remove field' })).to.not
-          .exist;
-        expect(screen.queryByRole('button', { name: 'Expand field' })).to.not
-          .exist;
+        addField();
+        expect(input('Field Name')).to.exist;
+        expect(input()).to.exist;
+        expect(button(/Field type/)).to.exist;
+        expectNoButtons('Add field', 'Remove field', 'Expand field');
       });
     });
 
     describe('empty element', function () {
       it('renders input field, type dropdown, and add button', function () {
-        const rowNode = getNode({});
-        const value = undefined;
-        const { container } = render(
-          <CellEditor
-            {...cellEditorParams}
-            api={api}
-            column={column}
-            node={rowNode}
-            value={value}
-            removeColumn={actions.removeColumn}
-            renameColumn={actions.renameColumn}
-            elementAdded={actions.elementAdded}
-            elementRemoved={actions.elementRemoved}
-            elementTypeChanged={actions.elementTypeChanged}
-            elementMarkRemoved={actions.elementMarkRemoved}
-            drillDown={actions.drillDown}
-            addColumn={actions.addColumn}
-            timezone="UTC"
-            context={context}
-          />
-        );
-        expect(screen.getByRole('textbox', { name: 'Value' })).to.exist;
-        expect(container.querySelector('.table-view-cell-editor-input-types'))
-          .to.exist;
-        expect(screen.getByRole('button', { name: 'Add field' })).to.exist;
-        // Does not render trash, fieldname input, or expand for empty element
-        expect(screen.queryByRole('button', { name: 'Remove field' })).to.not
-          .exist;
-        expect(screen.queryByRole('textbox', { name: 'Field Name' })).to.not
-          .exist;
-        expect(screen.queryByRole('button', { name: 'Expand field' })).to.not
+        editEmpty('value');
+        expect(input()).to.exist;
+        expect(button(/Field type/)).to.exist;
+        expect(button('Add field')).to.exist;
+        expectNoButtons('Remove field', 'Expand field');
+        expect(screen.queryByRole('textbox', { name: 'Field Name' })).not.to
           .exist;
       });
     });
 
     describe('expandable element', function () {
       it('renders type dropdown, expand, add, and remove buttons', function () {
-        const rowNode = getNode({ field1: { subfield1: 'value' } });
-        const value = rowNode.data.hadronDocument.get('field1')!;
-        const { container } = render(
-          <CellEditor
-            {...cellEditorParams}
-            api={api}
-            column={column}
-            node={rowNode}
-            value={value}
-            removeColumn={actions.removeColumn}
-            renameColumn={actions.renameColumn}
-            elementAdded={actions.elementAdded}
-            elementRemoved={actions.elementRemoved}
-            elementTypeChanged={actions.elementTypeChanged}
-            elementMarkRemoved={actions.elementMarkRemoved}
-            drillDown={actions.drillDown}
-            addColumn={actions.addColumn}
-            timezone="UTC"
-            context={context}
-          />
-        );
-        expect(container.querySelector('.table-view-cell-editor-input-types'))
-          .to.exist;
-        expect(screen.getByRole('button', { name: 'Expand field' })).to.exist;
-        expect(screen.getByRole('button', { name: 'Add field' })).to.exist;
-        expect(screen.getByRole('button', { name: 'Remove field' })).to.exist;
-        // Does not render input or fieldname input for expandable element
-        expect(screen.queryByRole('textbox', { name: 'Value' })).to.not.exist;
-        expect(screen.queryByRole('textbox', { name: 'Field Name' })).to.not
+        edit(new HadronDocument({ _id: '1', field1: { subfield1: 'value' } }));
+        expect(button(/Field type/)).to.exist;
+        expect(button('Expand field')).to.exist;
+        expect(button('Add field')).to.exist;
+        expect(button('Remove field')).to.exist;
+        expect(screen.queryByRole('textbox', { name: 'Value' })).not.to.exist;
+        expect(screen.queryByRole('textbox', { name: 'Field Name' })).not.to
           .exist;
       });
     });
 
     describe('ObjectId', function () {
       it('top-level _id renders add field button only', function () {
-        const rowNode = getNode({ field1: { _id: new ObjectId() } });
-        const value = rowNode.data.hadronDocument.get('_id')!;
-        const { container } = render(
-          <CellEditor
-            {...cellEditorParams}
-            api={api}
-            column={column}
-            node={rowNode}
-            value={value}
-            removeColumn={actions.removeColumn}
-            renameColumn={actions.renameColumn}
-            elementAdded={actions.elementAdded}
-            elementRemoved={actions.elementRemoved}
-            elementTypeChanged={actions.elementTypeChanged}
-            elementMarkRemoved={actions.elementMarkRemoved}
-            drillDown={actions.drillDown}
-            addColumn={actions.addColumn}
-            timezone="UTC"
-            context={context}
-          />
-        );
-        expect(screen.getByRole('button', { name: 'Add field' })).to.exist;
-        // Does not render other options for top-level _id
-        expect(container.querySelector('.table-view-cell-editor-input-types'))
-          .to.not.exist;
-        expect(screen.queryByRole('textbox', { name: 'Value' })).to.not.exist;
-        expect(screen.queryByRole('textbox', { name: 'Field Name' })).to.not
+        edit(new HadronDocument({ _id: new ObjectId() }), '_id');
+        expect(button('Add field')).to.exist;
+        expect(screen.queryByRole('button', { name: /Field type/ })).not.to
           .exist;
-        expect(screen.queryByRole('button', { name: 'Remove field' })).to.not
+        expect(screen.queryByRole('textbox', { name: 'Value' })).not.to.exist;
+        expect(screen.queryByRole('textbox', { name: 'Field Name' })).not.to
           .exist;
-        expect(screen.queryByRole('button', { name: 'Expand field' })).to.not
-          .exist;
+        expectNoButtons('Remove field', 'Expand field');
       });
 
       it('sub-level _id renders type dropdown, add, remove buttons', function () {
-        const rowNode = getNode({ field1: { _id: new ObjectId() } });
-        const value = rowNode.data.hadronDocument.getChild(['field1', '_id'])!;
-        const subContext = getContext(['field1']);
-        const { container } = render(
-          <CellEditor
-            {...cellEditorParams}
-            api={api}
-            column={column}
-            node={rowNode}
-            value={value}
-            removeColumn={actions.removeColumn}
-            renameColumn={actions.renameColumn}
-            elementAdded={actions.elementAdded}
-            elementRemoved={actions.elementRemoved}
-            elementTypeChanged={actions.elementTypeChanged}
-            elementMarkRemoved={actions.elementMarkRemoved}
-            drillDown={actions.drillDown}
-            addColumn={actions.addColumn}
-            timezone="UTC"
-            context={subContext}
-          />
+        edit(
+          new HadronDocument({ _id: '1', field1: { _id: new ObjectId() } }),
+          '_id',
+          ['field1']
         );
-        expect(container.querySelector('.table-view-cell-editor-input-types'))
-          .to.exist;
-        expect(screen.getByRole('button', { name: 'Add field' })).to.exist;
-        expect(screen.getByRole('button', { name: 'Remove field' })).to.exist;
-        // Sub-level _id allows value editing and shows value input
-        expect(screen.getByRole('textbox', { name: 'Value' })).to.exist;
-        // Does not render fieldname input or expand for sub-level _id
-        expect(screen.queryByRole('textbox', { name: 'Field Name' })).to.not
+        expect(button(/Field type/)).to.exist;
+        expect(button('Add field')).to.exist;
+        expect(button('Remove field')).to.exist;
+        expect(input()).to.exist;
+        expect(screen.queryByRole('textbox', { name: 'Field Name' })).not.to
           .exist;
-        expect(screen.queryByRole('button', { name: 'Expand field' })).to.not
-          .exist;
+        expectNoButtons('Expand field');
       });
     });
   });
 
   describe('#actions', function () {
     describe('editable element', function () {
-      const context = getContext([]);
-      const column = getColumn('field1', {
-        headerName: 'field1',
-        headerComponentParams: { bsonType: 'String' },
+      it('handle edit - updates hadronElement and calls API on change', function () {
+        const { doc } = edit();
+        const value = input();
+        userEvent.clear(value);
+        userEvent.type(value, 'new input');
+        expect(value.value).to.equal('new input');
+        expect(doc.get('field1')?.currentValue).to.equal('new input');
+        finish(value, 'Escape');
+        expect(within(cell(0, 'field1')).getByText('new input')).to.exist;
       });
 
-      it('handle edit - updates hadronElement and calls API on change', function () {
-        const api = getApi();
-        const actions = getActions();
-        const rowNode = getNode({ field1: 'value' });
-        const value = rowNode.data.hadronDocument.get('field1')!;
-
-        render(
-          <CellEditor
-            {...cellEditorParams}
-            api={api}
-            node={rowNode}
-            column={column}
-            value={value}
-            removeColumn={actions.removeColumn}
-            renameColumn={actions.renameColumn}
-            elementAdded={actions.elementAdded}
-            elementRemoved={actions.elementRemoved}
-            elementTypeChanged={actions.elementTypeChanged}
-            elementMarkRemoved={actions.elementMarkRemoved}
-            drillDown={actions.drillDown}
-            addColumn={actions.addColumn}
-            timezone="UTC"
-            context={context}
-          />
+      it('routes paste to the active editor and finishes once on Enter', function () {
+        const props = getCellProps(
+          new HadronDocument({ _id: '1', field1: 'value' })
         );
-
-        const input = screen.getByRole<HTMLInputElement>('textbox', {
-          name: 'Value',
+        const address = {
+          uuid: props.entry.doc.uuid,
+          columnId: props.field.id,
+        };
+        props.commands.editor.returns({
+          value: 'value',
+          fieldName: 'field1',
+          wasEmpty: false,
         });
-        expect(input).to.exist;
-        userEvent.clear(input);
-        userEvent.type(input, 'new input');
-        expect(input.value).to.equal('new input');
-        // The element is updated when value changes
-        expect(value.currentValue).to.equal('new input');
+        render(<CellEditor {...props} active editing />);
+        const target = input();
+        fireEvent.paste(target);
+        fireEvent.change(target, { target: { value: '{broken}' } });
+        expect(props.commands.change).to.have.been.calledOnceWithExactly(
+          address,
+          '{broken}',
+          true
+        );
+        fireEvent.change(target, { target: { value: 'next' } });
+        expect(props.commands.change.secondCall.args).to.deep.equal([
+          address,
+          'next',
+          false,
+        ]);
+        fireEvent.keyDown(target, { key: 'Enter', keyCode: 13 });
+        expect(props.commands.finish).to.have.been.calledOnce;
+      });
+
+      it('falls back to text when pasted JSON is invalid', function () {
+        const { doc } = edit();
+        const target = input();
+        fireEvent.paste(target);
+        fireEvent.change(target, { target: { value: '{broken}' } });
+        finish(target);
+        expect(doc.get('field1')?.currentValue).to.equal('{broken}');
+        expect(cell(0, 'field1').textContent).to.contain('{broken}');
       });
 
       describe('handle type change', function () {
         it('when valid - updates the hadronElement type', function () {
-          const api = getApi();
-          const actions = getActions();
-          const rowNode = getNode({ field1: '100' });
-          const value = rowNode.data.hadronDocument.get('field1')!;
-
-          render(
-            <CellEditor
-              {...cellEditorParams}
-              api={api}
-              node={rowNode}
-              column={column}
-              value={value}
-              removeColumn={actions.removeColumn}
-              renameColumn={actions.renameColumn}
-              elementAdded={actions.elementAdded}
-              elementRemoved={actions.elementRemoved}
-              elementTypeChanged={actions.elementTypeChanged}
-              elementMarkRemoved={actions.elementMarkRemoved}
-              drillDown={actions.drillDown}
-              addColumn={actions.addColumn}
-              timezone="UTC"
-              context={context}
-            />
+          const { doc, actions } = edit(
+            new HadronDocument({ _id: '1', field1: '100' })
           );
-
-          // Initial type is String
-          expect(value.currentType).to.equal('String');
-
-          // Click on the type dropdown select button
-          const selectButton = screen.getByRole('button', {
-            name: /Field type/,
-          });
-          expect(selectButton).to.exist;
-          userEvent.click(selectButton);
-
-          // Get the listbox menu that appears
-          const menuId = selectButton.getAttribute('aria-controls');
-          const listbox = document.querySelector(
-            `[id="${menuId}"][role="listbox"]`
-          ) as HTMLElement;
-          expect(listbox).to.exist;
-
-          // Click on Int32 option to change the type
-          const int32Option = within(listbox).getByText('Int32');
-          userEvent.click(int32Option);
-
-          // Verify the type was changed on the element
-          expect(value.currentType).to.equal('Int32');
-          // Int32 wraps value in an object, so check valueOf()
-          expect(value.currentValue!.valueOf()).to.equal(100);
+          const value = doc.get('field1');
+          expect(value?.currentType).to.equal('String');
+          const select = button(/Field type/);
+          userEvent.click(select);
+          const listbox = screen.getByRole('listbox');
+          expect(listbox.id).to.equal(select.getAttribute('aria-controls'));
+          userEvent.click(within(listbox).getByText('Int32'));
+          expect(value?.currentType).to.equal('Int32');
+          expect(value?.currentValue?.valueOf()).to.equal(100);
+          finish(input());
+          expect(actions.elementTypeChanged).to.have.been.calledOnceWithExactly(
+            'field1',
+            'Int32',
+            doc.uuid
+          );
         });
       });
 
       it('handle remove - clicking trash button marks element as removed', function () {
-        const api = getApi();
-        const actions = getActions();
-        const rowNode = getNode({ field1: 'value' });
-        const value = rowNode.data.hadronDocument.get('field1')!;
-
-        render(
-          <CellEditor
-            {...cellEditorParams}
-            api={api}
-            node={rowNode}
-            column={column}
-            value={value}
-            removeColumn={actions.removeColumn}
-            renameColumn={actions.renameColumn}
-            elementAdded={actions.elementAdded}
-            elementRemoved={actions.elementRemoved}
-            elementTypeChanged={actions.elementTypeChanged}
-            elementMarkRemoved={actions.elementMarkRemoved}
-            drillDown={actions.drillDown}
-            addColumn={actions.addColumn}
-            timezone="UTC"
-            context={context}
-          />
+        const { doc, actions } = edit();
+        userEvent.click(button('Remove field'));
+        expect(doc.get('field1')?.isRemoved()).to.equal(true);
+        expect(actions.elementMarkRemoved).to.have.been.calledOnceWithExactly(
+          'field1',
+          doc.uuid
         );
-
-        const trashButton = screen.getByRole('button', {
-          name: 'Remove field',
-        });
-        expect(trashButton).to.exist;
-        userEvent.click(trashButton);
-
-        // Element is marked as removed
-        expect(value.isRemoved()).to.equal(true);
-        // elementMarkRemoved action is called
-        expect(actions.elementMarkRemoved.callCount).to.equal(1);
-        // stopEditing is called
-        expect(api.stopEditing.callCount).to.equal(1);
+        expect(screen.queryByRole('textbox', { name: 'Value' })).not.to.exist;
+        expect(screen.getByText('Deleted field')).to.exist;
       });
 
       it('handle remove - for added element, calls elementRemoved', function () {
-        const api = getApi();
-        const actions = getActions();
-        const rowNode = getNode({});
-        rowNode.data.hadronDocument.insertEnd('field1', 'value');
-        const value = rowNode.data.hadronDocument.get('field1')!;
-
-        render(
-          <CellEditor
-            {...cellEditorParams}
-            api={api}
-            node={rowNode}
-            column={column}
-            value={value}
-            removeColumn={actions.removeColumn}
-            renameColumn={actions.renameColumn}
-            elementAdded={actions.elementAdded}
-            elementRemoved={actions.elementRemoved}
-            elementTypeChanged={actions.elementTypeChanged}
-            elementMarkRemoved={actions.elementMarkRemoved}
-            drillDown={actions.drillDown}
-            addColumn={actions.addColumn}
-            timezone="UTC"
-            context={context}
-          />
-        );
-
-        const trashButton = screen.getByRole('button', {
-          name: 'Remove field',
-        });
-        expect(trashButton).to.exist;
-        userEvent.click(trashButton);
-
-        // Element is marked as removed
+        const doc = new HadronDocument({ _id: '1' });
+        const value = doc.insertEnd('field1', 'value');
+        const { actions } = edit(doc);
+        userEvent.click(button('Remove field'));
         expect(value.isRemoved()).to.equal(true);
-        // elementRemoved action is called for added element
-        expect(actions.elementRemoved.callCount).to.equal(1);
-        // stopEditing is called
-        expect(api.stopEditing.callCount).to.equal(1);
+        expect(actions.elementRemoved).to.have.been.calledOnceWithExactly(
+          'field1',
+          doc.uuid,
+          false
+        );
+        expect(screen.queryByRole('textbox', { name: 'Value' })).not.to.exist;
       });
     });
 
     describe('newly added element', function () {
       it('set field name - allows typing field name', function () {
-        const api = getApi();
-        const actions = getActions();
-        const rowNode = getNode({});
-        const colId = {};
-        const column = getColumn('field1', colId);
-        const context = getContext([]);
-        rowNode.data.hadronDocument.insertEnd('$new', '');
-        const value = rowNode.data.hadronDocument.get('$new')!;
-        const editorRef = React.createRef<CellEditor>();
-
-        render(
-          <CellEditor
-            {...cellEditorParams}
-            ref={editorRef}
-            api={api}
-            node={rowNode}
-            value={value}
-            removeColumn={actions.removeColumn}
-            renameColumn={actions.renameColumn}
-            elementAdded={actions.elementAdded}
-            elementRemoved={actions.elementRemoved}
-            elementTypeChanged={actions.elementTypeChanged}
-            elementMarkRemoved={actions.elementMarkRemoved}
-            drillDown={actions.drillDown}
-            addColumn={actions.addColumn}
-            context={context}
-            column={column}
-            timezone="UTC"
-          />
-        );
-
-        const fieldInput = screen.getByRole<HTMLInputElement>('textbox', {
-          name: 'Field Name',
-        });
-        expect(fieldInput).to.exist;
+        const { actions, doc } = addField();
+        const fieldInput = input('Field Name');
         userEvent.clear(fieldInput);
-        userEvent.type(fieldInput, 'fieldname');
-        expect(fieldInput.value).to.equal('fieldname');
+        userEvent.type(fieldInput, 'newName');
+        expect(fieldInput.value).to.equal('newName');
+        finish(fieldInput);
+        expect(actions.renameColumn).to.have.been.calledOnceWithExactly(
+          '$new',
+          'newName'
+        );
+        expect(doc.get('newName')).to.exist;
+        expect(cell(0, 'newName')).to.exist;
       });
 
       it('cancels the edit when the field name duplicates an existing column', function () {
-        const actions = getActions();
-        const rowNode = getNode({});
-        const colId = {};
-        const column = getColumn('field1', colId);
-        const api = getApi([
-          {
-            getColDef: () => {
-              return { colId: 'fieldname' };
-            },
-          },
-        ]);
-        const context = getContext([]);
-        rowNode.data.hadronDocument.insertEnd('$new', '');
-        const value = rowNode.data.hadronDocument.get('$new')!;
-        const editorRef = React.createRef<CellEditor>();
-
-        render(
-          <CellEditor
-            {...cellEditorParams}
-            ref={editorRef}
-            api={api}
-            node={rowNode}
-            value={value}
-            removeColumn={actions.removeColumn}
-            renameColumn={actions.renameColumn}
-            elementAdded={actions.elementAdded}
-            elementRemoved={actions.elementRemoved}
-            elementTypeChanged={actions.elementTypeChanged}
-            elementMarkRemoved={actions.elementMarkRemoved}
-            drillDown={actions.drillDown}
-            addColumn={actions.addColumn}
-            context={context}
-            column={column}
-            timezone="UTC"
-          />
-        );
-
-        const fieldInput = screen.getByRole<HTMLInputElement>('textbox', {
-          name: 'Field Name',
-        });
-        expect(fieldInput).to.exist;
+        const { actions, doc } = addField();
+        const fieldInput = input('Field Name');
         userEvent.clear(fieldInput);
         userEvent.type(fieldInput, 'fieldname');
         expect(fieldInput.value).to.equal('fieldname');
-
-        expect(editorRef.current?.isCancelAfterEnd()).to.equal(false);
-        expect(actions.removeColumn.args).to.deep.equal([['$new']]);
-        expect(actions.renameColumn.called).to.equal(false);
+        finish(fieldInput);
+        expect(actions.removeColumn).to.have.been.calledOnceWithExactly('$new');
+        expect(actions.renameColumn).not.to.have.been.called;
+        expect(doc.get('$new')).not.to.exist;
+        expect(cell(0, 'fieldname').textContent).to.include('original');
       });
     });
 
     describe('empty element', function () {
+      function expectDefault(type: string, ...values: unknown[]) {
+        const { doc, actions } = editEmpty(...values);
+        expect(doc.get('field1')?.currentType).to.equal(type);
+        expectOnlyActions(actions);
+        finish(cell(0, 'field1'));
+        expect(doc.get('field1')).not.to.exist;
+        expect(cell(0, 'field1').textContent).to.include('No field');
+        expectOnlyActions(actions);
+      }
       it('header exists - sets initial type from header bsonType', function () {
-        const rowNode = getNode({});
-        const value = undefined;
-        const api = getApi();
-        const actions = getActions();
-        const column = getColumn('field1', {
-          headerName: 'field1',
-          headerComponentParams: { bsonType: 'Date' },
-        });
-        const context = getContext([]);
-
-        render(
-          <CellEditor
-            {...cellEditorParams}
-            api={api}
-            column={column}
-            node={rowNode}
-            value={value}
-            removeColumn={actions.removeColumn}
-            renameColumn={actions.renameColumn}
-            elementAdded={actions.elementAdded}
-            elementRemoved={actions.elementRemoved}
-            elementTypeChanged={actions.elementTypeChanged}
-            elementMarkRemoved={actions.elementMarkRemoved}
-            drillDown={actions.drillDown}
-            addColumn={actions.addColumn}
-            timezone="UTC"
-            context={context}
-          />
-        );
-
-        expect(rowNode.data.hadronDocument.get('field1')!.currentType).to.equal(
-          'Date'
-        );
-        notCalledExcept(api, []);
-        notCalledExcept(actions, []);
+        expectDefault('Date', new Date(0));
       });
-
-      it('header with mixed type - sets initial type to Undefined', function () {
-        const rowNode = getNode({});
-        const value = undefined;
-        const api = getApi();
-        const actions = getActions();
-        const column = getColumn('field1', {
-          headerName: 'field1',
-          headerComponentParams: { bsonType: 'mixed' },
-        });
-        const context = getContext([]);
-
-        render(
-          <CellEditor
-            {...cellEditorParams}
-            api={api}
-            column={column}
-            node={rowNode}
-            value={value}
-            removeColumn={actions.removeColumn}
-            renameColumn={actions.renameColumn}
-            elementAdded={actions.elementAdded}
-            elementRemoved={actions.elementRemoved}
-            elementTypeChanged={actions.elementTypeChanged}
-            elementMarkRemoved={actions.elementMarkRemoved}
-            drillDown={actions.drillDown}
-            addColumn={actions.addColumn}
-            timezone="UTC"
-            context={context}
-          />
-        );
-
-        expect(rowNode.data.hadronDocument.get('field1')!.currentType).to.equal(
-          'Undefined'
-        );
-        notCalledExcept(api, []);
-        notCalledExcept(actions, []);
+      it('header with mixed type - sets initial type to String', function () {
+        expectDefault('String', 'text', new Date(0));
       });
-
+      it('header with Undefined type - sets initial type to Undefined', function () {
+        expectDefault('Undefined', undefined);
+      });
       it('close with editing - allows typing value', function () {
-        const rowNode = getNode({});
-        const value = undefined;
-        const api = getApi();
-        const actions = getActions();
-        const column = getColumn('field1', {
-          headerName: 'field1',
-          headerComponentParams: { bsonType: 'String' },
-        });
-        const context = getContext([]);
-
-        render(
-          <CellEditor
-            {...cellEditorParams}
-            api={api}
-            column={column}
-            node={rowNode}
-            value={value}
-            removeColumn={actions.removeColumn}
-            renameColumn={actions.renameColumn}
-            elementAdded={actions.elementAdded}
-            elementRemoved={actions.elementRemoved}
-            elementTypeChanged={actions.elementTypeChanged}
-            elementMarkRemoved={actions.elementMarkRemoved}
-            drillDown={actions.drillDown}
-            addColumn={actions.addColumn}
-            timezone="UTC"
-            context={context}
-          />
+        const { doc, actions } = editEmpty('value');
+        const target = input();
+        userEvent.clear(target);
+        userEvent.type(target, 'new input');
+        expect(target.value).to.equal('new input');
+        expect(doc.get('field1')?.currentValue).to.equal('new input');
+        finish(target);
+        expect(actions.elementAdded).to.have.been.calledOnceWithExactly(
+          'field1',
+          'String',
+          doc.uuid
         );
-
-        const input = screen.getByRole<HTMLInputElement>('textbox', {
-          name: 'Value',
-        });
-        expect(input).to.exist;
-        userEvent.clear(input);
-        userEvent.type(input, 'new input');
-        expect(input.value).to.equal('new input');
-        // HadronDocument is updated with the new value
-        expect(
-          rowNode.data.hadronDocument.get('field1')!.currentValue
-        ).to.equal('new input');
+        expect(cell(0, 'field1').textContent).to.include('new input');
       });
     });
 
     describe('expandable element', function () {
-      it('clicking on expand calls drillDown action and stopEditing', function () {
-        const rowNode = getNode({ field1: { subfield1: 'value' } });
-        const value = rowNode.data.hadronDocument.get('field1')!;
-        const api = getApi();
-        const actions = getActions();
-        const column = getColumn();
-        const context = getContext([]);
-
-        render(
-          <CellEditor
-            {...cellEditorParams}
-            api={api}
-            column={column}
-            node={rowNode}
-            value={value}
-            removeColumn={actions.removeColumn}
-            renameColumn={actions.renameColumn}
-            elementAdded={actions.elementAdded}
-            elementRemoved={actions.elementRemoved}
-            elementTypeChanged={actions.elementTypeChanged}
-            elementMarkRemoved={actions.elementMarkRemoved}
-            drillDown={actions.drillDown}
-            addColumn={actions.addColumn}
-            timezone="UTC"
-            context={context}
-          />
+      it('clicking on expand calls drillDown action and finishes editing', function () {
+        const { doc, actions } = edit(
+          new HadronDocument({ _id: '1', field1: { subfield1: 'value' } })
         );
-
-        const expandButton = screen.getByRole('button', {
-          name: 'Expand field',
-        });
-        expect(expandButton).to.exist;
-        userEvent.click(expandButton);
-
-        // drillDown action is called
-        expect(actions.drillDown.callCount).to.equal(1);
-        expect(
-          actions.drillDown.alwaysCalledWithExactly(
-            rowNode.data.hadronDocument,
-            value
-          )
-        ).to.equal(true);
-        // stopEditing is called
-        expect(api.stopEditing.callCount).to.equal(1);
-        notCalledExcept(api, ['stopEditing']);
-        notCalledExcept(actions, ['drillDown']);
+        userEvent.click(button('Expand field'));
+        expect(actions.drillDown).to.have.been.calledOnceWithExactly(
+          doc,
+          doc.get('field1')
+        );
+        expect(screen.queryByRole('button', { name: /Field type/ })).not.to
+          .exist;
+        expectOnlyActions(actions, 'drillDown');
       });
     });
   });

@@ -1,270 +1,161 @@
 import React from 'react';
 import { expect } from 'chai';
-
+import HadronDocument from '@mongodb-js/hadron-document';
 import {
   render,
-  cleanup,
   screen,
   userEvent,
+  within,
 } from '@mongodb-js/testing-library-compass';
-
 import {
-  getNode,
-  getApi,
-  getColumn,
-  getActions,
-  getContext,
-} from '../../../test/aggrid-helper';
-import AddFieldButton, { type AddFieldButtonProps } from './add-field-button';
+  getCellProps,
+  expectOnlyCommand,
+  renderTable,
+  editCell,
+  row,
+  useTableViewport,
+} from '../../../test/document-table-helper';
+import AddFieldButton from './add-field-button';
 
-function renderButtonAndOpenMenu(
-  props: Pick<AddFieldButtonProps, 'node' | 'value'>
-) {
-  const actions = getActions();
-  const api = getApi();
-  const column = getColumn('field1', { headerName: 'field1', colId: 'field1' });
-  const context = getContext([]);
-  const defaultProps = {
-    api: api,
-    column: column,
-    addColumn: actions.addColumn,
-    drillDown: actions.drillDown,
-    context: context,
-    displace: 0,
-  };
-
-  render(<AddFieldButton {...defaultProps} {...props} />);
-
+function openMenu() {
   userEvent.click(screen.getByRole('button', { name: 'Add field' }));
 }
 
+function renderButton(field1: string | string[] | { subfield1: string }) {
+  const props = getCellProps(new HadronDocument({ _id: '1', field1 }));
+  render(<AddFieldButton {...props} active editing />);
+  openMenu();
+  return props;
+}
+
+function insert(doc: HadronDocument, action: string, path: string[] = []) {
+  const { actions } = renderTable(
+    [new HadronDocument({ _id: '1' }), new HadronDocument({ _id: '2' }), doc],
+    path
+  );
+  editCell(2, 'field1');
+  openMenu();
+  userEvent.click(screen.getByTestId(action));
+  return actions;
+}
+
 describe('<AddFieldButton />', function () {
-  afterEach(cleanup);
+  useTableViewport();
 
   it('renders actions for an object', function () {
-    const rowNode = getNode({ field1: { subfield1: 'value' } });
-    const value = rowNode.data.hadronDocument.get('field1')!;
-    renderButtonAndOpenMenu({ node: rowNode, value });
-
+    const { commands, entry, field } = renderButton({ subfield1: 'value' });
     expect(screen.queryByTestId('add-field-after')).to.exist;
     expect(screen.queryByTestId('add-child-to-object')).to.exist;
     expect(screen.queryByTestId('add-element-to-array')).to.not.exist;
+    userEvent.click(screen.getByTestId('add-child-to-object'));
+    expect(commands.add).to.have.been.calledOnceWithExactly(
+      { uuid: entry.doc.uuid, columnId: field.id },
+      true
+    );
+    expectOnlyCommand(commands, 'add');
   });
 
   it('renders actions for an array', function () {
-    const rowNode = getNode({ field1: ['item1', 'item2'] });
-    const value = rowNode.data.hadronDocument.get('field1')!;
-    renderButtonAndOpenMenu({ node: rowNode, value });
-
+    renderButton(['item1', 'item2']);
     expect(screen.queryByTestId('add-field-after')).to.exist;
     expect(screen.queryByTestId('add-child-to-object')).to.not.exist;
     expect(screen.queryByTestId('add-element-to-array')).to.exist;
   });
 
   it('renders actions for a non expandable value', function () {
-    const rowNode = getNode({ field1: 'value' });
-    const value = rowNode.data.hadronDocument.get('field1')!;
-    renderButtonAndOpenMenu({ node: rowNode, value });
-
+    const { commands, entry, field } = renderButton('value');
     expect(screen.queryByTestId('add-field-after')).to.exist;
     expect(screen.queryByTestId('add-child-to-object')).to.not.exist;
     expect(screen.queryByTestId('add-element-to-array')).to.not.exist;
+    userEvent.click(screen.getByTestId('add-field-after'));
+    expect(commands.add).to.have.been.calledOnceWithExactly(
+      { uuid: entry.doc.uuid, columnId: field.id },
+      false
+    );
+    expectOnlyCommand(commands, 'add');
   });
 
   describe('add next field actions', function () {
     it('clicking add-field-after calls addColumn action at top level', function () {
-      const actions = getActions();
-      const column = getColumn('field1', {
-        headerName: 'field1',
-        colId: 'field1',
+      const doc = new HadronDocument({
+        _id: '3',
+        field1: 'value',
+        field3: 'value3',
       });
-      const api = getApi();
-      const context = getContext([]);
-      const rowNode = getNode({ field1: 'value', field3: 'value3' });
-      const value = rowNode.data.hadronDocument.get('field1')!;
-
-      render(
-        <AddFieldButton
-          column={column}
-          node={rowNode}
-          value={value}
-          addColumn={actions.addColumn}
-          drillDown={actions.drillDown}
-          api={api}
-          displace={20}
-          context={context}
-        />
-      );
-
-      userEvent.click(screen.getByRole('button', { name: 'Add field' }));
-      userEvent.click(screen.getByTestId('add-field-after'));
-
-      expect(actions.addColumn.callCount).to.equal(1);
-      expect(actions.addColumn.args[0]).to.deep.equal([
+      const actions = insert(doc, 'add-field-after');
+      expect(actions.addColumn).to.have.been.calledOnceWithExactly(
         '$new',
         'field1',
         2,
         [],
         false,
         false,
-        '1',
-      ]);
+        doc.uuid
+      );
+      expect(within(row(2)).getByRole('textbox', { name: 'Field Name' })).to
+        .exist;
     });
 
     it('clicking add-field-after adds element after current element', function () {
-      const actions = getActions();
-      const column = getColumn('field1', {
-        headerName: 'field1',
-        colId: 'field1',
+      const doc = new HadronDocument({
+        _id: '3',
+        field1: 'value',
+        field3: 'value3',
       });
-      const api = getApi();
-      const context = getContext([]);
-      const rowNode = getNode({ field1: 'value', field3: 'value3' });
-      const value = rowNode.data.hadronDocument.get('field1')!;
-
-      render(
-        <AddFieldButton
-          column={column}
-          node={rowNode}
-          value={value}
-          addColumn={actions.addColumn}
-          drillDown={actions.drillDown}
-          api={api}
-          displace={20}
-          context={context}
-        />
-      );
-
-      userEvent.click(screen.getByRole('button', { name: 'Add field' }));
-      userEvent.click(screen.getByTestId('add-field-after'));
-
-      expect(value.nextElement!.currentKey).to.equal('$new');
+      insert(doc, 'add-field-after');
+      expect(doc.get('field1')?.nextElement?.currentKey).to.equal('$new');
+      expect(doc.get('$new')?.nextElement?.currentKey).to.equal('field3');
     });
 
     it('clicking add-field-after in nested object view calls addColumn correctly', function () {
-      const actions = getActions();
-      const column = getColumn('field1', {
-        headerName: 'field1',
-        colId: 'field1',
-      });
-      const api = getApi();
-      const context = getContext(['field0']);
-      const rowNode = getNode({ field0: { field1: 'value' } });
-      const value = rowNode.data.hadronDocument.getChild(['field0', 'field1'])!;
-
-      render(
-        <AddFieldButton
-          column={column}
-          node={rowNode}
-          value={value}
-          addColumn={actions.addColumn}
-          drillDown={actions.drillDown}
-          api={api}
-          displace={20}
-          context={context}
-        />
-      );
-
-      userEvent.click(screen.getByRole('button', { name: 'Add field' }));
-      userEvent.click(screen.getByTestId('add-field-after'));
-
-      expect(actions.addColumn.callCount).to.equal(1);
-      expect(actions.addColumn.args[0]).to.deep.equal([
+      const doc = new HadronDocument({ _id: '3', field0: { field1: 'value' } });
+      const actions = insert(doc, 'add-field-after', ['field0']);
+      expect(actions.addColumn).to.have.been.calledOnceWithExactly(
         '$new',
         'field1',
         2,
         ['field0'],
         false,
         false,
-        '1',
-      ]);
-      expect(value.nextElement!.currentKey).to.equal('$new');
+        doc.uuid
+      );
+      expect(
+        doc.getChild(['field0', 'field1'])?.nextElement?.currentKey
+      ).to.equal('$new');
     });
   });
 
   describe('add element to object actions', function () {
     it('clicking add-child-to-object calls drillDown action', function () {
-      const actions = getActions();
-      const column = getColumn('field0', {
-        headerName: 'field0',
-        colId: 'field0',
+      const doc = new HadronDocument({
+        _id: '3',
+        field1: { subfield1: 'value' },
       });
-      const api = getApi();
-      const context = getContext([]);
-      const rowNode = getNode({ field0: { field1: 'value' } });
-      const value = rowNode.data.hadronDocument.get('field0')!;
-
-      render(
-        <AddFieldButton
-          column={column}
-          node={rowNode}
-          value={value}
-          addColumn={actions.addColumn}
-          drillDown={actions.drillDown}
-          api={api}
-          displace={20}
-          context={context}
-        />
+      const actions = insert(doc, 'add-child-to-object');
+      expect(actions.drillDown).to.have.been.calledOnceWithExactly(
+        doc,
+        doc.get('field1'),
+        { colId: '$new', rowIndex: 2 }
       );
-
-      userEvent.click(screen.getByRole('button', { name: 'Add field' }));
-      userEvent.click(screen.getByTestId('add-child-to-object'));
-
-      expect(actions.drillDown.callCount).to.equal(1);
-      expect(actions.drillDown.args[0][0]).to.equal(
-        rowNode.data.hadronDocument
-      );
-      expect(actions.drillDown.args[0][1]).to.equal(value);
-      expect(actions.drillDown.args[0][2]).to.deep.equal({
-        colId: '$new',
-        rowIndex: 2,
-      });
-
-      const child = rowNode.data.hadronDocument.getChild(['field0', 'field1']);
-      expect(child!.nextElement!.currentKey).to.equal('$new');
+      expect(
+        doc.getChild(['field1', 'subfield1'])?.nextElement?.currentKey
+      ).to.equal('$new');
     });
   });
 
   describe('add element to array actions', function () {
     it('clicking add-element-to-array calls drillDown action', function () {
-      const actions = getActions();
-      const column = getColumn('field0', {
-        headerName: 'field0',
-        colId: 'field0',
+      const doc = new HadronDocument({
+        _id: '3',
+        field1: ['value0', 'value1', 'value2'],
       });
-      const api = getApi();
-      const context = getContext([]);
-      const rowNode = getNode({ field0: ['value0', 'value1', 'value2'] });
-      const value = rowNode.data.hadronDocument.get('field0')!;
-
-      render(
-        <AddFieldButton
-          column={column}
-          node={rowNode}
-          value={value}
-          addColumn={actions.addColumn}
-          drillDown={actions.drillDown}
-          api={api}
-          displace={20}
-          context={context}
-        />
+      const actions = insert(doc, 'add-element-to-array');
+      expect(actions.drillDown).to.have.been.calledOnceWithExactly(
+        doc,
+        doc.get('field1'),
+        { colId: 3, rowIndex: 2 }
       );
-
-      userEvent.click(screen.getByRole('button', { name: 'Add field' }));
-      userEvent.click(screen.getByTestId('add-element-to-array'));
-
-      expect(actions.drillDown.callCount).to.equal(1);
-      expect(actions.drillDown.args[0][0]).to.equal(
-        rowNode.data.hadronDocument
-      );
-      expect(actions.drillDown.args[0][1]).to.equal(value);
-      expect(actions.drillDown.args[0][2]).to.deep.equal({
-        colId: 3,
-        rowIndex: 2,
-      });
-
-      const child = rowNode.data.hadronDocument.getChild(['field0']);
-      expect(child!.elements!.lastElement!.currentKey).to.equal(3);
+      expect(doc.get('field1')?.elements?.lastElement?.currentKey).to.equal(3);
     });
   });
 });
