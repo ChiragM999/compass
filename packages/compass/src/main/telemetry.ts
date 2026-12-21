@@ -1,5 +1,5 @@
 import type { EventEmitter } from 'node:events';
-import { Analytics } from '@segment/analytics-node';
+import type { Analytics } from '@segment/analytics-node';
 import { app } from 'electron';
 import { ipcMain } from '@mongodb-js/hadron-ipc';
 import { createLogger } from '@mongodb-js/compass-logging';
@@ -185,7 +185,11 @@ class CompassTelemetry {
       );
     }
 
-    if (telemetryCapableEnvironment) {
+    if (
+      process.env.COMPASS_DISABLE_TELEMETRY !== '1' &&
+      telemetryCapableEnvironment
+    ) {
+      const { Analytics } = await import('@segment/analytics-node');
       this.analytics = new Analytics({
         writeKey: SEGMENT_API_KEY,
         host: SEGMENT_HOST,
@@ -252,11 +256,17 @@ class CompassTelemetry {
   }
 
   static init(app: typeof CompassApplication): Promise<void> {
+    if (process.env.COMPASS_DISABLE_TELEMETRY === '1') {
+      return Promise.resolve();
+    }
     this.initPromise ??= Promise.resolve(this._init(app));
     return this.initPromise;
   }
 
   static track(info: EventInfo): void {
+    if (process.env.COMPASS_DISABLE_TELEMETRY === '1') {
+      return;
+    }
     this._track(info);
   }
 }

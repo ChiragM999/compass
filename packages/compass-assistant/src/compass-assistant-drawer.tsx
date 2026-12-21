@@ -13,7 +13,7 @@ import {
   usePreference,
 } from '@mongodb-js/compass-preferences-model/provider';
 import { UUID } from 'bson';
-import { AssistantChat } from './components/assistant-chat';
+import type { AssistantChat as LazyAssistantChat } from './components/assistant-chat';
 import {
   ASSISTANT_DRAWER_ID,
   AssistantContext,
@@ -21,6 +21,12 @@ import {
 } from './compass-assistant-provider';
 import { useChat } from './@ai-sdk/react/use-chat';
 import { stopChat } from './utils';
+
+const AssistantChat = React.lazy<typeof LazyAssistantChat>(async () => {
+  // @ts-expect-error the bundler resolves this path, see compass/src/main/index.ts
+  const { AssistantChat } = await import('./components/assistant-chat');
+  return { default: AssistantChat };
+});
 
 const assistantTitleStyles = css({
   display: 'flex',
@@ -94,10 +100,12 @@ export const CompassAssistantDrawer: React.FunctionComponent<{
         tooltipJustify: 'start',
       }}
     >
-      <AssistantChat
-        chat={chat}
-        hasNonGenuineConnections={hasNonGenuineConnections}
-      />
+      <React.Suspense fallback={null}>
+        <AssistantChat
+          chat={chat}
+          hasNonGenuineConnections={hasNonGenuineConnections}
+        />
+      </React.Suspense>
     </DrawerSection>
   );
 };

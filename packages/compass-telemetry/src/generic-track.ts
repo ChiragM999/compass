@@ -22,7 +22,11 @@ export const createTrack = ({
   sendTrack,
   logger: { log, debug },
   preferences,
-}: TelemetryServiceOptions & { logger: Logger }) => {
+}: TelemetryServiceOptions & { logger: Logger }): TrackFunction => {
+  if (process.env.COMPASS_DISABLE_TELEMETRY === '1') {
+    return () => undefined;
+  }
+
   const trackAsync: AsyncFn<TrackFunction> = async (
     event: TelemetryEvent['name'],
     parametersOrFn: Parameters<TrackFunction>[1],

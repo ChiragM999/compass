@@ -76,6 +76,7 @@ async function waitForWindow(timeout = 5_000) {
 async function download(url: string): Promise<void> {
   const maybeWindow = await waitForWindow();
   if (maybeWindow) {
+    const { default: dl } = await import('electron-dl');
     await dl.download(maybeWindow, url, {
       onCompleted(file) {
         const fileURL = pathToFileURL(file.path).toString();

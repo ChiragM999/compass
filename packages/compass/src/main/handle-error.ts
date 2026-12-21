@@ -3,9 +3,18 @@ import cleanStack from 'clean-stack';
 import ensureError from 'ensure-error';
 import COMPASS_ICON from './icon';
 
+function redactDiagnostic(text: string): string {
+  return text
+    .replace(/mongodb(?:\+srv)?:\/\/[^\s"'<>]+/gi, '<connection string>')
+    .replace(
+      /(--(?:password|passphrase)(?:=|\s+))(?:"[^"]*"|'[^']*'|\S+)/gi,
+      '$1<credentials>'
+    );
+}
+
 async function handleError(err: Error): Promise<void> {
   err = ensureError(err);
-  const stack = cleanStack(err.stack || '');
+  const stack = redactDiagnostic(cleanStack(err.stack || ''));
 
   const detail = `${app.getName()} version ${app.getVersion()}\nStacktrace:\n${stack}`;
   const message = `${app.getName()} has encountered an unexpected error`;
@@ -45,4 +54,4 @@ async function handleError(err: Error): Promise<void> {
   await showErrorMessageBox();
 }
 
-export { handleError };
+export { handleError, redactDiagnostic };

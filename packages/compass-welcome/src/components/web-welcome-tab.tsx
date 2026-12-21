@@ -15,6 +15,7 @@ import { ConnectionPlug } from './connection-plug';
 
 const welcomeTabStyles = css({
   display: 'flex',
+  height: '100%',
   alignItems: 'center',
   justifyContent: 'center',
   margin: '0 auto',

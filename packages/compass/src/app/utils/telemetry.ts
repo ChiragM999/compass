@@ -5,7 +5,6 @@ import {
   isDigitalOcean,
   isAtlas,
 } from '@mongodb-js/mongodb-build-info';
-import { getCloudInfo } from 'mongodb-cloud-info';
 import ConnectionString from 'mongodb-connection-string-url';
 import resolveMongodbSrv from 'resolve-mongodb-srv';
 import type { KMSProviders, MongoClientOptions } from 'mongodb';
@@ -26,6 +25,7 @@ async function getPublicCloudInfo(host: string): Promise<{
   is_public_cloud?: boolean;
 }> {
   try {
+    const { getCloudInfo } = await import('mongodb-cloud-info');
     const { isAws, isAzure, isGcp } = await getCloudInfo(host);
 
     const public_cloud_name = isAws

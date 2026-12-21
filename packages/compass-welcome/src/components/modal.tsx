@@ -34,6 +34,11 @@ export const WelcomeModal: React.FunctionComponent<WelcomeModalProps> = ({
 }) => {
   const networkTraffic = usePreference('networkTraffic');
   const darkMode = useDarkMode();
+  // The welcome store opens only on activation. Keep it mounted through close.
+  const [initiallyOpen] = React.useState(isOpen);
+  if (!initiallyOpen && !isOpen) {
+    return null;
+  }
 
   return (
     <MarketingModal

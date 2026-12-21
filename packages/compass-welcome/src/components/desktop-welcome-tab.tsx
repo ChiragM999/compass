@@ -112,6 +112,7 @@ function AtlasHelpSection(): React.ReactElement {
 
 const welcomeTabStyles = css({
   display: 'flex',
+  height: '100%',
   alignItems: 'center',
   justifyContent: 'center',
   margin: '0 auto',

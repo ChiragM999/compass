@@ -8,13 +8,11 @@ const { debug } = createLogger('COMPASS-INTERCOM');
 
 export async function setupIntercom(
   preferences: PreferencesAccess,
-  intercomScript: IntercomScript = new IntercomScript()
+  intercomScript?: IntercomScript
 ): Promise<void> {
   if (typeof window === 'undefined') {
     return;
   }
-
-  const { enableFeedbackPanel } = preferences.getPreferences();
 
   const intercomAppId = process.env.HADRON_METRICS_INTERCOM_APP_ID;
 
@@ -25,6 +23,8 @@ export async function setupIntercom(
     return;
   }
 
+  const script = intercomScript ?? new IntercomScript();
+  const { enableFeedbackPanel } = preferences.getPreferences();
   const user = getActiveUser(preferences);
 
   const metadata: IntercomMetadata = {
@@ -39,10 +39,10 @@ export async function setupIntercom(
   async function toggleEnableFeedbackPanel(enableFeedbackPanel: boolean) {
     if (enableFeedbackPanel && (await isIntercomAllowed())) {
       debug('loading intercom script');
-      intercomScript.load(metadata);
+      script.load(metadata);
     } else {
       debug('unloading intercom script');
-      intercomScript.unload();
+      script.unload();
     }
   }
 

@@ -16,6 +16,8 @@ import { missingOptionalDeps } from './optional-deps';
 
 const debug = createDebug('mongodb-compass:main:logging');
 
+const LOG_FLUSH_DELAY = 500;
+
 // Queue up events that happen before logging is initialized.
 const earlyLogEvents: unknown[] = [];
 const earlyLoggingListener = (ev: unknown) => earlyLogEvents.push(ev);
@@ -91,7 +93,12 @@ async function setupLogging(compassApp: typeof CompassApplication) {
         arch: os.arch(),
         ...osReleaseInfo,
         pendingEarlyLogEventCount: earlyLogEvents.length,
-        missingOptionalDeps: missingOptionalDeps(),
+        // The check loads every native addon, and the libraries they link to,
+        // into this process for good. Only the packaging tests need it
+        missingOptionalDeps:
+          process.env.APP_ENV === 'webdriverio'
+            ? missingOptionalDeps()
+            : undefined,
       }
     );
 
@@ -144,8 +151,24 @@ async function setupLogging(compassApp: typeof CompassApplication) {
     });
 
     // Install new log listener, then emit all previously queued-up events
+    // Every write wakes threads for gzip and for the file, so lines are
+    // collected for a moment
+    let pendingLines = '';
+    let flushTimer: ReturnType<typeof setTimeout> | undefined;
+    const flushLines = () => {
+      clearTimeout(flushTimer);
+      flushTimer = undefined;
+      if (pendingLines) {
+        writer.target.write(pendingLines);
+        pendingLines = '';
+      }
+    };
+    // Emitted before the writer writes a line of its own, for example about a
+    // fatal error or the end of the application: keeps the order
+    writer.on('log', flushLines);
     process.on('compass:log', (meta) => {
-      writer.target.write(meta.line);
+      pendingLines += meta.line;
+      flushTimer ??= setTimeout(flushLines, LOG_FLUSH_DELAY);
     });
     process.off('compass:log', earlyLoggingListener);
 
