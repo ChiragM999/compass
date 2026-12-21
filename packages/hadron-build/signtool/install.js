@@ -8,6 +8,10 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
+if (process.env.COMPASS_FAST_UNSIGNED === '1') {
+  process.exit(0);
+}
+
 if (process.platform !== 'win32') {
   console.info('Skip installing signtool.exe, not running on windows');
   process.exit(0);

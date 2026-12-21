@@ -506,19 +506,9 @@ class Target {
       version: this.version,
       exe: `${this.packagerOptions.name}.exe`,
       setupExe: this.windows_setup_filename,
-      // This setting will prompt winstaller to try to sign files
-      // for the installer with signtool.exe
-      //
-      // The intended use is to pass custom flags for the signtool.exe bundled
-      // inside winstaller.
-      //
-      // We replace signtool.exe with an "emulated version" that is signing files
-      // via notary service in the postinstall script.
-      //
-      // Here we just set any parameter so that signtool.exe is invoked.
-      //
-      // @see https://jira/mongodb.org/browse/BUILD-920
-      signWithParams: 'sign',
+      ...(process.env.COMPASS_FAST_UNSIGNED === '1'
+        ? {}
+        : { signWithParams: 'sign' }),
       title: this.productName,
       productName: this.productName,
       description: this.description,
