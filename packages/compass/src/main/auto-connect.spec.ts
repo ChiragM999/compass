@@ -128,6 +128,42 @@ describe('auto connect management', function () {
     expect(stub).to.be.calledOnce;
   });
 
+  it('names the risky options without their values', async function () {
+    fakePreferences = {
+      positionalArguments: [
+        'mongodb://user:secret1@localhost:27017/?tlsAllowInvalidCertificates=true&authMechanism=GSSAPI&authMechanismProperties=SERVICE_HOST%3Asecret2',
+      ],
+    };
+    const stub = sandbox.stub(dialog, 'showMessageBox').resolves({
+      response: USER_CANCELED_CONNECTION_ATTEMPT,
+    } as MessageBoxReturnValue);
+    await getWindowAutoConnectPreferences({ id: 2 }, preferences);
+    const text = JSON.stringify(stub.firstCall.args);
+    expect(text).to.include('SERVICE_HOST');
+    expect(text).to.match(/Options to check: .*tls/i);
+    expect(text).not.to.match(/secret/);
+  });
+
+  for (const url of [
+    'mongodb://localhost:27017/?tls=true&tlsCertificateKeyFilePassword=ab&SECRETTAIL',
+    'mongodb://user:pa@ss?SECRETTAIL@localhost:27017/db',
+    'mongodb://localhost:27017/?tls=true&authMechanismProperties=AWS_SESSION_TOKEN:abc,SECRETTAIL',
+  ]) {
+    it(`never shows part of a badly escaped secret (${url.length})`, async function () {
+      fakePreferences = { positionalArguments: [url] };
+      const stub = sandbox.stub(dialog, 'showMessageBox').resolves({
+        response: USER_CANCELED_CONNECTION_ATTEMPT,
+      } as MessageBoxReturnValue);
+      const stderr = sandbox.stub(process.stderr, 'write').returns(true);
+      await getWindowAutoConnectPreferences({ id: 2 }, preferences);
+      const text = JSON.stringify([stub.args, stderr.args]);
+      stderr.restore();
+      expect(stub).to.be.calledOnce;
+      expect(text).not.to.include('SECRETTAIL');
+      expect(text).to.include('an unknown option');
+    });
+  }
+
   it('should show a warning when connecting from cli with disallowed connection options and proceed connection', async function () {
     fakePreferences = {
       file: undefined,

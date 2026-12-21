@@ -21,6 +21,49 @@ export type AutoConnectPreferences = Partial<
   >
 > & { shouldAutoConnect: boolean };
 
+// What @mongodb-js/connection-string-policy can flag by name. An unescaped "&"
+// in a password turns the rest of it into an "option name", so any other name
+// must never reach the prompt, the terminal or the log.
+const RISKY_OPTIONS = new Set([
+  'ssl/tls',
+  'allowPartialTrustChain',
+  'ALPNProtocols',
+  'auth',
+  'autoEncryption',
+  'ca',
+  'checkServerIdentity',
+  'ciphers',
+  'crl',
+  'ecdhCurve',
+  'keepAliveInitialDelay',
+  'lookup',
+  'minDHSize',
+  'mongodbLogComponentSeverities',
+  'mongodbLogMaxDocumentLength',
+  'mongodbLogPath',
+  'pkFactory',
+  'proxyHost',
+  'proxyPort',
+  'raw',
+  'rejectUnauthorized',
+  'secureContext',
+  'secureProtocol',
+  'serializeFunctions',
+  'servername',
+  'session',
+  'tlsAllowInvalidCertificates',
+  'tlsAllowInvalidHostnames',
+  'tlsCAFile',
+  'tlsInsecure',
+  'authMechanismProperties.ENVIRONMENT',
+  'authMechanismProperties.SERVICE_HOST',
+  'authMechanismProperties.SERVICE_NAME',
+  'authMechanismProperties.SERVICE_REALM',
+  'authMechanismProperties.ALLOWED_HOSTS',
+  'authMechanismProperties.OIDC_CALLBACK',
+  'authMechanismProperties.OIDC_HUMAN_CALLBACK',
+]);
+
 let autoConnectWindow: BrowserWindow['id'] | undefined = undefined;
 const browserWindowStates = new Map<
   BrowserWindow['id'],
@@ -33,7 +76,8 @@ export function resetForTesting(): void {
 }
 
 async function hasUserConfirmedConnectionAttempt(
-  displayConnectionString: string
+  displayConnectionString: string,
+  optionNames: string
 ): Promise<boolean> {
   log.info(
     mongoLogId(1_001_000_292),
@@ -43,12 +87,13 @@ async function hasUserConfirmedConnectionAttempt(
       connectionString: displayConnectionString,
     }
   );
+  const options = optionNames && `\n\nOptions to check: ${optionNames}`;
   const answer = await dialog.showMessageBox({
     type: 'info',
     title: 'Connect to a MongoDB deployment',
     icon: COMPASS_ICON,
     message: 'Are you sure that you want to proceed?',
-    detail: `This MongoDB connection string contains options that are typically not set by default and may present a security risk. Are you sure that you want to connect to this cluster?\n\n${displayConnectionString}`,
+    detail: `This MongoDB connection string contains options that are typically not set by default and may present a security risk. Are you sure that you want to connect to this cluster?\n\n${displayConnectionString}${options}`,
     buttons: ['Connect', 'Cancel'],
     defaultId: 1,
   });
@@ -107,7 +152,7 @@ const shouldPreventAutoConnect = async ({
   if (!connectionString) {
     return false;
   }
-  const { withinPolicy, unparseable } =
+  const { withinPolicy, unparseable, flaggedOptions } =
     checkConnectionStringPolicy(connectionString);
   if (trustedConnectionString || withinPolicy) return false;
 
@@ -116,19 +161,31 @@ const shouldPreventAutoConnect = async ({
     : redactConnectionString(connectionString)
         .replace(/^mongodb(?:\+srv)?:\/\//i, '')
         .split(/[/?]/, 1)[0];
+  const optionNames = [
+    ...new Set(
+      flaggedOptions.map((name) =>
+        RISKY_OPTIONS.has(name) ? name : 'an unknown option'
+      )
+    ),
+  ].join(', ');
   log.warn(
     mongoLogId(1_001_000_291),
     'validation',
     'Connection string contains disallowed options',
     {
       connectionString: displayConnectionString,
+      flaggedOptions: optionNames,
     }
   );
 
+  const options = optionNames && ` (${optionNames})`;
   process.stderr.write(
-    `The "${displayConnectionString}" connection string contains options that are typically not set by default and may present a security risk. You are required to confirm this connection attempt. Set --trustedConnectionString to allow connecting to any connection string without confirmation. Do not use this flag if you do not trust the source of the connection string.\n`
+    `The "${displayConnectionString}" connection string contains options that are typically not set by default and may present a security risk${options}. You are required to confirm this connection attempt. Set --trustedConnectionString to allow connecting to any connection string without confirmation. Do not use this flag if you do not trust the source of the connection string.\n`
   );
-  return !(await hasUserConfirmedConnectionAttempt(displayConnectionString));
+  return !(await hasUserConfirmedConnectionAttempt(
+    displayConnectionString,
+    optionNames
+  ));
 };
 
 export async function getWindowAutoConnectPreferences(
