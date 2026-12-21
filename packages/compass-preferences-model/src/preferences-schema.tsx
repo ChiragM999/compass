@@ -5,13 +5,13 @@ import {
 } from '@mongodb-js/devtools-proxy-support/proxy-options';
 import type { GlyphName } from '@mongodb-js/compass-components';
 import type { FeatureFlags } from './feature-flags';
-import { FEATURE_FLAG_PREFERENCES } from './feature-flags';
+import { getFeatureFlagPreferences } from './feature-flags';
 import { parseRecord } from './parse-record';
 import {
   proxyOptionsToProxyPreference,
   proxyPreferenceToProxyOptions,
 } from './utils';
-import { TIMEZONE_OPTIONS, isSupportedTimezone } from './timezone';
+import { getTimezoneOptions, isSupportedTimezone } from './timezone';
 
 export const THEMES_VALUES = ['DARK', 'LIGHT', 'OS_THEME'] as const;
 export type THEMES = (typeof THEMES_VALUES)[number];
@@ -62,6 +62,7 @@ export type UserConfigurablePreferences = PermanentFeatureFlags &
     persistOIDCTokens?: boolean;
     enableDevTools: boolean;
     theme: THEMES;
+    compactDocuments: boolean;
     maxTimeMS?: number;
     installURLHandlers: boolean;
     protectConnectionStringsForNewConnections: boolean;
@@ -287,9 +288,11 @@ export type StoredPreferencesValidator = ReturnType<
 
 export type StoredPreferences = z.output<StoredPreferencesValidator>;
 
-const allFeatureFlagsProps: Required<{
+type FeatureFlagProps = Required<{
   [K in keyof AllFeatureFlags]: PreferenceDefinition<K>;
-}> = {
+}>;
+
+const createFeatureFlagProps = (): FeatureFlagProps => ({
   /** Meta-feature-flag! Whether to show the dev flags of the feature flag settings modal */
   showDevFeatureFlags: {
     ui: true,
@@ -324,12 +327,14 @@ const allFeatureFlagsProps: Required<{
     type: 'boolean',
   },
 
-  ...FEATURE_FLAG_PREFERENCES,
-};
+  ...getFeatureFlagPreferences(),
+});
 
-export const storedUserPreferencesProps: Required<{
+type StoredUserPreferencesProps = Required<{
   [K in keyof UserPreferences]: PreferenceDefinition<K>;
-}> = {
+}>;
+
+const createStoredUserPreferencesProps = (): StoredUserPreferencesProps => ({
   /**
    * String identifier for this set of preferences. Default is `General`.
    */
@@ -400,6 +405,18 @@ export const storedUserPreferencesProps: Required<{
       .optional()
       .default('LIGHT'),
     type: 'string',
+  },
+  compactDocuments: {
+    ui: true,
+    exposedInSettingsUI: ['desktop'],
+    cli: false,
+    global: false,
+    description: {
+      short: 'Compact layout',
+      long: 'Less spacing, and icons with tooltips instead of some labels.',
+    },
+    validator: z.boolean().default(false),
+    type: 'boolean',
   },
   /**
    * Stores a unique MongoDB ID for the current user.
@@ -1263,7 +1280,9 @@ export const storedUserPreferencesProps: Required<{
     global: true,
     description: {
       short: 'Personal timezone display preference',
-      options: TIMEZONE_OPTIONS,
+      get options() {
+        return getTimezoneOptions();
+      },
     },
     validator: z
       .string()
@@ -1311,12 +1330,14 @@ export const storedUserPreferencesProps: Required<{
     type: 'string',
   },
 
-  ...allFeatureFlagsProps,
-};
+  ...createFeatureFlagProps(),
+});
 
-const cliOnlyPreferencesProps: Required<{
+type CliOnlyPreferencesProps = Required<{
   [K in keyof CliOnlyPreferences]: PreferenceDefinition<K>;
-}> = {
+}>;
+
+const createCliOnlyPreferencesProps = (): CliOnlyPreferencesProps => ({
   exportConnections: {
     ui: false,
     exposedInSettingsUI: [],
@@ -1414,11 +1435,13 @@ const cliOnlyPreferencesProps: Required<{
     validator: z.boolean().default(false),
     type: 'boolean',
   },
-};
+});
 
-const nonUserPreferences: Required<{
+type NonUserPreferencesProps = Required<{
   [K in keyof NonUserPreferences]: PreferenceDefinition<K>;
-}> = {
+}>;
+
+const createNonUserPreferencesProps = (): NonUserPreferencesProps => ({
   ignoreAdditionalCommandLineFlags: {
     ui: false,
     exposedInSettingsUI: [],
@@ -1477,15 +1500,32 @@ const nonUserPreferences: Required<{
     validator: z.string().optional(),
     type: 'string',
   },
-};
+});
 
-export const allPreferencesProps: Required<{
+type AllPreferencesProps = Required<{
   [K in keyof AllPreferences]: PreferenceDefinition<K>;
-}> = {
-  ...storedUserPreferencesProps,
-  ...cliOnlyPreferencesProps,
-  ...nonUserPreferences,
-};
+}>;
+
+let storedDefinitions: StoredUserPreferencesProps | undefined;
+let allDefinitions: AllPreferencesProps | undefined;
+
+function getStoredUserPreferencesProps(): StoredUserPreferencesProps {
+  return (storedDefinitions ??= createStoredUserPreferencesProps());
+}
+
+export function getAllPreferencesProps(): AllPreferencesProps {
+  return (allDefinitions ??= {
+    ...getStoredUserPreferencesProps(),
+    ...createCliOnlyPreferencesProps(),
+    ...createNonUserPreferencesProps(),
+  });
+}
+
+// The renderer uses preferences supplied by the main process. Its bundle can
+// drop these eager exports and initialize the schema when it needs descriptors.
+export const storedUserPreferencesProps =
+  /*#__PURE__*/ getStoredUserPreferencesProps();
+export const allPreferencesProps = /*#__PURE__*/ getAllPreferencesProps();
 
 /** Helper for defining how to override value/state for preferences that require Atlas sign in */
 function deriveValueDependingOnAtlasSignIn<K extends keyof AllPreferences>(
@@ -1567,10 +1607,9 @@ function deriveReadOnlyOptionState<K extends keyof AllPreferences>(
 
 export function getPreferencesValidator() {
   const preferencesPropsValidator = Object.fromEntries(
-    Object.entries(storedUserPreferencesProps).map(([key, { validator }]) => [
-      key,
-      validator,
-    ])
+    Object.entries(getStoredUserPreferencesProps()).map(
+      ([key, { validator }]) => [key, validator]
+    )
   ) as {
     [
       K in keyof typeof storedUserPreferencesProps
@@ -1582,7 +1621,7 @@ export function getPreferencesValidator() {
 
 export function getDefaultsForStoredPreferences(): StoredPreferences {
   return Object.fromEntries(
-    Object.entries(storedUserPreferencesProps)
+    Object.entries(getStoredUserPreferencesProps())
       .map(([key, value]) => [key, value.validator.parse(undefined)])
       .filter(([, value]) => value !== undefined)
   );
@@ -1592,7 +1631,7 @@ export function listEncryptedStoredPreferences(): [
   keyof StoredPreferences,
   SecretsConfiguration<string>,
 ][] {
-  return Object.entries(storedUserPreferencesProps)
+  return Object.entries(getStoredUserPreferencesProps())
     .filter(([, value]) => value.secrets)
     .map(([key, { secrets }]) => [
       key as keyof typeof storedUserPreferencesProps,
@@ -1605,7 +1644,7 @@ export function getSettingDescription<
 >(
   name: Name
 ): Pick<PreferenceDefinition<Name>, 'description'> & { type: unknown } {
-  const { description, type } = allPreferencesProps[
+  const { description, type } = getAllPreferencesProps()[
     name
   ] as PreferenceDefinition<Name>;
   return {

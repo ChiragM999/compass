@@ -254,8 +254,9 @@ function featureFlagToPreferenceDefinition(
 }
 
 // Preference definitions
-export const FEATURE_FLAG_PREFERENCES = Object.fromEntries(
-  FEATURE_FLAG_DEFINITIONS.map((definition) => {
-    return [definition.name, featureFlagToPreferenceDefinition(definition)];
-  })
-) as Record<keyof FeatureFlags, PreferenceDefinition<keyof FeatureFlags>>;
+export const getFeatureFlagPreferences = () =>
+  Object.fromEntries(
+    FEATURE_FLAG_DEFINITIONS.map((definition) => {
+      return [definition.name, featureFlagToPreferenceDefinition(definition)];
+    })
+  ) as Record<keyof FeatureFlags, PreferenceDefinition<keyof FeatureFlags>>;

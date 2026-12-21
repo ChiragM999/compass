@@ -2,6 +2,7 @@ import type { FunctionComponent } from 'react';
 import {
   useState,
   useEffect,
+  useLayoutEffect,
   createElement,
   createContext,
   useContext,
@@ -18,15 +19,16 @@ const PreferencesContext = createContext<PreferencesAccess | null>(null);
 // Lazily initialized to avoid a cyclic dependency.
 let defaultPreferences: ReadOnlyPreferenceAccess | null;
 
+function getDefaultPreferences(): ReadOnlyPreferenceAccess {
+  return (defaultPreferences ??= new ReadOnlyPreferenceAccess());
+}
+
 export const PreferencesProvider = PreferencesContext.Provider;
 
 export function usePreferencesContext(): PreferencesAccess {
   // We fall back to our read-only preference access but we expect
   // different runtimes to provide their own access implementation at render.
-  return (
-    useContext(PreferencesContext) ??
-    (defaultPreferences ??= new ReadOnlyPreferenceAccess())
-  );
+  return useContext(PreferencesContext) ?? getDefaultPreferences();
 }
 
 export const preferencesLocator = createServiceLocator(
@@ -67,7 +69,10 @@ export function usePreferences<K extends (keyof AllPreferences)[]>(
 ): Pick<AllPreferences, K[number]> {
   const preferences = usePreferencesContext();
   const keysRef = useRef(keys);
-  keysRef.current = keys;
+  const subscriptionKey = keys.join('');
+  useLayoutEffect(() => {
+    keysRef.current = keys;
+  }, [keys]);
   const [values, setValues] = useState(() => {
     return pick(preferences.getPreferences(), keys);
   });
@@ -99,12 +104,7 @@ export function usePreferences<K extends (keyof AllPreferences)[]>(
         fn();
       });
     };
-  }, [
-    // An easy way to depend on actual array values instead of the array itself
-    // and avoid extra effect calls if array defined inline
-    keysRef.current.join(''),
-    preferences,
-  ]);
+  }, [subscriptionKey, preferences, updateValue]);
   return values;
 }
 

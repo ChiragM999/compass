@@ -36,24 +36,35 @@ export function timezoneObservesDaylightSavings(timeZone: string): boolean {
   return janOffset !== julyOffset;
 }
 
-export const SYSTEM_TIMEZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
+let systemTimezone: string | undefined;
 
-export const TIMEZONES = [
-  ...new Set([
-    'UTC', // Always show UTC as first option
-    SYSTEM_TIMEZONE, // Followed by the system timezone
-    ...(Intl.supportedValuesOf?.('timeZone') ?? []),
-  ]),
-];
+// The first use of Intl takes about 10 ms in each process, so not while starting
+export function getSystemTimezone(): string {
+  return (systemTimezone ??= Intl.DateTimeFormat().resolvedOptions().timeZone);
+}
+
+let timezones: string[] | undefined;
+
+// Listing every timezone takes about 10 ms in each process, and only the settings
+// modal needs the list
+export function getTimezones(): string[] {
+  return (timezones ??= [
+    ...new Set([
+      'UTC', // Always show UTC as first option
+      getSystemTimezone(), // Followed by the system timezone
+      ...(Intl.supportedValuesOf?.('timeZone') ?? []),
+    ]),
+  ]);
+}
 
 export function isSupportedTimezone(timeZone: string): boolean {
-  if (TIMEZONES.includes(timeZone)) {
+  if (timeZone === 'UTC' || timeZone === getSystemTimezone()) {
     return true;
   }
   try {
-    // The above check should be sufficient in most of the cases, but mms has some really old
+    // Not a lookup in the list: it is slow to build, and mms has some really old
     // timezone names hard-coded (check `/v2/timezones`). We have 6 timezone names that are not
-    // part of the TIMEZONES list above, but are still valid timezone names and Intl supports
+    // part of the list above, but are still valid timezone names and Intl supports
     // them. So we are checking if the timezone is valid by trying to create a DateTimeFormat
     // object with it.
     //
@@ -76,28 +87,39 @@ export type TimezoneOption = {
   glyph?: GlyphName;
 };
 
-export const TIMEZONE_OPTIONS = Object.fromEntries(
-  TIMEZONES.map((tz): [string, TimezoneOption] => {
-    const observesDaylightSavings = timezoneObservesDaylightSavings(tz);
+function getTimezoneOption(tz: string): TimezoneOption {
+  const observesDaylightSavings = timezoneObservesDaylightSavings(tz);
 
-    const label =
-      tz === 'UTC' ? 'UTC+00:00' : `(${getUtcOffset(tz) ?? ''}) - ${tz}`;
-    const description =
-      tz === 'UTC'
-        ? 'Coordinated Universal Time'
-        : tz === SYSTEM_TIMEZONE
-          ? "Your system's timezone"
-          : observesDaylightSavings
-            ? 'Observes daylight savings.'
-            : undefined;
+  const label =
+    tz === 'UTC' ? 'UTC+00:00' : `(${getUtcOffset(tz) ?? ''}) - ${tz}`;
+  const description =
+    tz === 'UTC'
+      ? 'Coordinated Universal Time'
+      : tz === getSystemTimezone()
+        ? "Your system's timezone"
+        : observesDaylightSavings
+          ? 'Observes daylight savings.'
+          : undefined;
 
-    return [
-      tz,
-      {
-        label,
-        description,
-        glyph: observesDaylightSavings ? 'Sun' : undefined,
-      },
-    ];
-  })
-);
+  return {
+    label,
+    description,
+    glyph: observesDaylightSavings ? 'Sun' : undefined,
+  };
+}
+
+// Computed on first access: building the options for every timezone takes
+// hundreds of milliseconds and they are only shown in the settings modal.
+let timezoneOptions: Record<string, TimezoneOption> | undefined;
+
+export function getTimezoneOptions(): Record<string, TimezoneOption> {
+  return (timezoneOptions ??= getTimezones().reduce<
+    Record<string, TimezoneOption>
+  >((options, tz) => {
+    let option: TimezoneOption | undefined;
+    return Object.defineProperty(options, tz, {
+      enumerable: true,
+      get: () => (option ??= getTimezoneOption(tz)),
+    });
+  }, {}));
+}

@@ -1,4 +1,3 @@
-import { z } from '@mongodb-js/compass-user-data';
 import { type Logger } from '@mongodb-js/compass-logging';
 
 import type { ParsedGlobalPreferencesResult } from './global-config';
@@ -11,7 +10,7 @@ import type {
   DeriveValueFunction,
   CompassRunningEnvironment,
 } from './preferences-schema';
-import { allPreferencesProps } from './preferences-schema';
+import { getAllPreferencesProps } from './preferences-schema';
 import { InMemoryStorage } from './preferences-in-memory-storage';
 import type { PreferencesStorage } from './preferences-storage';
 import type { FeatureFlags } from './feature-flags';
@@ -60,6 +59,7 @@ export class Preferences {
   // Saved values take precedence over cloud-provided ones for the rest of the
   // session.
   private _savedOverrides: Partial<AllPreferences> = {};
+  private _pendingSave = Promise.resolve();
 
   constructor({
     logger,
@@ -92,7 +92,7 @@ export class Preferences {
         this._logger.mongoLogId(1_001_000_159),
         'preferences',
         'Created Preferences object with hardcoded options',
-        { options: this._globalPreferences.hardcoded }
+        { options: Object.keys(this._globalPreferences.hardcoded) }
       );
     }
   }
@@ -140,34 +140,41 @@ export class Preferences {
    * @param attributes One or more preferences to update.
    * @returns The currently active set of preferences.
    */
-  async savePreferences(
+  savePreferences(
     attributes: Partial<UserPreferences> = {}
   ): Promise<AllPreferences> {
-    const keys = Object.keys(attributes) as (keyof UserPreferences)[];
+    const pending = this._pendingSave.then(() =>
+      this._savePreferences(attributes)
+    );
+    this._pendingSave = pending.then(
+      () => undefined,
+      () => undefined
+    );
+    return pending;
+  }
+
+  private async _savePreferences(
+    attributes: Partial<UserPreferences>
+  ): Promise<AllPreferences> {
     const originalPreferences = this.getPreferences();
-    if (keys.length === 0) {
+    if (Object.keys(attributes).length === 0) {
       return originalPreferences;
     }
-
-    const previousOverrides = this._savedOverrides;
-    this._savedOverrides = { ...this._savedOverrides, ...attributes };
     try {
       await this._preferencesStorage.updatePreferences(attributes);
     } catch (err) {
-      this._savedOverrides = previousOverrides;
       this._logger.log.error(
         this._logger.mongoLogId(1_001_000_157),
         'preferences',
         'Failed to save preferences, error while saving models',
         {
-          error: (err as Error).message,
+          error: err instanceof Error ? err.name : undefined,
         }
       );
-      if (err instanceof z.ZodError) {
-        throw err;
-      }
+      throw err;
     }
 
+    this._savedOverrides = { ...this._savedOverrides, ...attributes };
     const newPreferences = this.getPreferences();
     this._afterPreferencesUpdate(originalPreferences, newPreferences);
 
@@ -239,6 +246,7 @@ export class Preferences {
 
     const originalValues = { ...values };
     const originalStates = { ...states };
+    const allPreferencesProps = getAllPreferencesProps();
 
     function deriveValue<K extends keyof AllPreferences>(
       key: K
@@ -280,6 +288,7 @@ export class Preferences {
    */
   getSettingsUIPreferences(): Partial<UserConfigurablePreferences> {
     const preferences = this.getPreferences();
+    const allPreferencesProps = getAllPreferencesProps();
     return Object.fromEntries(
       Object.entries(preferences).filter(([key]) => {
         const { ui, exposedInSettingsUI } =

@@ -1,13 +1,13 @@
 import type { DevtoolsProxyOptions } from '@mongodb-js/devtools-proxy-support';
 import { usePreference } from './react';
-import { allPreferencesProps } from './preferences-schema';
+import { getAllPreferencesProps } from './preferences-schema';
 import type { AllPreferences, PreferencesAccess, User } from '.';
 
 /**
  * Checks if a given preference name is valid (exists in the preferences schema).
  */
 export function isPreferenceNameValid(name: string): boolean {
-  return Object.hasOwn(allPreferencesProps, name);
+  return Object.hasOwn(getAllPreferencesProps(), name);
 }
 
 export function getActiveUserId(
@@ -46,7 +46,11 @@ export function isAIFeatureEnabled(
     enableGenAIFeatures,
     enableGenAIFeaturesAtlasOrg,
   } = preferences;
-  return enableGenAIFeatures && enableGenAIFeaturesAtlasOrg;
+  return (
+    process.env.COMPASS_DISABLE_AI !== '1' &&
+    enableGenAIFeatures &&
+    enableGenAIFeaturesAtlasOrg
+  );
 }
 
 export function useIsAIFeatureEnabled() {

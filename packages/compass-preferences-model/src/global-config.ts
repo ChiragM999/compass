@@ -74,14 +74,14 @@ async function loadGlobalPreferences(
     } else {
       config = yaml.load(file);
     }
-  } catch (error: any) {
+  } catch (error) {
     log.error(
       mongoLogId(1_001_000_155),
       'preferences',
       'Invalid global configuration file',
       {
         filename,
-        error: error?.message,
+        error: error instanceof Error ? error.name : undefined,
       }
     );
   }

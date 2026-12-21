@@ -1,8 +1,8 @@
 import { expect } from 'chai';
 import {
-  TIMEZONES,
-  SYSTEM_TIMEZONE,
-  TIMEZONE_OPTIONS,
+  getTimezones,
+  getSystemTimezone,
+  getTimezoneOptions,
   getUtcOffset,
   isSupportedTimezone,
   timezoneObservesDaylightSavings,
@@ -10,7 +10,7 @@ import {
 import { storedUserPreferencesProps } from './preferences-schema';
 
 function filterSystemTimezone(...candidates: string[]): string {
-  const timeZone = candidates.find((tz) => tz !== SYSTEM_TIMEZONE);
+  const timeZone = candidates.find((tz) => tz !== getSystemTimezone());
   if (!timeZone) {
     throw new Error('No suitable timezone for this test');
   }
@@ -18,16 +18,16 @@ function filterSystemTimezone(...candidates: string[]): string {
 }
 
 describe('timezone', function () {
-  describe('TIMEZONES', function () {
+  describe('getTimezones', function () {
     it('lists UTC first and the system timezone second', function () {
-      expect(TIMEZONES[0]).to.equal('UTC');
-      if (SYSTEM_TIMEZONE !== 'UTC') {
-        expect(TIMEZONES[1]).to.equal(SYSTEM_TIMEZONE);
+      expect(getTimezones()[0]).to.equal('UTC');
+      if (getSystemTimezone() !== 'UTC') {
+        expect(getTimezones()[1]).to.equal(getSystemTimezone());
       }
     });
 
     it('does not contain duplicates', function () {
-      expect(new Set(TIMEZONES).size).to.equal(TIMEZONES.length);
+      expect(new Set(getTimezones()).size).to.equal(getTimezones().length);
     });
   });
 
@@ -89,13 +89,13 @@ describe('timezone', function () {
     });
   });
 
-  describe('TIMEZONE_OPTIONS', function () {
+  describe('getTimezoneOptions', function () {
     it('returns one option per supported timezone', function () {
-      expect(Object.keys(TIMEZONE_OPTIONS)).to.deep.equal(TIMEZONES);
+      expect(Object.keys(getTimezoneOptions())).to.deep.equal(getTimezones());
     });
 
     it('labels UTC without an offset prefix', function () {
-      expect(TIMEZONE_OPTIONS['UTC']).to.deep.equal({
+      expect(getTimezoneOptions()['UTC']).to.deep.equal({
         label: 'UTC+00:00',
         description: 'Coordinated Universal Time',
         glyph: undefined,
@@ -103,7 +103,7 @@ describe('timezone', function () {
     });
 
     it('labels other timezones with their offset', function () {
-      expect(TIMEZONE_OPTIONS['Africa/Algiers'].label).to.equal(
+      expect(getTimezoneOptions()['Africa/Algiers'].label).to.equal(
         '(UTC+01:00) - Africa/Algiers'
       );
     });
@@ -113,8 +113,8 @@ describe('timezone', function () {
         'Europe/Berlin',
         'America/New_York'
       );
-      expect(TIMEZONE_OPTIONS[timeZone].glyph).to.equal('Sun');
-      expect(TIMEZONE_OPTIONS[timeZone].description).to.equal(
+      expect(getTimezoneOptions()[timeZone].glyph).to.equal('Sun');
+      expect(getTimezoneOptions()[timeZone].description).to.equal(
         'Observes daylight savings.'
       );
     });
@@ -124,14 +124,14 @@ describe('timezone', function () {
         'Africa/Algiers',
         'America/Phoenix'
       );
-      expect(TIMEZONE_OPTIONS[timeZone].glyph).to.equal(undefined);
+      expect(getTimezoneOptions()[timeZone].glyph).to.equal(undefined);
     });
 
     it('describes the system timezone', function () {
-      if (SYSTEM_TIMEZONE === 'UTC') {
+      if (getSystemTimezone() === 'UTC') {
         return this.skip();
       }
-      expect(TIMEZONE_OPTIONS[SYSTEM_TIMEZONE].description).to.equal(
+      expect(getTimezoneOptions()[getSystemTimezone()].description).to.equal(
         "Your system's timezone"
       );
     });
