@@ -18,3 +18,4 @@ export {
   initCompassMainFolderStorage,
   getCompassMainFolderStorage,
 } from './compass-main-folder-storage';
+export { writePrivateFile } from '@mongodb-js/compass-user-data';

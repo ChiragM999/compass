@@ -107,7 +107,14 @@ describe('CompassAuthServiceMain', function () {
     typeof util.getTrackingUserInfo
   >;
 
+  let setState: Sinon.SinonStubbedMember<
+    (typeof CompassAuthService)['secretStore']['setState']
+  >;
+
   beforeEach(function () {
+    setState = sandbox
+      .stub(CompassAuthService['secretStore'], 'setState')
+      .resolves();
     mockFetch.resetHistory();
     mockOidcPlugin.serialize.resetHistory();
     mockOidcPlugin.destroy.resetHistory();
@@ -129,12 +136,12 @@ describe('CompassAuthServiceMain', function () {
       serializedState?: string;
     }) => {
       pluginOptions = options;
-      return {
+      return Promise.resolve({
         ...mockOidcPlugin,
         mongoClientOptions: {
           authMechanismProperties: { OIDC_HUMAN_CALLBACK: oidcCallback },
         },
-      };
+      });
     };
 
     CompassAuthService['config'] = defaultConfig;
@@ -618,6 +625,54 @@ describe('CompassAuthServiceMain', function () {
     });
   });
 
+  describe('loading the plugin', function () {
+    it('should not use a plugin that finished loading after a reset', async function () {
+      const create = CompassAuthService['createMongoDBOIDCPlugin'];
+      let finishLoading: (() => void) | undefined;
+      CompassAuthService['createMongoDBOIDCPlugin'] = async (options) => {
+        await new Promise<void>((resolve) => {
+          finishLoading = resolve;
+        });
+        return create(options);
+      };
+      const staleRequest = CompassAuthService['requestOAuthToken']().then(
+        () => undefined,
+        (err: Error) => err.message
+      );
+      CompassAuthService['createMongoDBOIDCPlugin'] = create;
+      CompassAuthService['setupPlugin']();
+      await CompassAuthService['requestOAuthToken']();
+      const current = CompassAuthService['plugin'];
+      expect(current).to.not.eq(null);
+
+      finishLoading?.();
+      expect(await staleRequest).to.eq(
+        'Atlas service was reset while signing in'
+      );
+      expect(CompassAuthService['plugin']).to.eq(current);
+      expect(mockOidcPlugin.destroy).to.have.been.calledOnce;
+      expect(oidcCallback).to.have.been.calledOnce;
+    });
+
+    it('should load once for parallel requests and retry after a failure', async function () {
+      const create = CompassAuthService['createMongoDBOIDCPlugin'];
+      const load = sandbox.stub().callsFake(create);
+      load.onFirstCall().rejects(new Error('Failed to load'));
+      CompassAuthService['createMongoDBOIDCPlugin'] = load;
+      const failed = await CompassAuthService['requestOAuthToken']().then(
+        () => undefined,
+        (err: Error) => err.message
+      );
+      expect(failed).to.eq('Failed to load');
+
+      await Promise.all([
+        CompassAuthService['requestOAuthToken'](),
+        CompassAuthService['requestOAuthToken'](),
+      ]);
+      expect(load).to.have.been.calledTwice;
+    });
+  });
+
   describe('signOut', function () {
     it('should reset service state, revoke tokens, and destroy plugin', async function () {
       const logger = new EventEmitter();
@@ -648,6 +703,14 @@ describe('CompassAuthServiceMain', function () {
         token_type_hint: 'refresh_token',
         client_id: '1234abcd',
       });
+    });
+
+    it('should clear the stored state when signing out', async function () {
+      CompassAuthService['currentUser'] = { sub: '1234' };
+      await CompassAuthService.signOut();
+      await CompassAuthService.onExit();
+      expect(setState).to.have.been.calledOnceWith(undefined);
+      expect(mockOidcPlugin.serialize).not.to.have.been.called;
     });
 
     it('should throw when called before sign in', async function () {

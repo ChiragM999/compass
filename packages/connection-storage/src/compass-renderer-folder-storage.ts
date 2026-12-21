@@ -35,9 +35,7 @@ class CompassRendererFolderStorage implements FolderStorage {
     return this.ipc.load();
   }
 
-  async save(options: {
-    folderOrganization: FolderOrganization;
-  }): Promise<void> {
+  async save(options: Parameters<FolderStorage['save']>[0]): Promise<void> {
     await this.ipc.save(options);
   }
 }

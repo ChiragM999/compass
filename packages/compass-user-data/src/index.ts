@@ -6,6 +6,7 @@ export type {
 export {
   IUserData,
   FileUserData,
+  writePrivateFile,
   AtlasUserData,
   assertsUserDataType,
   isUserScopedUserDataType,

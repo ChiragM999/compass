@@ -3,6 +3,7 @@ import { createLogger } from '@mongodb-js/compass-logging';
 import { FileUserData, z } from '@mongodb-js/compass-user-data';
 import type { IUserData } from '@mongodb-js/compass-user-data';
 import type { FolderOrganization, FolderStorage } from './folder-storage';
+import { isFolderNameEqual } from './folder';
 import { reconcileFolderOrganization } from './folder-recovery';
 
 const { log, mongoLogId } = createLogger('FOLDER-STORAGE');
@@ -40,7 +41,78 @@ const EMPTY_FOLDER_ORGANIZATION: FolderOrganization = {
   assignments: {},
 };
 
+function applyOrganizationChanges(
+  current: FolderOrganization,
+  previous: FolderOrganization,
+  updated: FolderOrganization
+): FolderOrganization {
+  const folders = new Map(current.folders.map((folder) => [folder.id, folder]));
+  const previousFolders = new Map(
+    previous.folders.map((folder) => [folder.id, folder])
+  );
+  const updatedIds = new Set(updated.folders.map(({ id }) => id));
+
+  for (const { id } of previous.folders) {
+    if (!updatedIds.has(id)) {
+      folders.delete(id);
+    }
+  }
+  for (const updatedFolder of updated.folders) {
+    const { id, name, color, lastModifiedAt } = updatedFolder;
+    const old = previousFolders.get(id);
+    if (
+      old?.name !== name &&
+      [...folders.values()].some(
+        (folder) => folder.id !== id && isFolderNameEqual(folder.name, name)
+      )
+    ) {
+      throw new Error('A folder with this name already exists');
+    }
+    if (!old) {
+      folders.set(id, updatedFolder);
+      continue;
+    }
+    const changes = {
+      ...(old.name !== name && { name }),
+      ...(old.color !== color && { color }),
+      ...(old.lastModifiedAt?.getTime() !== lastModifiedAt?.getTime() && {
+        lastModifiedAt,
+      }),
+    };
+    if (Object.keys(changes).length > 0) {
+      const currentFolder = folders.get(id);
+      if (!currentFolder) {
+        throw new Error('The folder was removed in another window');
+      }
+      folders.set(id, { ...currentFolder, ...changes });
+    }
+  }
+
+  const assignments = { ...current.assignments };
+  for (const [id, oldFolder] of Object.entries(previous.assignments)) {
+    if (
+      !Object.hasOwn(updated.assignments, id) &&
+      (updatedIds.has(oldFolder) || assignments[id] === oldFolder)
+    ) {
+      delete assignments[id];
+    }
+  }
+  for (const [id, folderId] of Object.entries(updated.assignments)) {
+    if (previous.assignments[id] !== folderId) {
+      if (!folders.has(folderId)) {
+        throw new Error('The destination folder was removed in another window');
+      }
+      assignments[id] = folderId;
+    }
+  }
+  return reconcileFolderOrganization({
+    folders: [...folders.values()],
+    assignments,
+  }).folderOrganization;
+}
+
 class CompassMainFolderStorage implements FolderStorage {
+  private pendingSave = Promise.resolve();
   private readonly userData: IUserData<typeof FolderOrganizationSchema>;
 
   constructor(
@@ -85,12 +157,38 @@ class CompassMainFolderStorage implements FolderStorage {
     return reconciled;
   }
 
-  async save({
+  save(options: Parameters<FolderStorage['save']>[0]): Promise<void> {
+    const pending = this.pendingSave.then(() => this.commit(options));
+    this.pendingSave = pending.catch(() => undefined);
+    return pending;
+  }
+
+  private async commit({
     folderOrganization,
-  }: {
-    folderOrganization: FolderOrganization;
-  }): Promise<void> {
+    previousOrganization,
+  }: Parameters<FolderStorage['save']>[0]): Promise<void> {
     try {
+      if (previousOrganization) {
+        const current = await this.userData
+          .readOne(FOLDER_ORGANIZATION_ID, {
+            ignoreErrors: false,
+          })
+          .catch((error: unknown) => {
+            if (
+              error instanceof Error &&
+              'code' in error &&
+              error.code === 'ENOENT'
+            ) {
+              return EMPTY_FOLDER_ORGANIZATION;
+            }
+            throw error;
+          });
+        folderOrganization = applyOrganizationChanges(
+          current ?? EMPTY_FOLDER_ORGANIZATION,
+          previousOrganization,
+          folderOrganization
+        );
+      }
       const ok = await this.userData.write(
         FOLDER_ORGANIZATION_ID,
         folderOrganization

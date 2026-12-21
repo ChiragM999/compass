@@ -101,9 +101,11 @@ export async function importFolders(
 ): Promise<void> {
   try {
     const imported = deserializeFolders(content);
+    const previousOrganization = await folderStorage.load();
     await folderStorage.save({
+      previousOrganization,
       folderOrganization: mergeImportedFolders(
-        await folderStorage.load(),
+        previousOrganization,
         imported,
         connectionIds
       ),

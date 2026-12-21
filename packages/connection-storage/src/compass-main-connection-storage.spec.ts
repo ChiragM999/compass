@@ -220,7 +220,7 @@ describe('ConnectionStorage', function () {
         connectionInfo: {
           id,
           connectionOptions: {
-            connectionString: 'mongodb://root:password@localhost:27017',
+            connectionString: 'mongodb://localhost:27017',
           },
         },
       });

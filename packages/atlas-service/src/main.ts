@@ -9,11 +9,8 @@ import type {
   MongoDBOIDCPlugin,
   MongoDBOIDCPluginOptions,
 } from '@mongodb-js/oidc-plugin';
-import {
-  createMongoDBOIDCPlugin,
-  hookLoggerToMongoLogWriter as oidcPluginHookLoggerToMongoLogWriter,
-} from '@mongodb-js/oidc-plugin';
-import { oidcServerRequestHandler } from '@mongodb-js/devtools-connect';
+import type * as OidcPlugin from '@mongodb-js/oidc-plugin';
+import type * as DevtoolsConnect from '@mongodb-js/devtools-connect';
 import type { HadronIpcMain } from '@mongodb-js/hadron-ipc';
 import { ipcMain } from '@mongodb-js/hadron-ipc';
 import { createLogger, mongoLogId } from '@mongodb-js/compass-logging';
@@ -41,18 +38,12 @@ const track = createIpcTrack();
 
 const REDIRECT_URI = 'http://127.0.0.1:0/compass/oauth/callback';
 
-const redirectRequestHandler = oidcServerRequestHandler.bind(null, {
-  productName: 'Compass',
-  productDocsLink: 'https://www.mongodb.com/docs/compass',
-});
-
 const TOKEN_TYPE_TO_HINT = {
   accessToken: 'access_token',
   refreshToken: 'refresh_token',
 } as const;
 
 interface CompassAuthHTTPClient {
-  agent: Agent | undefined;
   fetch: (url: string, init: RequestInit) => Promise<Response>;
 }
 
@@ -76,6 +67,8 @@ export class CompassAuthService {
   private static oidcPluginLogger = new OidcPluginLogger();
 
   private static plugin: MongoDBOIDCPlugin | null = null;
+
+  private static loadPlugin: (() => Promise<MongoDBOIDCPlugin>) | null = null;
 
   private static currentUser: AtlasUserInfo | null = null;
 
@@ -154,21 +147,75 @@ export class CompassAuthService {
     return ['auth-code'];
   }
 
-  private static createMongoDBOIDCPlugin = createMongoDBOIDCPlugin;
+  private static createMongoDBOIDCPlugin = async (
+    options: MongoDBOIDCPluginOptions
+  ): Promise<MongoDBOIDCPlugin> => {
+    // Signing out replaces the logger, keep the one this plugin was created for
+    const logger = this.oidcPluginLogger;
+    const oidcPlugin: typeof OidcPlugin = await import(
+      // @ts-expect-error the types of this package don't cover its esm entry point
+      '@mongodb-js/oidc-plugin'
+    );
+    const devtoolsConnect: typeof DevtoolsConnect = await import(
+      // @ts-expect-error same as above
+      '@mongodb-js/devtools-connect'
+    );
+    oidcPlugin.hookLoggerToMongoLogWriter(logger, log.unbound, 'AtlasService');
+    return oidcPlugin.createMongoDBOIDCPlugin({
+      ...options,
+      redirectServerRequestHandler:
+        devtoolsConnect.oidcServerRequestHandler.bind(null, {
+          productName: 'Compass',
+          productDocsLink: 'https://www.mongodb.com/docs/compass',
+        }),
+    });
+  };
 
-  private static setupPlugin(serializedState?: string) {
+  // The plugin brings in an http server and an OpenID client, so it is created
+  // with the first token request instead of at startup
+  private static setupPlugin(
+    serializedState?: string | (() => Promise<string | undefined>)
+  ) {
+    let loading: Promise<MongoDBOIDCPlugin> | undefined;
+    const load = async () => {
+      try {
+        const state =
+          typeof serializedState === 'function'
+            ? await serializedState()
+            : serializedState;
+        const plugin = await this.createPlugin(state);
+        if (this.loadPlugin !== loadPlugin) {
+          // The service was reset while this plugin was loading, it must not
+          // replace the new one or continue to sign in
+          await plugin.destroy();
+          throw new Error('Atlas service was reset while signing in');
+        }
+        return (this.plugin = plugin);
+      } catch (err) {
+        // Let the next request try again
+        loading = undefined;
+        throw err;
+      }
+    };
+    const loadPlugin = () => (loading ??= load());
+    this.plugin = null;
+    this.loadPlugin = loadPlugin;
+  }
+
+  private static async createPlugin(
+    serializedState?: string
+  ): Promise<MongoDBOIDCPlugin> {
     // Allows tests to extend or disable (with `0`) the time the oidc-plugin
     // waits for the opened browser to reach the auth URL. The default is 10s which
     // may be too short for E2E tests, causing flaky failures.
     const openBrowserTimeoutOverride =
       process.env.COMPASS_OIDC_OPEN_BROWSER_TIMEOUT_OVERRIDE;
 
-    this.plugin = this.createMongoDBOIDCPlugin({
+    return await this.createMongoDBOIDCPlugin({
       skipNonceInAuthCodeRequest: true,
       defaultScopes: ['offline_access'],
       discoveryAlgorithm: 'oauth2',
       redirectURI: REDIRECT_URI,
-      redirectServerRequestHandler: redirectRequestHandler,
       openBrowser: async ({ url }) => {
         await this.openExternal(url);
       },
@@ -181,11 +228,6 @@ export class CompassAuthService {
       customFetch: this
         .fetch as unknown as MongoDBOIDCPluginOptions['customFetch'],
     });
-    oidcPluginHookLoggerToMongoLogWriter(
-      this.oidcPluginLogger,
-      log.unbound,
-      'AtlasService'
-    );
   }
 
   static init(
@@ -213,10 +255,15 @@ export class CompassAuthService {
         'Atlas service initialized',
         { config: this.config }
       );
+      if (!this.options.isAtlasSignInEnabled()) {
+        this.setupPlugin(() => this.secretStore.getState());
+        return;
+      }
       const serializedState = await this.secretStore.getState();
       this.setupPlugin(serializedState);
-      if (serializedState && this.options.isAtlasSignInEnabled())
+      if (serializedState) {
         await this.restoreCurrentUser();
+      }
     })());
   }
 
@@ -228,20 +275,24 @@ export class CompassAuthService {
     throwIfAtlasSignInDisabled(this.options.isAtlasSignInEnabled());
   }
 
-  private static requestOAuthToken({ signal }: { signal?: AbortSignal } = {}) {
+  private static async requestOAuthToken({
+    signal,
+  }: { signal?: AbortSignal } = {}) {
     signal?.throwIfAborted();
     this.throwIfNetworkTrafficDisabled();
     // Even if we still have a usable token stored, we should not to use it
     // when Atlas sign in is disabled for the organization
     this.throwIfAtlasSignInDisabled();
 
-    if (!this.plugin) {
+    const plugin = this.plugin ?? (await this.loadPlugin?.());
+
+    if (!plugin) {
       throw new Error(
         'Trying to use the oidc-plugin before service is initialised'
       );
     }
 
-    return this.plugin.mongoClientOptions.authMechanismProperties.OIDC_HUMAN_CALLBACK(
+    return plugin.mongoClientOptions.authMechanismProperties.OIDC_HUMAN_CALLBACK(
       {
         idpInfo: {
           clientId: this.config.atlasLogin.clientId,
@@ -374,40 +425,40 @@ export class CompassAuthService {
   }
 
   static async signOut(): Promise<void> {
-    if (!this.currentUser) {
+    const userInfo = this.currentUser;
+    if (!userInfo) {
       throw new Error("Can't sign out if not signed in yet");
     }
-    try {
-      await this.revoke({ tokenType: 'refreshToken' });
-    } catch (err) {
-      if (!(err as any).statusCode) {
-        throw err;
-      }
-      log.error(
-        mongoLogId(1_001_000_393),
-        'AtlasService',
-        'Failed to revoke refresh token',
-        { error: (err as Error).stack }
-      );
-      // Not much we can do if revoking failed with a network error, practically
-      // this is not a failed state for the app, we already cleaned up token
-      // from everywhere, so we just ignore this
+
+    const loadPlugin = this.loadPlugin;
+    const refreshToken = await this.maybeGetToken({
+      tokenType: 'refreshToken',
+    });
+    if (this.loadPlugin !== loadPlugin) {
+      return;
     }
-    // Reset and recreate event emitter so that we don't accidentally react on
-    // any old plugin instance events
+
+    const plugin = this.plugin;
     this.oidcPluginLogger.removeAllListeners();
     this.oidcPluginLogger = new OidcPluginLogger();
     this.attachOidcPluginLoggerEvents();
-    // Destroy old plugin and setup new one
-    await this.plugin?.destroy();
     this.setupPlugin();
-    // Keep a copy of current user info for tracking
-    const userInfo = this.currentUser;
-    // Reset service state
     this.currentUser = null;
-    this.oidcPluginLogger.emit('atlas-service-signed-out');
 
+    const clearStoredState = this.secretStore.setState(undefined);
+    this.oidcPluginLogger.emit('atlas-service-signed-out');
     track('Atlas Sign Out', getTrackingUserInfo(userInfo));
+
+    const revoke = refreshToken
+      ? this.revokeToken(refreshToken, 'refreshToken').catch(() => {
+          log.error(
+            mongoLogId(1_001_000_393),
+            'AtlasService',
+            'Failed to revoke refresh token'
+          );
+        })
+      : undefined;
+    await Promise.all([clearStoredState, plugin?.destroy(), revoke]);
   }
 
   // For every case where we request token, if requesting token fails we still
@@ -463,18 +514,24 @@ export class CompassAuthService {
 
   static async revoke({
     signal,
-    tokenType,
+    tokenType = 'accessToken',
   }: {
     signal?: AbortSignal;
     tokenType?: 'accessToken' | 'refreshToken';
   } = {}): Promise<void> {
     this.throwIfNetworkTrafficDisabled();
+    const token = await this.maybeGetToken({ signal, tokenType });
+    await this.revokeToken(token ?? '', tokenType, signal);
+  }
+
+  private static async revokeToken(
+    token: string,
+    tokenType: 'accessToken' | 'refreshToken',
+    signal?: AbortSignal
+  ): Promise<void> {
+    this.throwIfNetworkTrafficDisabled();
     // TODO(COMPASS-7094): use the discovery endpoint instead of hardcoding this
     const url = new URL(`${this.config.atlasLogin.issuer}/tokens/revoke`);
-
-    tokenType ??= 'accessToken';
-
-    const token = await this.maybeGetToken({ signal, tokenType });
 
     await this.fetch(url.toString(), {
       method: 'POST',
@@ -487,7 +544,7 @@ export class CompassAuthService {
         Accept: 'application/json',
         'Content-Type': 'application/x-www-form-urlencoded',
       },
-      signal: signal,
+      signal,
     });
 
     log.info(
@@ -498,12 +555,15 @@ export class CompassAuthService {
   }
 
   static async onExit() {
-    // Haven't even created the oidc-plugin yet, nothing to store
-    if (!this.plugin) {
-      return;
-    }
+    const plugin = this.plugin;
     try {
-      await this.secretStore.setState(await this.plugin.serialize());
+      if (plugin) {
+        const state = await plugin.serialize();
+        if (this.plugin === plugin) {
+          await this.secretStore.setState(state);
+        }
+      }
+      await this.secretStore.flush();
     } catch (err) {
       log.warn(
         mongoLogId(1_001_000_221),

@@ -149,7 +149,7 @@ describe('auto connection argument parsing', function () {
       expect.fail('missed exception');
     } catch (err: any) {
       expect(err.message).to.equal(
-        "Could not find connection with id '0000000-0000-0000-0000-000000000000' in connection file 'filename'"
+        "Could not find the requested connection in connection file 'filename'"
       );
     }
   });

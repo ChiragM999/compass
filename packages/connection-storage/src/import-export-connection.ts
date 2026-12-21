@@ -170,9 +170,7 @@ export async function deserializeConnections(
     const { version } = parsed;
     if (!version || version !== kCurrentVersion) {
       throw new CompassImportError(
-        `Input is in unrecognized format (expected version ${kCurrentVersion}, got ${String(
-          version
-        )})`
+        `Input is in unrecognized format (expected version ${kCurrentVersion}${typeof version === 'number' ? `, got ${version}` : ''})`
       );
     }
 
@@ -205,8 +203,14 @@ export async function deserializeConnections(
             );
           }
           decrypter ??= new Decrypter(passphrase);
-          const { secrets } =
-            EJSON.parse(await decrypter.decrypt(connectionSecrets)) ?? {};
+          const decrypted = await decrypter
+            .decrypt(connectionSecrets)
+            .catch(() => {
+              throw new CompassImportError(
+                'Cannot decrypt due to corrupt data or wrong passphrase'
+              );
+            });
+          const { secrets } = EJSON.parse(decrypted) ?? {};
           if (!secrets) {
             throw new CompassImportError(
               'Input file contained invalid encrypted data'
@@ -221,15 +225,11 @@ export async function deserializeConnections(
         return connectionInfo;
       })
     );
-  } catch (err: any) {
+  } catch (err) {
     if (err instanceof CompassImportError) {
       throw err;
     }
-    const newErr = new CompassImportError(
-      `Could not parse connections list: ${String(err.message)}`
-    );
-    newErr.stack = err.stack;
-    throw newErr;
+    throw new CompassImportError('Could not parse connections list');
   }
 
   return connections;

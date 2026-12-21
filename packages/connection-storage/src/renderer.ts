@@ -5,3 +5,4 @@ export type {
 export * from './compass-renderer-connection-storage';
 export type { Folder, FolderOrganization } from './folder-storage';
 export * from './compass-renderer-folder-storage';
+export { writePrivateFile } from '@mongodb-js/compass-user-data';

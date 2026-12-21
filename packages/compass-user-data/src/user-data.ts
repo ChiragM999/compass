@@ -6,6 +6,13 @@ import writeFile from 'write-file-atomic';
 import { getStoragePath } from './storage-path';
 import { Semaphore } from './semaphore';
 
+export async function writePrivateFile(
+  filename: string,
+  contents: string
+): Promise<void> {
+  await writeFile(filename, contents, { encoding: 'utf8', mode: 0o600 });
+}
+
 const { log, mongoLogId } = createLogger('COMPASS-USER-STORAGE');
 
 const validUserDataTypes = [
@@ -274,14 +281,12 @@ export class FileUserData<T extends z.ZodType> extends IUserData<T> {
           'Error parsing data',
           {
             path: absolutePath,
-            error: (error as Error).message,
           }
         );
         return undefined;
       }
       log.error(mongoLogId(1_001_000_235), 'Filesystem', 'Error parsing data', {
         path: absolutePath,
-        error: (error as Error).message,
       });
       throw error;
     }
@@ -317,6 +322,13 @@ export class FileUserData<T extends z.ZodType> extends IUserData<T> {
       await fs.unlink(absolutePath);
       return true;
     } catch (error) {
+      if (
+        error instanceof Error &&
+        'code' in error &&
+        error.code === 'ENOENT'
+      ) {
+        return true;
+      }
       log.error(
         mongoLogId(1_001_000_236),
         'Filesystem',

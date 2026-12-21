@@ -80,6 +80,28 @@ const ConnectionSchema: z.Schema<ConnectionWithLegacyProps> = z
 class CompassMainConnectionStorage implements ConnectionStorage {
   private readonly userData: FileUserData<typeof ConnectionSchema>;
 
+  // Other windows may still hold the credential-free representation until restart.
+  private readonly unavailableSecrets = new Set<string>();
+  private readonly pendingWrites = new Map<string, Promise<unknown>>();
+
+  private async withConnectionWrite<T>(
+    id: string,
+    write: () => Promise<T>
+  ): Promise<T> {
+    const previous = this.pendingWrites.get(id);
+    const pending = (
+      previous ? previous.catch(() => undefined) : Promise.resolve()
+    ).then(write);
+    this.pendingWrites.set(id, pending);
+    try {
+      return await pending;
+    } finally {
+      if (this.pendingWrites.get(id) === pending) {
+        this.pendingWrites.delete(id);
+      }
+    }
+  }
+
   private readonly version = 1;
   private readonly maxAllowedRecentConnections = 10;
   private readonly ipcMain: ConnectionStorageIPCMain;
@@ -154,27 +176,51 @@ class CompassMainConnectionStorage implements ConnectionStorage {
   }): Promise<void> {
     signal?.throwIfAborted();
     try {
-      const { secrets, connectionInfo: connectionInfoWithoutSecrets } =
-        extractSecrets(connectionInfo);
-
-      let connectionSecrets: string | undefined = undefined;
-      try {
-        connectionSecrets = this.encryptSecrets(secrets);
-      } catch (e) {
-        log.error(
-          mongoLogId(1_001_000_202),
-          'Connection Storage',
-          'Failed to encrypt secrets',
-          { message: (e as Error).message }
-        );
-      }
-      await this.userData.write(connectionInfo.id, {
-        _id: connectionInfo.id,
-        connectionInfo: connectionInfoWithoutSecrets,
-        connectionSecrets,
-        version: this.version,
+      await this.withConnectionWrite(connectionInfo.id, async () => {
+        signal?.throwIfAborted();
+        const { secrets, connectionInfo: connectionInfoWithoutSecrets } =
+          extractSecrets(connectionInfo);
+        const connectionSecrets = this.encryptSecrets(secrets);
+        // Credentials that were typed in again replace the unreadable ones
+        if (
+          this.unavailableSecrets.has(connectionInfo.id) &&
+          !connectionSecrets
+        ) {
+          throw new Error(
+            'Saved credentials are unavailable. Enter them again, or restart the application after restoring access to the system key store.'
+          );
+        }
+        if (!connectionSecrets && !safeStorage?.isEncryptionAvailable()) {
+          const existing = await this.userData
+            .readOne(connectionInfo.id, { ignoreErrors: false })
+            .catch((error: unknown) => {
+              if (
+                error instanceof Error &&
+                'code' in error &&
+                error.code === 'ENOENT'
+              ) {
+                return undefined;
+              }
+              throw error;
+            });
+          if (existing?.connectionSecrets) {
+            throw new Error(
+              'Saved credentials are unavailable. Restore access to the system key store before saving.'
+            );
+          }
+        }
+        if (
+          !(await this.userData.write(connectionInfo.id, {
+            _id: connectionInfo.id,
+            connectionInfo: connectionInfoWithoutSecrets,
+            connectionSecrets,
+            version: this.version,
+          }))
+        ) {
+          throw new Error('Failed to write connection');
+        }
+        this.unavailableSecrets.delete(connectionInfo.id);
       });
-      await this.afterConnectionHasBeenSaved(connectionInfo);
     } catch (err) {
       log.error(
         mongoLogId(1_001_000_103),
@@ -184,6 +230,16 @@ class CompassMainConnectionStorage implements ConnectionStorage {
       );
 
       throw err;
+    }
+    try {
+      await this.afterConnectionHasBeenSaved(connectionInfo);
+    } catch (err) {
+      log.error(
+        mongoLogId(1_001_000_202),
+        'Connection Storage',
+        'Failed to prune recent connections',
+        { error: err instanceof Error ? err.name : undefined }
+      );
     }
   }
 
@@ -199,7 +255,13 @@ class CompassMainConnectionStorage implements ConnectionStorage {
       return;
     }
     try {
-      await this.userData.delete(id);
+      await this.withConnectionWrite(id, async () => {
+        signal?.throwIfAborted();
+        if (!(await this.userData.delete(id))) {
+          throw new Error('Failed to delete connection');
+        }
+        this.unavailableSecrets.delete(id);
+      });
     } catch (err) {
       log.error(
         mongoLogId(1_001_000_104),
@@ -236,9 +298,14 @@ class CompassMainConnectionStorage implements ConnectionStorage {
         password,
       }: Pick<AutoConnectPreferences, 'username' | 'password'>
     ): ConnectionInfo => {
-      const connectionString = new ConnectionString(
-        connectionInfo.connectionOptions.connectionString
-      );
+      let connectionString: ConnectionString;
+      try {
+        connectionString = new ConnectionString(
+          connectionInfo.connectionOptions.connectionString
+        );
+      } catch {
+        throw new Error('Invalid MongoDB connection string');
+      }
       if (username) connectionString.username = encodeURIComponent(username);
       if (password) connectionString.password = encodeURIComponent(password);
       return {
@@ -273,7 +340,7 @@ class CompassMainConnectionStorage implements ConnectionStorage {
       const connectionInfo = connections.find((c) => c.id === id);
       if (!connectionInfo) {
         throw new Error(
-          `Could not find connection with id '${id}' in connection file '${file}'`
+          `Could not find the requested connection in connection file '${file}'`
         );
       }
       return applyUsernameAndPassword(connectionInfo, {
@@ -401,6 +468,9 @@ class CompassMainConnectionStorage implements ConnectionStorage {
     try {
       secrets = this.decryptSecrets(storedConnectionSecrets);
     } catch (e) {
+      if (storedConnectionInfo) {
+        this.unavailableSecrets.add(storedConnectionInfo.id);
+      }
       log.error(
         mongoLogId(1_001_000_208),
         'Connection Storage',

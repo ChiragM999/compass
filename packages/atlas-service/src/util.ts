@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import type * as plugin from '@mongodb-js/oidc-plugin';
 import { defaultsDeep } from 'lodash';
 
@@ -250,6 +249,10 @@ export function getAtlasConfigForPreset(
 }
 
 export function getTrackingUserInfo(userInfo: AtlasUserInfo) {
+  // The window loads this file at startup, but never signs in
+  const { createHash }: typeof import('node:crypto') =
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    require('node:crypto');
   return {
     // AUID is shared Cloud user identificator that can be tracked through
     // various MongoDB properties
