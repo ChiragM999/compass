@@ -70,6 +70,7 @@ export type SortDirection = 'asc' | 'desc';
 
 export type RootState = ReturnType<typeof reducer>;
 export type IndexesExtraArgs = {
+  loadIndexes: () => Promise<void>;
   globalAppRegistry: AppRegistry;
   localAppRegistry: AppRegistry;
   logger: Logger;

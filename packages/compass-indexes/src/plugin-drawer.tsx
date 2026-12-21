@@ -1,4 +1,4 @@
-import React, { useCallback } from 'react';
+import React, { useCallback, useEffect, useRef } from 'react';
 import {
   css,
   DrawerSection,
@@ -8,15 +8,33 @@ import {
   spacing,
 } from '@mongodb-js/compass-components';
 import { usePreference } from '@mongodb-js/compass-preferences-model/provider';
+import { useIsVisibleWorkspaceTab } from '@mongodb-js/compass-workspaces/provider';
 import { connect } from 'react-redux';
-import type { CollectionSubtab } from '@mongodb-js/workspace-info';
+import { useLoadIndexes } from './stores/store';
 import type { RootState } from './modules';
 import IndexesListDrawerView from './components/drawer-views/indexes-list-drawer-view';
-import CreateSearchIndexView from './components/drawer-views/create-search-index-drawer-view';
-import EditSearchIndexView from './components/drawer-views/edit-search-index-drawer-view';
+import type { CollectionSubtab } from '@mongodb-js/workspace-info';
+import type LazyCreateSearchIndexView from './components/drawer-views/create-search-index-drawer-view';
+import type LazyEditSearchIndexView from './components/drawer-views/edit-search-index-drawer-view';
 import { openIndexesListDrawerView } from './modules/indexes-drawer';
 import type { IndexesDrawerViewType } from './modules/indexes-drawer';
+import type { SearchIndexDraft } from './components/drawer-views/drawer-view-hooks';
 import CreateIndexModal from './components/create-index-modal/create-index-modal';
+
+const CreateSearchIndexView = React.lazy<typeof LazyCreateSearchIndexView>(
+  // @ts-expect-error the bundler resolves this path, see compass/src/main/index.ts
+  () => import('./components/drawer-views/create-search-index-drawer-view')
+);
+
+const EditSearchIndexView = React.lazy<typeof LazyEditSearchIndexView>(
+  // @ts-expect-error the bundler resolves this path, see compass/src/main/index.ts
+  () => import('./components/drawer-views/edit-search-index-drawer-view')
+);
+
+function LoadDrawerIndexes() {
+  useLoadIndexes();
+  return null;
+}
 
 const indexesTitleLinkStyles = css({
   width: 'fit-content',
@@ -50,6 +68,14 @@ const Drawer = ({
   openIndexesListDrawerView,
 }: DrawerProps) => {
   const enableAtlasSearchIndexes = usePreference('enableAtlasSearchIndexes');
+  const isVisible = useIsVisibleWorkspaceTab();
+
+  const draftRef = useRef<SearchIndexDraft | null>(null);
+  useEffect(() => {
+    if (currentView === 'indexes-list') {
+      draftRef.current = null;
+    }
+  }, [currentView]);
 
   const beforeSectionHide = useCallback(async () => {
     if (!isDirty) {
@@ -97,12 +123,19 @@ const Drawer = ({
         disabled={subTab === 'Indexes'}
         beforeSectionHide={beforeSectionHide}
       >
+        <LoadDrawerIndexes />
         {currentView === 'indexes-list' && <IndexesListDrawerView />}
-        {currentView === 'create-search-index' && <CreateSearchIndexView />}
-        {currentView === 'edit-search-index' && <EditSearchIndexView />}
+        <React.Suspense fallback={null}>
+          {currentView === 'create-search-index' && (
+            <CreateSearchIndexView draftRef={draftRef} />
+          )}
+          {currentView === 'edit-search-index' && (
+            <EditSearchIndexView draftRef={draftRef} />
+          )}
+        </React.Suspense>
       </DrawerSection>
       {/* The drawer tab will re-use this modal for creating regular indexes */}
-      {subTab !== 'Indexes' && <CreateIndexModal />}
+      {isVisible && subTab !== 'Indexes' && <CreateIndexModal />}
     </>
   );
 };

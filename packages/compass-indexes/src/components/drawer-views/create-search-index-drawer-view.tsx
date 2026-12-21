@@ -56,7 +56,9 @@ import {
 import {
   useOnAsyncSuccess,
   useIndexDefinitionChange,
+  useSearchIndexDraft,
 } from './drawer-view-hooks';
+import type { SearchIndexDraft } from './drawer-view-hooks';
 
 /**
  * Strips snippet tab-stop placeholders (e.g. `${1:default}` → `default`)
@@ -98,6 +100,7 @@ type CreateSearchIndexViewProps = {
     type?: string;
   }) => void;
   onIndexDefinitionEdit: (isDirty: boolean) => void;
+  draftRef?: React.MutableRefObject<SearchIndexDraft | null>;
 };
 
 const CreateSearchIndexDrawerView: React.FunctionComponent<
@@ -112,6 +115,7 @@ const CreateSearchIndexDrawerView: React.FunctionComponent<
   onResetCreateState,
   createIndex,
   onIndexDefinitionEdit,
+  draftRef,
 }) => {
   const track = useTelemetry();
   const connectionInfoRef = useConnectionInfoRef();
@@ -152,7 +156,7 @@ const CreateSearchIndexDrawerView: React.FunctionComponent<
   const [vectorTemplateChoice, setVectorTemplateChoice] =
     useState<VectorIndexTemplateChoice>(defaultVectorTemplateChoice);
 
-  const [indexDefinition, setIndexDefinition] = useState(
+  const [initialDefinition] = useState(() =>
     normalizeSnippet(
       currentIndexType === 'vectorSearch'
         ? defaultVectorTemplateChoice === 'autoEmbed'
@@ -161,12 +165,26 @@ const CreateSearchIndexDrawerView: React.FunctionComponent<
         : ATLAS_SEARCH_TEMPLATES[0].snippet
     )
   );
-  const [name, setName] = useState(
-    getNextAvailableIndexName(
-      searchIndexes,
-      currentIndexType === 'vectorSearch' ? 'vector_index' : 'default'
-    )
+  const { restored, keepDraft } = useSearchIndexDraft(
+    draftRef,
+    `create ${currentIndexType}`,
+    initialDefinition,
+    onIndexDefinitionEdit
   );
+  const [indexDefinition, setIndexDefinition] = useState(
+    restored?.definition ?? initialDefinition
+  );
+  const [name, setName] = useState(
+    () =>
+      restored?.name ??
+      getNextAvailableIndexName(
+        searchIndexes,
+        currentIndexType === 'vectorSearch' ? 'vector_index' : 'default'
+      )
+  );
+  useEffect(() => {
+    keepDraft({ definition: indexDefinition, name });
+  }, [keepDraft, indexDefinition, name]);
 
   const { atlasMetadata } = useConnectionInfo();
   const { isSearchIndexesWritable } = useSelector(

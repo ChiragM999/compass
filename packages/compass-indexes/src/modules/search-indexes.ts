@@ -407,6 +407,7 @@ export default function reducer(
     return {
       ...state,
       indexes,
+      error: undefined,
       status: FetchStatuses.READY,
     };
   }

@@ -22,6 +22,7 @@ import type { State as RegularIndexesState } from '../../modules/regular-indexes
 import type { State as SearchIndexesState } from '../../modules/search-indexes';
 import { FetchStatuses } from '../../utils/fetch-status';
 import type { FetchStatus } from '../../utils/fetch-status';
+import { useLoadIndexes } from '../../stores/store';
 import type { RootState } from '../../modules';
 import {
   CreateSearchIndexModal,
@@ -133,6 +134,7 @@ export function Indexes({
   refreshRegularIndexes,
   refreshSearchIndexes,
 }: IndexesProps) {
+  useLoadIndexes();
   const [atlasBannerDismissed, setDismissed] = usePersistedState(
     DISMISSED_SEARCH_INDEXES_BANNER_LOCAL_STORAGE_KEY,
     false

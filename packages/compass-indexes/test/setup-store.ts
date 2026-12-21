@@ -1,6 +1,13 @@
 import { EventEmitter } from 'node:events';
 import Sinon from 'sinon';
 import type AppRegistry from '@mongodb-js/compass-app-registry';
+import type {
+  IndexesDataService,
+  IndexesPluginOptions,
+  IndexesPluginServices,
+  IndexesStore,
+} from '../src/stores/store';
+import { activateIndexesPlugin, loadIndexes } from '../src/stores/store';
 import { createActivateHelpers } from '@mongodb-js/compass-app-registry';
 import { createNoopLogger } from '@mongodb-js/compass-logging/provider';
 import { createNoopTrack } from '@mongodb-js/compass-telemetry/provider';
@@ -9,13 +16,6 @@ import { waitFor } from '@mongodb-js/testing-library-compass';
 import { expect } from 'chai';
 import type { AtlasService } from '@mongodb-js/atlas-service/provider';
 import type { WorkspacesService } from '@mongodb-js/compass-workspaces/provider';
-import { activateIndexesPlugin } from '../src/stores/store';
-import type {
-  IndexesDataService,
-  IndexesPluginOptions,
-  IndexesPluginServices,
-  IndexesStore,
-} from '../src/stores/store';
 
 const NOOP_DATA_PROVIDER: IndexesDataService = {
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
@@ -128,7 +128,8 @@ export function createMockCollection() {
 export const setupStore = (
   options: Partial<IndexesPluginOptions> = {},
   dataProvider: Partial<IndexesDataService> = NOOP_DATA_PROVIDER,
-  services: Partial<IndexesPluginServices> = {}
+  services: Partial<IndexesPluginServices> = {},
+  load = true
 ) => {
   const localAppRegistry = {
     on: Sinon.spy(),
@@ -150,7 +151,7 @@ export const setupStore = (
 
   const workspaces = {} as WorkspacesService;
 
-  return activateIndexesPlugin(
+  const store = activateIndexesPlugin(
     {
       namespace: 'citibike.trips',
       serverVersion: '6.0.0',
@@ -181,6 +182,8 @@ export const setupStore = (
     },
     createActivateHelpers()
   ).store;
+  if (load) void store.dispatch(loadIndexes);
+  return store;
 };
 
 export async function setupStoreAndWait(

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect } from 'react';
 import { connect, useSelector, shallowEqual } from 'react-redux';
 import type { SearchIndex } from '@mongodb-js/mongodb-data-service';
 import {
+  useIsVisibleWorkspaceTab,
   useOpenWorkspace,
   useWorkspaceTabId,
 } from '@mongodb-js/compass-workspaces/provider';
@@ -130,6 +131,7 @@ export const SearchIndexesTable: React.FunctionComponent<
   const { id: connectionId } = useConnectionInfo();
 
   const tabId = useWorkspaceTabId();
+  const isVisible = useIsVisibleWorkspaceTab();
 
   const {
     readOnly,
@@ -146,11 +148,14 @@ export const SearchIndexesTable: React.FunctionComponent<
   ]);
 
   useEffect(() => {
+    if (!isVisible) {
+      return;
+    }
     onSearchIndexesOpened(tabId);
     return () => {
       onSearchIndexesClosed(tabId);
     };
-  }, [tabId, onSearchIndexesOpened, onSearchIndexesClosed]);
+  }, [tabId, isVisible, onSearchIndexesOpened, onSearchIndexesClosed]);
   const { isSearchIndexesWritable } = useSelector(
     selectReadWriteAccess({
       readOnly,

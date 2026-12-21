@@ -204,9 +204,9 @@ describe('Base Search Index Modal', function () {
           const indexDef = getCodemirrorEditorValue(
             'definition-of-search-index'
           );
-          // Just check that the editor is not empty, test-electron has issues
-          // with snippet application otherwise
-          expect(indexDef.length).to.be.gt(0);
+          // Just check that the template replaced the initial `{}`, test-electron
+          // has issues with snippet application otherwise
+          expect(indexDef.length).to.be.gt(2);
         });
 
         // Set the value to something where the create index button is enabled.
@@ -214,6 +214,8 @@ describe('Base Search Index Modal', function () {
           'definition-of-search-index',
           VALID_ATLAS_SEARCH_INDEX_DEFINITION_STRING
         );
+        // Let the modal render the new value before the click
+        await new Promise((resolve) => setTimeout(resolve, 50));
         userEvent.click(
           screen.getByRole('button', { name: 'Create Search Index' })
         );

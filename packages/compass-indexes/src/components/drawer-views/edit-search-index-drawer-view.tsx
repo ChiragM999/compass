@@ -53,7 +53,9 @@ import {
 import {
   useOnAsyncSuccess,
   useIndexDefinitionChange,
+  useSearchIndexDraft,
 } from './drawer-view-hooks';
+import type { SearchIndexDraft } from './drawer-view-hooks';
 
 const scrollContainerStyles = css({
   overflowX: 'auto',
@@ -76,6 +78,7 @@ type EditSearchIndexViewProps = {
   onResetUpdateState: () => void;
   updateIndex: (index: { name: string; definition: string }) => void;
   onIndexDefinitionEdit: (isDirty: boolean) => void;
+  draftRef?: React.MutableRefObject<SearchIndexDraft | null>;
 };
 
 const EditSearchIndexDrawerView: React.FunctionComponent<
@@ -89,6 +92,7 @@ const EditSearchIndexDrawerView: React.FunctionComponent<
   onResetUpdateState,
   updateIndex,
   onIndexDefinitionEdit,
+  draftRef,
 }) => {
   const track = useTelemetry();
   const connectionInfoRef = useConnectionInfoRef();
@@ -102,9 +106,21 @@ const EditSearchIndexDrawerView: React.FunctionComponent<
   }, [track, connectionInfoRef]);
 
   const editorRef = useRef<EditorRef>(null);
-  const [indexDefinition, setIndexDefinition] = useState(
+  const [initialDefinition] = useState(() =>
     JSON.stringify(searchIndex.latestDefinition, null, 2)
   );
+  const { restored, keepDraft } = useSearchIndexDraft(
+    draftRef,
+    `edit ${searchIndex.name}`,
+    initialDefinition,
+    onIndexDefinitionEdit
+  );
+  const [indexDefinition, setIndexDefinition] = useState(
+    restored?.definition ?? initialDefinition
+  );
+  useEffect(() => {
+    keepDraft({ definition: indexDefinition });
+  }, [keepDraft, indexDefinition]);
 
   const { atlasMetadata } = useConnectionInfo();
   const {

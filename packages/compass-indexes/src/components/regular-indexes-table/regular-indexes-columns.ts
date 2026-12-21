@@ -75,7 +75,11 @@ function mergedIndexFieldValue(
   }
 
   if (field === 'usageRate') {
-    return getUsageRateSortValue(index.usageCount, index.usageSince);
+    return getUsageRateSortValue(
+      index.usageCount,
+      index.usageSince,
+      index.usageSampledAt
+    );
   }
 
   return index[field];

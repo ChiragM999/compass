@@ -23,17 +23,23 @@ const MS_PER_MINUTE = 60 * 1000;
  */
 export const getUsageRatePerMinute = (
   usage: number | undefined,
-  since: Date | undefined
+  since: Date | undefined,
+  sampledAt: number | undefined
 ): number | null => {
   // A count with no period is not a rate. Returning 0 here would render as
   // "0/min", reporting an index with unknown usage as one that is never used.
-  if (usage === null || usage === undefined || !since) {
+  if (
+    usage === null ||
+    usage === undefined ||
+    !since ||
+    sampledAt === undefined
+  ) {
     return null;
   }
 
   // since is a server timestamp compared against a client clock, so it can be
-  // at or ahead of now. Avoids dividing by zero or reporting a negative rate.
-  const periodMs = Date.now() - since.getTime();
+  // at or ahead of the sample. Avoids dividing by zero or reporting a negative rate.
+  const periodMs = sampledAt - since.getTime();
   if (periodMs <= 0) {
     return null;
   }
@@ -47,9 +53,10 @@ export const getUsageRatePerMinute = (
  */
 export const getUsageRateSortValue = (
   usage: number | undefined,
-  since: Date | undefined
+  since: Date | undefined,
+  sampledAt: number | undefined
 ): number => {
-  return getUsageRatePerMinute(usage, since) ?? 0;
+  return getUsageRatePerMinute(usage, since, sampledAt) ?? 0;
 };
 
 // Rounding a rate below one hit per minute either reads as 0, which is
@@ -89,6 +96,7 @@ export const getUsageRateTooltip = (
 type UsageRateFieldProps = {
   usage?: number;
   since?: Date;
+  sampledAt?: number;
 };
 
 const nbsp = '\u00a0';
@@ -111,8 +119,9 @@ export const formatUsageRateWithPeriod = (
 const UsageRateField: React.FunctionComponent<UsageRateFieldProps> = ({
   usage,
   since,
+  sampledAt,
 }) => {
-  const rate = getUsageRatePerMinute(usage, since);
+  const rate = getUsageRatePerMinute(usage, since, sampledAt);
 
   return (
     <Tooltip trigger={<Body>{formatUsageRateWithPeriod(rate, since)}</Body>}>

@@ -23,13 +23,7 @@ const BadgeWithTooltip: React.FunctionComponent<{
   darkMode?: boolean;
   variant?: BadgeVariant;
   children: React.ReactNode;
-}> = ({
-  ['data-testid']: dataTestId,
-  children,
-  tooltip,
-  darkMode,
-  variant,
-}) => {
+}> = ({ 'data-testid': dataTestId, children, tooltip, darkMode, variant }) => {
   return (
     <Tooltip
       enabled={!!tooltip}

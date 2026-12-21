@@ -1,7 +1,10 @@
 import React, { useEffect } from 'react';
 import { connect, useSelector, shallowEqual } from 'react-redux';
 import { usePreferences } from '@mongodb-js/compass-preferences-model/provider';
-import { useWorkspaceTabId } from '@mongodb-js/compass-workspaces/provider';
+import {
+  useIsVisibleWorkspaceTab,
+  useWorkspaceTabId,
+} from '@mongodb-js/compass-workspaces/provider';
 
 import type { RootState } from '../../modules';
 import { IndexesTable } from '../indexes-table';
@@ -55,6 +58,7 @@ export const RegularIndexesTable: React.FunctionComponent<
   error,
 }) => {
   const tabId = useWorkspaceTabId();
+  const isVisible = useIsVisibleWorkspaceTab();
   const {
     readOnly,
     readWrite,
@@ -77,11 +81,14 @@ export const RegularIndexesTable: React.FunctionComponent<
   );
 
   useEffect(() => {
+    if (!isVisible) {
+      return;
+    }
     onRegularIndexesOpened(tabId);
     return () => {
       onRegularIndexesClosed(tabId);
     };
-  }, [tabId, onRegularIndexesOpened, onRegularIndexesClosed]);
+  }, [tabId, isVisible, onRegularIndexesOpened, onRegularIndexesClosed]);
 
   const { data } = useRegularIndexesTable({
     indexes,

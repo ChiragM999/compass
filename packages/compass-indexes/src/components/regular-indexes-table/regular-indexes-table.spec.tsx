@@ -387,20 +387,28 @@ describe('RegularIndexesTable Component', function () {
         .textContent.trim();
     }
 
-    it('renders the rate and the period it covers', function () {
-      const since = new Date(Date.now() - 10 * 60 * 1000);
+    it('renders the rate as of the sample and the period it covers', function () {
+      const since = new Date('2025-01-01T00:00:00Z');
+      const usageSampledAt = since.getTime() + 10 * 60 * 1000;
       const period = `(since ${formatUsageSince(since)})`;
       renderIndexList({
         indexes: [
-          mockRegularIndex({ name: 'used', usageCount: 50, usageSince: since }),
+          mockRegularIndex({
+            name: 'used',
+            usageCount: 50,
+            usageSampledAt,
+            usageSince: since,
+          }),
           mockRegularIndex({
             name: 'barely_used',
             usageCount: 1,
+            usageSampledAt,
             usageSince: since,
           }),
           mockRegularIndex({
             name: 'never_used',
             usageCount: 0,
+            usageSampledAt,
             usageSince: since,
           }),
         ],
@@ -421,12 +429,22 @@ describe('RegularIndexesTable Component', function () {
             buildProgress: { statsError: 'user is not authorized' },
           }),
           // usageSince missing means there is no period to average over
-          mockRegularIndex({ name: 'no_since', usageCount: 1000 }),
+          mockRegularIndex({
+            name: 'no_since',
+            usageCount: 1000,
+            usageSampledAt: 60000,
+          }),
+          mockRegularIndex({
+            name: 'no_sample',
+            usageCount: 1000,
+            usageSince: new Date(0),
+          }),
         ],
       });
 
       expect(getUsageRate('no_stats')).to.equal('Rate unavailable');
       expect(getUsageRate('no_since')).to.equal('Rate unavailable');
+      expect(getUsageRate('no_sample')).to.equal('Rate unavailable');
     });
   });
 
@@ -593,21 +611,23 @@ describe('RegularIndexesTable Component', function () {
       expect(getIndexNames()).to.deep.eq(['c', 'b', 'a']);
     });
 
-    it('sorts table by average rate of usage', function () {
-      const tenMinutesAgo = new Date(Date.now() - 10 * 60 * 1000);
+    it('sorts table by average rate of usage at the sample time', function () {
+      const usageSampledAt = Date.parse('2025-01-01T00:00:00Z');
       renderIndexList({
         indexes: [
           mockRegularIndex({
             name: 'b',
             usageCount: 50,
-            usageSince: tenMinutesAgo,
+            usageSampledAt,
+            usageSince: new Date(usageSampledAt - 10 * 60 * 1000),
           }),
           // No usageSince, so the rate can't be derived and sorts as 0
           mockRegularIndex({ name: 'a', usageCount: 1000 }),
           mockRegularIndex({
             name: 'c',
-            usageCount: 100,
-            usageSince: tenMinutesAgo,
+            usageCount: 10,
+            usageSampledAt,
+            usageSince: new Date(usageSampledAt - 60 * 1000),
           }),
         ],
       });

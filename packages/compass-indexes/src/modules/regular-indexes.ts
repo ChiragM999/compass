@@ -26,7 +26,9 @@ import type { AtlasIndexStats } from './rolling-indexes-service';
 import type { CreateIndexSpec } from './create-index';
 import type { IndexesThunkAction, RootState } from '.';
 
-export type RegularIndex = Partial<IndexDefinition> &
+export type RegularIndex = {
+  usageSampledAt?: number;
+} & Partial<IndexDefinition> &
   Pick<
     IndexDefinition,
     // These are the only ones we're treating as required because they are the
@@ -164,7 +166,7 @@ type IndexCreationSucceededAction = {
 
 type IndexCreationFailedAction = {
   type: typeof ActionTypes.IndexCreationFailed;
-  inProgressIndexId: string;
+  inProgressIndex: InProgressIndex;
   error: string;
 };
 
@@ -192,17 +194,6 @@ export const INITIAL_STATE: State = {
   inProgressIndexes: [],
   error: undefined,
 };
-
-function processError(error: string): string {
-  const internalCodePattern = /[A-Z_]+:/; // Matches all caps with underscores followed by a colon anywhere in the string
-  const httpCodePattern = /\b(4\d{2}|5\d{2})\b/; // Matches HTTP codes 400-599 anywhere in the string
-
-  if (internalCodePattern.test(error) || httpCodePattern.test(error)) {
-    return "We're sorry, an unexpected error has occurred. Please try again.";
-  }
-
-  return error; // Return original error if it doesn't match the patterns
-}
 
 export default function reducer(
   state = INITIAL_STATE,
@@ -277,6 +268,7 @@ export default function reducer(
       indexes,
       rollingIndexes,
       inProgressIndexes,
+      error: undefined,
       status: FetchStatuses.READY,
     };
   }
@@ -290,9 +282,7 @@ export default function reducer(
       // previous list of indexes is shown to the user.
       // If fetch fails for refresh or polling, set the status to READY again.
       error:
-        state.status === FetchStatuses.FETCHING
-          ? processError(action.error)
-          : state.error,
+        state.status === FetchStatuses.FETCHING ? action.error : state.error,
       status:
         state.status === FetchStatuses.FETCHING
           ? FetchStatuses.ERROR
@@ -332,21 +322,20 @@ export default function reducer(
   if (
     isAction<IndexCreationFailedAction>(action, ActionTypes.IndexCreationFailed)
   ) {
-    const idx = state.inProgressIndexes.findIndex(
-      (x) => x.id === action.inProgressIndexId
-    );
-
-    const newInProgressIndexes = state.inProgressIndexes;
-    newInProgressIndexes[idx] = {
-      ...newInProgressIndexes[idx],
+    const failedIndex: InProgressIndex = {
+      ...action.inProgressIndex,
       status: 'failed',
       error: action.error,
     };
+    const inProgressIndexes = state.inProgressIndexes.some(
+      (index) => index.id === failedIndex.id
+    )
+      ? state.inProgressIndexes.map((index) =>
+          index.id === failedIndex.id ? failedIndex : index
+        )
+      : [...state.inProgressIndexes, failedIndex];
 
-    return {
-      ...state,
-      inProgressIndexes: newInProgressIndexes,
-    };
+    return { ...state, inProgressIndexes };
   }
 
   if (
@@ -467,7 +456,10 @@ const fetchIndexes = (
     try {
       dispatch(fetchIndexesStarted(reason));
       const promises = [
-        dataService.indexes(namespace),
+        Promise.resolve(dataService.indexes(namespace)).then((indexes) => {
+          const usageSampledAt = Date.now();
+          return indexes.map((index) => ({ ...index, usageSampledAt }));
+        }),
         shouldFetchRollingIndexes
           ? rollingIndexesService.listRollingIndexes(namespace)
           : Promise.resolve(undefined),
@@ -569,11 +561,11 @@ const indexCreationSucceeded = (
 });
 
 const indexCreationFailed = (
-  inProgressIndexId: string,
+  inProgressIndex: InProgressIndex,
   error: string
 ): IndexCreationFailedAction => ({
   type: ActionTypes.IndexCreationFailed,
-  inProgressIndexId,
+  inProgressIndex,
   error,
 });
 
@@ -655,7 +647,12 @@ export function createRegularIndex(
       // we still need the new info.
       await dispatch(refreshRegularIndexes());
     } catch (err) {
-      dispatch(indexCreationFailed(inProgressIndexId, (err as Error).message));
+      dispatch(
+        indexCreationFailed(
+          inProgressIndex,
+          err instanceof Error ? err.message : String(err)
+        )
+      );
       track('Index Create Failed', trackEvent, connectionInfoRef.current);
     }
   };

@@ -452,13 +452,17 @@ export const createIndexFormSubmitted = (): IndexesThunkAction<
     }
 
     if (formIndexOptions.expireAfterSeconds.enabled) {
-      options.expireAfterSeconds = Number(
-        formIndexOptions.expireAfterSeconds.value
-      );
-      if (isNaN(options.expireAfterSeconds)) {
-        fail(`Bad TTL: "${String(formIndexOptions.expireAfterSeconds.value)}"`);
+      const value = formIndexOptions.expireAfterSeconds.value;
+      if (value == null || String(value).trim() === '') {
+        fail('Enter a TTL in seconds.');
         return;
       }
+      const seconds = Number(value);
+      if (!Number.isFinite(seconds)) {
+        fail(`Bad TTL: "${String(value)}"`);
+        return;
+      }
+      options.expireAfterSeconds = seconds;
     }
 
     if (formIndexOptions.wildcardProjection.enabled) {

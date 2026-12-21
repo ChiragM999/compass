@@ -184,7 +184,14 @@ describe('regular-indexes module', function () {
       await store.dispatch(refreshRegularIndexes());
 
       const state = store.getState().regularIndexes;
-      expect(state.indexes).to.deep.eq(defaultSortedIndexes);
+      const sampledAt = state.indexes[0].usageSampledAt;
+      expect(sampledAt).to.be.a('number');
+      expect(
+        state.indexes.map(({ usageSampledAt, ...index }) => {
+          expect(usageSampledAt).to.equal(sampledAt);
+          return index;
+        })
+      ).to.deep.eq(defaultSortedIndexes);
       expect(state.error).to.be.undefined;
       expect(state.status).to.equal('READY');
     });

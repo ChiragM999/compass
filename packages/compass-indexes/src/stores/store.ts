@@ -1,4 +1,8 @@
 import type { Store } from 'redux';
+import { useEffect } from 'react';
+import { useDispatch } from 'react-redux';
+import { isSearchIndexesSupportedChanged } from '../modules/is-search-indexes-supported';
+import type { IndexesThunkAction } from '../modules';
 import { applyMiddleware, createStore } from 'redux';
 import thunk from 'redux-thunk';
 import type { DataService } from '@mongodb-js/mongodb-data-service';
@@ -85,6 +89,19 @@ export type IndexesStore = Store<RootState> & {
   dispatch: IndexesThunkDispatch;
 };
 
+export const loadIndexes: IndexesThunkAction<Promise<void>, never> = (
+  _dispatch,
+  _getState,
+  services
+) => services.loadIndexes();
+
+export function useLoadIndexes() {
+  const dispatch = useDispatch<IndexesThunkDispatch>();
+  useEffect(() => {
+    void dispatch(loadIndexes);
+  }, [dispatch]);
+}
+
 export function activateIndexesPlugin(
   options: IndexesPluginOptions,
   {
@@ -107,6 +124,19 @@ export function activateIndexesPlugin(
     searchIndexes: null,
   };
 
+  let initialLoad: Promise<void> | undefined;
+  async function fetchIndexes() {
+    const { isSearchIndexesSupported, isReadonlyView } = store.getState();
+    await Promise.all([
+      store.dispatch(fetchRegularIndexes()),
+      (isSearchIndexesSupported || isReadonlyView) &&
+        store.dispatch(fetchSearchIndexes()),
+    ]);
+  }
+  function ensureLoaded() {
+    return (initialLoad ??= fetchIndexes());
+  }
+
   const store: IndexesStore = createStore(
     reducer,
     {
@@ -115,12 +145,15 @@ export function activateIndexesPlugin(
       namespace: options.namespace,
       serverVersion: options.serverVersion,
       isReadonlyView: options.isReadonly,
-      isSearchIndexesSupported: options.isSearchIndexesSupported,
+      isSearchIndexesSupported:
+        options.isSearchIndexesSupported ||
+        (!collectionModel.isView && !!instance.isSearchIndexesSupported),
       indexView: options.isReadonly ? VIEW_INITIAL_STATE : COLL_INITIAL_STATE,
       collectionStats: extractCollectionStats(collectionModel),
     },
     applyMiddleware(
       thunk.withExtraArgument({
+        loadIndexes: ensureLoaded,
         localAppRegistry,
         globalAppRegistry,
         logger,
@@ -154,7 +187,9 @@ export function activateIndexesPlugin(
     localAppRegistry,
     'open-indexes-list-drawer-view',
     (indexName?: string) => {
-      void store.dispatch(openIndexesListDrawerView(indexName));
+      void ensureLoaded().then(() =>
+        store.dispatch(openIndexesListDrawerView(indexName))
+      );
     }
   );
 
@@ -162,7 +197,9 @@ export function activateIndexesPlugin(
     localAppRegistry,
     'open-edit-search-index-drawer-view',
     (indexName: string) => {
-      void store.dispatch(openEditSearchIndexDrawerView(indexName));
+      void ensureLoaded().then(() =>
+        store.dispatch(openEditSearchIndexDrawerView(indexName))
+      );
     }
   );
 
@@ -175,8 +212,14 @@ export function activateIndexesPlugin(
   );
 
   on(globalAppRegistry, 'refresh-data', () => {
-    void store.dispatch(fetchRegularIndexes());
-    if (options.isSearchIndexesSupported) {
+    if (initialLoad) void fetchIndexes();
+  });
+
+  on(instance, 'change:isSearchIndexesSupported', () => {
+    if (collectionModel.isView) return;
+    const supported = !!instance.isSearchIndexesSupported;
+    store.dispatch(isSearchIndexesSupportedChanged(supported));
+    if (initialLoad && supported && !options.isReadonly) {
       void store.dispatch(fetchSearchIndexes());
     }
   });
@@ -188,12 +231,6 @@ export function activateIndexesPlugin(
   on(instance, 'change:description', () => {
     store.dispatch(getDescription(instance.description));
   });
-
-  void store.dispatch(fetchRegularIndexes());
-
-  if (options.isSearchIndexesSupported || options.isReadonly) {
-    void store.dispatch(fetchSearchIndexes());
-  }
 
   on(collectionModel, 'change:status', (model: Collection, status: string) => {
     if (status === 'ready') {

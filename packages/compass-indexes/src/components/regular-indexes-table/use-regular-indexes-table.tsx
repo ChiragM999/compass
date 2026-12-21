@@ -223,7 +223,11 @@ function getRegularIndexInfo(
       <UsageField usage={index.usageCount} since={index.usageSince} />
     ),
     usageRate: (
-      <UsageRateField usage={index.usageCount} since={index.usageSince} />
+      <UsageRateField
+        usage={index.usageCount}
+        since={index.usageSince}
+        sampledAt={index.usageSampledAt}
+      />
     ),
     properties: (
       <PropertyField
