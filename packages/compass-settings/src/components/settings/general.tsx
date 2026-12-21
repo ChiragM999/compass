@@ -18,6 +18,7 @@ export const generalFields = [
   'inferNamespacesFromPrivileges',
   'showHiddenNamespaces',
   'legacyUUIDDisplayEncoding',
+  'compactDocuments',
 ] as const;
 
 export const GeneralSettings: React.FunctionComponent = () => {

@@ -9,6 +9,8 @@ import { pick } from '../utils/pick';
 // service
 export class PreferencesSandbox {
   private _sandbox: PreferencesAccess | null = null;
+  private initialValues: Partial<UserConfigurablePreferences> = {};
+  private readonly editedFields = new Set<keyof UserConfigurablePreferences>();
   private get sandbox() {
     if (!this._sandbox) {
       throw new Error('Trying to access sandbox before setup was called');
@@ -29,14 +31,21 @@ export class PreferencesSandbox {
   }
 
   async setupSandbox() {
-    this._sandbox = await this.preferences.createSandbox();
+    const sandbox = await this.preferences.createSandbox();
+    this.initialValues = await sandbox.getSettingsUIPreferences();
+    this.editedFields.clear();
+    this._sandbox = sandbox;
   }
 
   async updateField<T extends keyof UserConfigurablePreferences>(
     field: T,
     value: UserConfigurablePreferences[T]
   ) {
-    await this.sandbox.savePreferences({ [field]: value });
+    const sandbox = this.sandbox;
+    await sandbox.savePreferences({ [field]: value });
+    if (sandbox === this._sandbox) {
+      this.editedFields.add(field);
+    }
   }
 
   async getSandboxState(): Promise<{
@@ -48,11 +57,10 @@ export class PreferencesSandbox {
       this.sandbox.getSettingsUIPreferences(),
       this.sandbox.getPreferenceStates(),
     ]);
-    const updatedFields = (
-      Object.keys(userPreferences) as (keyof typeof userPreferences)[]
-    ).filter(
+    const updatedFields = [...this.editedFields].filter(
       (k) =>
-        userPreferences[k] !== this.preferences.getPreferences()[k] &&
+        JSON.stringify(userPreferences[k]) !==
+          JSON.stringify(this.initialValues[k]) &&
         preferenceStates[k] === undefined
     );
     return { userPreferences, preferenceStates, updatedFields };
@@ -60,8 +68,8 @@ export class PreferencesSandbox {
 
   async applySandboxChangesToPreferences() {
     const { userPreferences, updatedFields } = await this.getSandboxState();
-    await this.preferences.savePreferences(
-      pick(userPreferences, updatedFields)
-    );
+    const patch = pick(userPreferences, updatedFields);
+    await this.preferences.savePreferences(patch);
+    this.initialValues = { ...this.initialValues, ...patch };
   }
 }

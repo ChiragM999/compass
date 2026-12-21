@@ -1,13 +1,23 @@
 import React from 'react';
 import { Link } from '@mongodb-js/compass-components';
+import type { UserConfigurablePreferences } from '@mongodb-js/compass-preferences-model';
 import SettingsList from './settings-list';
 
-export const privacyFields = [
+const fields = [
   'autoUpdates',
   'enableMaps',
   'trackUsageStatistics',
   'enableFeedbackPanel',
-] as const;
+] satisfies readonly (keyof UserConfigurablePreferences)[];
+
+export const privacyFields = fields.filter(
+  (field) =>
+    (field !== 'autoUpdates' ||
+      !process.versions?.electron ||
+      !!process.env.HADRON_AUTO_UPDATE_ENDPOINT_OVERRIDE) &&
+    (field !== 'trackUsageStatistics' ||
+      process.env.COMPASS_DISABLE_TELEMETRY !== '1')
+);
 
 export const PrivacySettings: React.FunctionComponent = () => {
   return (

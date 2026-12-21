@@ -1,4 +1,3 @@
-import { ipcRenderer } from '@mongodb-js/hadron-ipc';
 import type AppRegistry from '@mongodb-js/compass-app-registry';
 import type { Reducer, AnyAction } from 'redux';
 import { createStore, combineReducers, applyMiddleware } from 'redux';
@@ -82,9 +81,6 @@ const onActivated = (
     void store.dispatch(openModal(tabId));
   };
 
-  if (ipcRenderer) {
-    on(ipcRenderer, 'window:show-settings', () => onOpenSettings());
-  }
   on(globalAppRegistry, 'open-compass-settings', onOpenSettings);
 
   return {

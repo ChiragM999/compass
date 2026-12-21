@@ -5,7 +5,7 @@ import {
   featureFlags,
   SORT_ORDER_VALUES,
   LEGACY_UUID_ENCODINGS,
-  TIMEZONES,
+  getTimezones,
 } from '@mongodb-js/compass-preferences-model/provider';
 import {
   Checkbox,
@@ -32,7 +32,9 @@ import { settingStateLabels } from './state-labels';
 const ENUM_PREFERENCE_CONFIG = {
   defaultSortOrder: SORT_ORDER_VALUES,
   legacyUUIDDisplayEncoding: LEGACY_UUID_ENCODINGS,
-  timezone: TIMEZONES,
+  get timezone() {
+    return getTimezones();
+  },
 } as const;
 
 type KeysMatching<T, V> = keyof {
