@@ -2,7 +2,7 @@
 import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
-import { Writable } from 'node:stream';
+import { Readable, Writable } from 'node:stream';
 import _ from 'lodash';
 import chai from 'chai';
 import sinon from 'sinon';
@@ -186,10 +186,22 @@ describe('exportCSV', function () {
     )) {
       const basename = path.basename(filepath);
       it(`exports ${basename}`, async function () {
+        const isComplexJSON = filepath === fixtures.json.complex;
+        const input = isComplexJSON
+          ? Readable.from(
+              JSON.stringify([
+                {
+                  title: 'example',
+                  nested: { list: [], object: {}, items: [1, 2] },
+                  text: 'first\nsecond',
+                },
+              ])
+            )
+          : fs.createReadStream(filepath);
         const { docsWritten } = await importJSON({
           dataService,
           ns: 'db.col',
-          input: fs.createReadStream(filepath),
+          input,
           jsonVariant,
         });
 
@@ -204,6 +216,17 @@ describe('exportCSV', function () {
           docsWritten,
           aborted: false,
         });
+
+        if (isComplexJSON) {
+          const text = replaceId(
+            await fs.promises.readFile(output.path, 'utf8')
+          );
+          expect(text).to.equal(
+            '_id,title,nested.list,nested.object,nested.items[0],nested.items[1],text\n' +
+              '1,example,[],{},1,2,"first\nsecond"\n'
+          );
+          return;
+        }
 
         const expectedResultsPath = filepath.replace(
           /\.((jsonl?)|(csv))$/,
@@ -527,7 +550,6 @@ async function analyzeAndImportCSV(
     ignoreEmptyStrings: true,
   });
 
-  const totalRows = analyzeResult.totalRows;
   const fields = _.mapValues(analyzeResult.fields, (field, name) => {
     if (['something', 'something_else', 'notes'].includes(name)) {
       return field.detected;
@@ -553,7 +575,7 @@ async function analyzeAndImportCSV(
     return field.detected;
   });
 
-  await importCSV({
+  const { docsWritten } = await importCSV({
     dataService,
     ns: 'db.col',
     fields,
@@ -563,7 +585,7 @@ async function analyzeAndImportCSV(
     ignoreEmptyStrings: true,
   });
 
-  return totalRows;
+  return docsWritten;
 }
 
 function replaceId(text: string): string {

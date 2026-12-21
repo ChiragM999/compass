@@ -55,11 +55,11 @@ export function lookupValueForPath(
     return value;
   }
 
-  if (Array.isArray(value)) {
+  if (path.length === 0 || (Array.isArray(value) && value.length > 0)) {
     return undefined;
   }
 
-  if (_.isPlainObject(value)) {
+  if (_.isPlainObject(value) && Object.keys(value).length > 0) {
     return undefined;
   }
 
@@ -68,11 +68,16 @@ export function lookupValueForPath(
 
 export class ColumnRecorder {
   columnCache: Record<string, true>;
-  columns: PathPart[][];
+  // The columns of a field are next to each other, fields are in the order they
+  // were first seen in
+  private columnsByField = new Map<string, PathPart[][]>();
 
   constructor() {
     this.columnCache = {};
-    this.columns = [];
+  }
+
+  get columns(): PathPart[][] {
+    return [...this.columnsByField.values()].flat();
   }
 
   cacheKey(path: PathPart[]) {
@@ -80,45 +85,31 @@ export class ColumnRecorder {
     return JSON.stringify(path);
   }
 
-  findInsertIndex(path: PathPart[]) {
-    const headerName = formatCSVHeaderName(path);
-    const fieldName = csvHeaderNameToFieldName(headerName);
-    let lastIndex = -1;
-    for (const [columnIndex, column] of this.columns.entries()) {
-      const columnHeaderName = formatCSVHeaderName(column);
-      const columnFieldName = csvHeaderNameToFieldName(columnHeaderName);
-
-      if (columnFieldName === fieldName) {
-        lastIndex = columnIndex;
-      }
-    }
-
-    if (lastIndex !== -1) {
-      return lastIndex + 1;
-    }
-
-    return this.columns.length;
-  }
-
   addToColumns(value: any, path: PathPart[] = []) {
     // Something to keep in mind is that with arrays and objects we could
     // potentially have an enormous amount of distinct paths. In that case we
     // might want to either error or just EJSON.stringify() the top-level field.
-    if (Array.isArray(value)) {
+    if (Array.isArray(value) && value.length > 0) {
       for (const [index, child] of value.entries()) {
         this.addToColumns(child, [...path, { type: 'index', index }]);
       }
-    } else if (_.isPlainObject(value)) {
+    } else if (_.isPlainObject(value) && Object.keys(value).length > 0) {
       for (const [name, child] of Object.entries(
         value as Record<string, any>
       )) {
         this.addToColumns(child, [...path, { type: 'field', name }]);
       }
-    } else {
+    } else if (path.length > 0) {
       const cacheKey = this.cacheKey(path);
       if (!this.columnCache[cacheKey]) {
         this.columnCache[cacheKey] = true;
-        this.columns.splice(this.findInsertIndex(path), 0, path);
+        const field = csvHeaderNameToFieldName(formatCSVHeaderName(path));
+        const columns = this.columnsByField.get(field);
+        if (columns) {
+          columns.push(path);
+        } else {
+          this.columnsByField.set(field, [path]);
+        }
       }
     }
   }

@@ -93,14 +93,14 @@ describe('lookupValueForPath', function () {
     ).to.deep.equal([1]);
   });
 
-  it('returns undefined if it points to an object or array (allowObjectsAndArrays=false)', function () {
+  it('keeps empty containers and omits nonempty containers (allowObjectsAndArrays=false)', function () {
     expect(lookupValueForPath({}, [], false)).to.deep.equal(undefined);
     expect(
       lookupValueForPath({ foo: {} }, [{ type: 'field', name: 'foo' }], false)
-    ).to.deep.equal(undefined);
+    ).to.deep.equal({});
     expect(
       lookupValueForPath({ foo: [] }, [{ type: 'field', name: 'foo' }], false)
-    ).to.deep.equal(undefined);
+    ).to.deep.equal([]);
     expect(
       lookupValueForPath(
         { foo: { bar: {} } },
@@ -110,7 +110,7 @@ describe('lookupValueForPath', function () {
         ],
         false
       )
-    ).to.deep.equal(undefined);
+    ).to.deep.equal({});
     expect(
       lookupValueForPath(
         { foo: { bar: [[1]] } },

@@ -12,6 +12,7 @@ import type {
   ExportQuery,
   ExportResult,
 } from './export-types';
+import { createTransferYield } from '../utils/transfer-yield';
 import { createAggregationCursor, createFindCursor } from './export-cursor';
 
 const debug = createDebug('export-json');
@@ -59,6 +60,7 @@ export async function exportJSON({
 
   output.write('[');
 
+  const yieldIfNeeded = createTransferYield();
   const docStream = new Transform({
     objectMode: true,
     transform: function (chunk: any, encoding, callback) {
@@ -74,7 +76,12 @@ export async function exportJSON({
             : EJSON.stringify(chunk, undefined, 2, ejsonOptions);
         const line = `${docsWritten > 1 ? ',\n' : ''}${doc}`;
 
-        callback(null, line);
+        const pause = yieldIfNeeded();
+        if (pause) {
+          void pause.then(() => callback(null, line));
+        } else {
+          callback(null, line);
+        }
       } catch (err: any) {
         callback(err);
       }
