@@ -67,7 +67,8 @@ function realTimeMouseOverlay() {
         eventDispatcher.updateoverlay(xPosition);
         updateMousePosition = setInterval(
           sendMouseEvents.bind(this, xPosition),
-          20
+          // The lines move once a second, with each sample
+          250
         );
       }
 

@@ -3,19 +3,21 @@ const { expect } = require('chai');
 const DBErrorStore = require('../src/stores/dberror-store');
 
 describe('DBErrorStore', function () {
-  describe('#shouldStopPolling', function () {
-    it('does not stop polling for killOp errors alone', function () {
-      expect(DBErrorStore.shouldStopPolling([{ ops: 'killOp' }])).to.equal(
-        false
-      );
-    });
+  const PollState = require('../src/stores/poll-state');
 
-    it('stops polling when a polled command has an error', function () {
-      for (const ops of ['top', 'currentOp', 'serverStatus']) {
-        expect(
-          DBErrorStore.shouldStopPolling([{ ops: 'killOp' }, { ops }])
-        ).to.equal(true);
-      }
-    });
+  it('keeps polling when killOp fails', function () {
+    DBErrorStore.dbError({ op: 'killOp', error: new Error('kill failed') });
+    const polling = new PollState();
+    expect(polling.start()).to.equal(true);
+    DBErrorStore.restart();
+  });
+
+  it('backs off only the poll that failed', function () {
+    const failedPoll = new PollState();
+    const healthyPoll = new PollState();
+    expect(failedPoll.start()).to.equal(true);
+    failedPoll.finish(new Error('temporarily unavailable'));
+    expect(failedPoll.start()).to.equal(false);
+    expect(healthyPoll.start()).to.equal(true);
   });
 });

@@ -5,6 +5,10 @@ const { round, isEmpty } = require('lodash');
 
 const debug = require('debug')('mongodb-compass:server-stats:top-store');
 const Actions = require('../actions');
+const PollState = require('./poll-state');
+const { notifyWarningsChanged } = require('./warning-changes');
+
+const MIN_ROWS = 50;
 
 /* eslint complexity:0 */
 
@@ -13,7 +17,7 @@ const Actions = require('../actions');
  * 'topComplete' action, fetches the top data, and
  * triggers with the result of the command.
  *
- * @type {Reflux.Store & {onActivated(ds: import('@mongodb-js/mongodb-data-service').DataService, instance: import('@mongodb-js/compass-app-stores/provider').MongoDBInstance)}}
+ * @type {Reflux.Store & {topUnableToRetrieveSomeCollections: boolean, onActivated(ds: import('@mongodb-js/mongodb-data-service').DataService, instance: import('@mongodb-js/compass-app-stores/provider').MongoDBInstance)}}
  */
 const TopStore = Reflux.createStore({
   /**
@@ -31,11 +35,13 @@ const TopStore = Reflux.createStore({
 
   onActivated: function (ds, instance) {
     this.dataService = ds;
-    this.isMongos = ds.isMongos();
+    this.topUnableToRetrieveSomeCollections = false;
+    notifyWarningsChanged();
     this.mongoDBInstance = instance;
   },
 
   restart: function () {
+    this.poll = new PollState();
     this.allOps = [];
     this.errored = [];
     this.isPaused = false;
@@ -45,8 +51,10 @@ const TopStore = Reflux.createStore({
     this.xLength = 60;
     this.starting = true;
     this.t1s = {};
+    this.sampledAt = 0;
     this.disableTop = false;
     this.topUnableToRetrieveSomeCollections = false;
+    notifyWarningsChanged();
   },
 
   pause: function () {
@@ -79,21 +87,28 @@ const TopStore = Reflux.createStore({
   // Calculate list as current hottest collection (like Cloud and system top)
   topDelta: async function () {
     // early return in mongos since top command is not available
-    if (this.isMongos) {
+    if (this.dataService?.isMongos()) {
       return;
     }
 
-    if (!this.dataService) {
+    if (!this.dataService || !this.poll.start()) {
       return;
     }
 
+    const { dataService, poll } = this;
     let error = null;
     let response;
 
     try {
-      response = await this.dataService.top();
+      response = await (dataService.topForCharts?.() ?? dataService.top());
     } catch (err) {
       error = err;
+    }
+    const now = performance.now();
+    await poll.finish(error);
+    // The workspace can restart while a poll is still running.
+    if (dataService !== this.dataService || poll !== this.poll) {
+      return;
     }
 
     // Trigger error banner changes
@@ -117,12 +132,13 @@ const TopStore = Reflux.createStore({
     let totals = [];
     if (error === null) {
       // If response is empty, send empty list
-      let doc = {};
-      if (response !== undefined && 'totals' in response) {
-        doc = response.totals;
-      }
+      const times = response?.times;
+      const doc = times ?? response?.totals ?? {};
       const numCores = this.mongoDBInstance.host.cpu_cores;
-      const cadence = 1000000; // Can safetly assume we're polling 1x/sec TODO
+      // Microseconds since the last sample. Polling pauses while the window is hidden
+      const cadence = (now - this.sampledAt) * 1000;
+      this.sampledAt = now;
+      let incomplete = false;
       const t2s = {};
       for (let collname in doc) {
         // eslint-disable-line prefer-const
@@ -138,8 +154,14 @@ const TopStore = Reflux.createStore({
         const value = doc[collname];
 
         // Information regarding collections with queryable encryption is not available COMPASS-6593
-        if (isEmpty(value)) {
-          this.topUnableToRetrieveSomeCollections = true;
+        if (times ? value === null : isEmpty(value)) {
+          incomplete = true;
+          continue;
+        }
+
+        if (times) {
+          const [loadPercentRead, loadPercentWrite, loadPercent] = value;
+          t2s[collname] = { loadPercentRead, loadPercentWrite, loadPercent };
           continue;
         }
 
@@ -155,6 +177,10 @@ const TopStore = Reflux.createStore({
           loadPercentWrite: value.writeLock.time,
           loadPercent: value.total.time,
         };
+      }
+      if (incomplete && !this.topUnableToRetrieveSomeCollections) {
+        this.topUnableToRetrieveSomeCollections = true;
+        notifyWarningsChanged();
       }
       // Must skip first data point in order to show deltas.
       if (this.starting) {
@@ -204,6 +230,12 @@ const TopStore = Reflux.createStore({
         const f = b.loadPercent < a.loadPercent ? -1 : 0;
         return a.loadPercent < b.loadPercent ? 1 : f;
       });
+      // The list draws every row again with each sample, and 120 samples are
+      // kept. Idle collections of a large server add nothing to it
+      const firstIdle = totals.findIndex((row) => row.loadPercent <= 0);
+      if (firstIdle !== -1) {
+        totals = totals.slice(0, Math.max(firstIdle, MIN_ROWS));
+      }
       // Add current state to all
       this.allOps.push(totals);
     }
@@ -211,6 +243,10 @@ const TopStore = Reflux.createStore({
       totals = this.allOps[this.endPause];
       error = this.errored[this.endPause];
     } else {
+      if (this.allOps.length > this.xLength * 2) {
+        this.allOps = this.allOps.slice(-this.xLength);
+        this.errored = this.errored.slice(-this.xLength);
+      }
       this.endPause = this.allOps.length;
     }
     // This handled by mouseover function completely

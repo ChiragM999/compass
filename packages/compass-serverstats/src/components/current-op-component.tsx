@@ -6,7 +6,6 @@ import { useConnectionInfoRef } from '@mongodb-js/compass-connections/provider';
 /* eslint-disable @typescript-eslint/no-require-imports */
 const timer = require('d3-timer');
 const Actions = require('../actions');
-const DBErrorStore = require('../stores/dberror-store');
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 type Row = {
@@ -57,20 +56,10 @@ const CurrentOpComponent: React.FunctionComponent<{
   }, [store]);
 
   useEffect(() => {
-    if (!DBErrorStore.ops.currentOp) {
-      const timerInterval = timer.interval(() => {
-        Actions.currentOp();
-      }, interval);
-      const unsubscribe = DBErrorStore.listen((errors: { ops: string }[]) => {
-        if (DBErrorStore.shouldStopPolling(errors)) {
-          timerInterval.stop();
-        }
-      });
-      return () => {
-        timerInterval.stop();
-        unsubscribe();
-      };
-    }
+    const timerInterval = timer.interval(() => {
+      if (!document.hidden) Actions.currentOp();
+    }, interval);
+    return () => timerInterval.stop();
   }, [interval, store]);
 
   const track = useTelemetry();

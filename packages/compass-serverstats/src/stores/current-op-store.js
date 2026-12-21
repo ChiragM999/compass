@@ -4,6 +4,7 @@ const toNS = require('@mongodb-js/mongodb-ns');
 const { round } = require('lodash');
 const debug = require('debug')('mongodb-compass:server-stats:current-op-store');
 const Actions = require('../actions');
+const PollState = require('./poll-state');
 
 /* eslint complexity:0 */
 
@@ -34,6 +35,7 @@ const CurrentOpStore = Reflux.createStore({
   },
 
   restart: function () {
+    this.poll = new PollState();
     this.allOps = [];
     this.isPaused = false;
     this.endPause = 0;
@@ -83,17 +85,23 @@ const CurrentOpStore = Reflux.createStore({
   },
 
   currentOp: async function () {
-    if (!this.dataService) {
+    if (!this.dataService || !this.poll.start()) {
       return;
     }
 
+    const { dataService, poll } = this;
     let error = null;
     let response;
 
     try {
-      response = await this.dataService.currentOp();
+      response = await dataService.currentOp();
     } catch (err) {
       error = err;
+    }
+    await poll.finish(error);
+    // The workspace can restart while a poll is still running.
+    if (dataService !== this.dataService || poll !== this.poll) {
+      return;
     }
     // Trigger error banner changes
     if (
@@ -174,6 +182,10 @@ const CurrentOpStore = Reflux.createStore({
       totals = this.allOps[this.endPause];
       error = this.errored[this.endPause];
     } else {
+      if (this.allOps.length > this.xLength * 2) {
+        this.allOps = this.allOps.slice(-this.xLength);
+        this.errored = this.errored.slice(-this.xLength);
+      }
       this.endPause = this.allOps.length;
     }
     // This handled by mouseover function completely

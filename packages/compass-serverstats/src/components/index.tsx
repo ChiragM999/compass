@@ -1,6 +1,6 @@
 import './index.less';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useSyncExternalStore } from 'react';
 import {
   Banner,
   LeafyGreenProvider,
@@ -17,10 +17,12 @@ import {
   type TrackFunction,
 } from '@mongodb-js/compass-telemetry/provider';
 import { useConnectionInfoRef } from '@mongodb-js/compass-connections/provider';
+import { useLocalAppRegistry } from '@mongodb-js/compass-app-registry';
 import { realTimeDispatcher } from '../d3';
 import DBErrorStore from '../stores/dberror-store';
 import ServerStatsStore from '../stores/server-stats-graphs-store';
 import TopStore from '../stores/top-store';
+import { subscribeToWarnings } from '../stores/warning-changes';
 import Actions from '../actions';
 import GraphsComponent from './server-stats-graphs-component';
 import ListsComponent from './server-stats-lists-component';
@@ -83,28 +85,25 @@ function PerformancePanel({
   );
 }
 
-function PerformancePanelMsgs() {
-  const [, forceUpdate] = useState({});
+const getIsMongos = () => Boolean(ServerStatsStore.isMongos);
+const getIncompleteData = () => TopStore.topUnableToRetrieveSomeCollections;
 
-  useEffect(() => {
-    // Trigger the component refresh when stores are updated.
-    ServerStatsStore.listen(() => {
-      forceUpdate({});
-    }, ServerStatsStore);
-    TopStore.listen(() => {
-      forceUpdate({});
-    }, TopStore);
-  }, []);
+function PerformancePanelMsgs() {
+  const isMongos = useSyncExternalStore(subscribeToWarnings, getIsMongos);
+  const incompleteData = useSyncExternalStore(
+    subscribeToWarnings,
+    getIncompleteData
+  );
 
   return (
     <div>
-      {(ServerStatsStore as any).isMongos && (
+      {isMongos && (
         <Banner className={mongosWarningStyles} variant="warning">
           Top command is not available for mongos, some charts may not show any
           data.
         </Banner>
       )}
-      {(TopStore as any).topUnableToRetrieveSomeCollections && (
+      {incompleteData && (
         <Banner className={mongosWarningStyles} variant="warning">
           Top command is unable to retrieve information about certain
           collections, resulting in incomplete data being displayed on the
@@ -129,13 +128,16 @@ function PerformanceComponent() {
     [connectionInfoRef]
   );
 
+  const localAppRegistry = useLocalAppRegistry();
+
   useEffect(() => {
+    localAppRegistry.emit('performance-tab-shown');
     return () => {
       // Reset the store on unmount so that when this is remounted
       // the errors and previous state are reset.
       Actions.restart();
     };
-  }, []);
+  }, [localAppRegistry]);
 
   const { className: scrollbarStyles } = useScrollbars();
 

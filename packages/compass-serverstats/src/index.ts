@@ -24,20 +24,19 @@ const WorkspaceTab: WorkspacePlugin<typeof WorkspaceName> = {
       },
       activate(
         _initialProps: PerformancePluginInitialProps,
-        { dataService, instance }
+        { dataService, instance, localAppRegistry },
+        { on, cleanup }
       ) {
-        CurrentOpStore.onActivated(dataService);
-        ServerStatsStore.onActivated(dataService);
-        TopStore.onActivated(dataService, instance);
+        // The stores are shared by all performance tabs and only one tab is
+        // mounted at a time: point them at the server of the tab that is shown
+        // TODO(COMPASS-7416): create the stores per tab instead
+        on(localAppRegistry, 'performance-tab-shown', () => {
+          CurrentOpStore.onActivated(dataService);
+          ServerStatsStore.onActivated(dataService);
+          TopStore.onActivated(dataService, instance);
+        });
 
-        // TODO(COMPASS-7416): no stores or subscriptions are returned here, we'd
-        // need to refactor the stores of this package
-        return {
-          store: {},
-          deactivate() {
-            // noop
-          },
-        };
+        return { store: {}, deactivate: cleanup };
       },
     },
     {

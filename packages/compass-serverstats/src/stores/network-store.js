@@ -22,6 +22,7 @@ const NetworkStore = Reflux.createStore({
     this.currentMaxs = [];
     this.secondCurrentMaxs = [];
     this.starting = true;
+    this.lastSampleTime = null;
     this.xLength = 60;
     this.endPause = 0;
     this.isPaused = false;
@@ -57,18 +58,15 @@ const NetworkStore = Reflux.createStore({
       let val;
       let count;
 
-      if (
-        this.localTime.length > 0 &&
-        doc.localTime.getTime() -
-          this.localTime[this.localTime.length - 1].getTime() <
-          500
-      ) {
+      const sampleTime = doc.localTime.getTime();
+      const elapsed = sampleTime - (this.lastSampleTime ?? sampleTime - 1000);
+      if (elapsed < 500) {
         // If we're playing catchup
         return;
       }
-      const skipped =
-        this.localTime.length > 0 &&
-        doc.localTime - this.localTime[this.localTime.length - 1] > 2000;
+      this.lastSampleTime = sampleTime;
+      const elapsedSeconds = Math.max(1, elapsed / 1000);
+      const skipped = !this.starting && elapsed > 2000;
 
       if (isPaused && !this.isPaused) {
         // Move into pause state
@@ -90,14 +88,17 @@ const NetworkStore = Reflux.createStore({
 
       for (let q = 0; q < this.data.dataSets.length; q++) {
         key = this.data.dataSets[q].line;
-        count = round(doc.network[key] / 1000, 2); // convert to KB
+        count = doc.network[key] / 1000;
 
         if (this.starting) {
           // don't add data, starting point
           this.data.dataSets[q].current = count;
           continue;
         }
-        val = round(Math.max(0, count - this.data.dataSets[q].current, 2)); // Don't allow negatives.
+        val = round(
+          Math.max(0, count - this.data.dataSets[q].current) / elapsedSeconds,
+          2
+        );
         this.bytesPerSec[key].push(val);
         if (skipped) {
           this.bytesPerSec[key].push(val);

@@ -26,6 +26,7 @@ const OpCounterStore = Reflux.createStore({
     this.skip = [];
     this.currentMaxs = [];
     this.starting = true;
+    this.lastSampleTime = null;
     this.xLength = 60;
     this.endPause = 0;
     this.isPaused = false;
@@ -66,18 +67,15 @@ const OpCounterStore = Reflux.createStore({
       let val;
       let count;
 
-      if (
-        this.localTime.length > 0 &&
-        doc.localTime.getTime() -
-          this.localTime[this.localTime.length - 1].getTime() <
-          500
-      ) {
+      const sampleTime = doc.localTime.getTime();
+      const elapsed = sampleTime - (this.lastSampleTime ?? sampleTime - 1000);
+      if (elapsed < 500) {
         // If we're playing catchup
         return;
       }
-      const skipped =
-        this.localTime.length > 0 &&
-        doc.localTime - this.localTime[this.localTime.length - 1] > 2000;
+      this.lastSampleTime = sampleTime;
+      const elapsedSeconds = Math.max(1, elapsed / 1000);
+      const skipped = !this.starting && elapsed > 2000;
 
       if (isPaused && !this.isPaused) {
         // Move into pause state
@@ -106,7 +104,8 @@ const OpCounterStore = Reflux.createStore({
           continue;
         }
 
-        val = Math.max(0, count - this.data.dataSets[q].current); // Don't allow negatives.
+        val =
+          Math.max(0, count - this.data.dataSets[q].current) / elapsedSeconds;
         this.opsPerSec[key].push(val);
         if (skipped) {
           this.opsPerSec[key].push(val);

@@ -2,7 +2,6 @@ const timer = require('d3-timer');
 const React = require('react');
 const PropTypes = require('prop-types');
 const Actions = require('../actions');
-const DBErrorStore = require('../stores/dberror-store');
 
 // const debug = require('debug')('mongodb-compass:server-stats:top-component');
 
@@ -36,16 +35,9 @@ class TopComponent extends React.Component {
       this.show.bind(this)
     );
 
-    if (!DBErrorStore.ops.top) {
-      this.unsubscribeError = DBErrorStore.listen((errors) => {
-        if (DBErrorStore.shouldStopPolling(errors)) {
-          this.stop();
-        }
-      });
-      this.timer = timer.interval(() => {
-        Actions.top();
-      }, this.props.interval);
-    }
+    this.timer = timer.interval(() => {
+      if (!document.hidden) Actions.top();
+    }, this.props.interval);
   }
 
   /**
@@ -57,16 +49,7 @@ class TopComponent extends React.Component {
     this.unsubscribeShowOperationDetails();
     this.unsubscribeHideOperationDetails();
 
-    if (this.unsubscribeError) {
-      this.unsubscribeError();
-      this.timer.stop();
-    }
-  }
-
-  stop() {
-    if (this.timer) {
-      this.timer.stop();
-    }
+    this.timer.stop();
   }
 
   /**
