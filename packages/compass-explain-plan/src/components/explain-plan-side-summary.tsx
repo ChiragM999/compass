@@ -84,6 +84,7 @@ type ExplainPlanSummaryProps = {
   sortedInMemory: boolean;
   indexKeysExamined: number;
   indexType: SerializedExplainPlan['indexType'];
+  collectionScanStages?: string[];
   indexKeys: [string, unknown][];
   onCreateIndexInsightClick(): void;
 };
@@ -202,6 +203,7 @@ export const ExplainPlanSummary: React.FunctionComponent<
   executionTimeMs,
   sortedInMemory,
   indexKeysExamined,
+  collectionScanStages = [],
   indexType,
   indexKeys,
   onCreateIndexInsightClick,
@@ -304,6 +306,18 @@ export const ExplainPlanSummary: React.FunctionComponent<
           definition="Number of indexes examined to fulfill the query."
         ></ExplainPlanSummaryStat>
 
+        {collectionScanStages.map((stage) => (
+          <li
+            key={stage}
+            className={statsStyles}
+            style={{
+              color: darkMode ? palette.yellow.base : palette.yellow.dark2,
+            }}
+          >
+            <Icon glyph="Warning" />
+            <span>Full collection scan in {stage}.</span>
+          </li>
+        ))}
         <IndexDetails
           indexType={indexType}
           indexKeys={indexKeys}

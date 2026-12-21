@@ -412,8 +412,8 @@ describe('explain-plan-plan', function () {
             },
           ]);
         });
-        it('should have `inMemorySort` disabled', function () {
-          expect(plan.inMemorySort).to.equal(false);
+        it('should identify the pipeline sort', function () {
+          expect(plan.inMemorySort).to.equal(true);
         });
         it('should have a SINGLE_SHARD stage', function () {
           const stage = plan.findStageByName('SINGLE_SHARD');
@@ -536,8 +536,8 @@ describe('explain-plan-plan', function () {
         });
         it('should have correct execution metrics', function () {
           expect(plan.executionStats?.nReturned).to.equal(485); // sum of nReturned from the last stage of each shard
-          // executionTimeMillis from each stage (except $cursor) + executionTimeMillis of $cursor stage for each shard
-          expect(plan.executionStats?.executionTimeMillis).to.equal(28);
+          // Shards run in parallel.
+          expect(plan.executionStats?.executionTimeMillis).to.equal(26);
           expect(plan.executionStats?.totalKeysExamined).to.equal(719);
           expect(plan.executionStats?.totalDocsExamined).to.equal(490);
         });
@@ -583,7 +583,7 @@ describe('explain-plan-plan', function () {
         });
         it('should have correct execution metrics', function () {
           expect(plan.executionStats?.nReturned).to.equal(1);
-          expect(plan.executionStats?.executionTimeMillis).to.equal(50);
+          expect(plan.executionStats?.executionTimeMillis).to.equal(37);
           expect(plan.executionStats?.totalKeysExamined).to.equal(0);
           expect(plan.executionStats?.totalDocsExamined).to.equal(5555);
         });

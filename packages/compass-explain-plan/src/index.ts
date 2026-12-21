@@ -10,7 +10,7 @@ import { preferencesLocator } from '@mongodb-js/compass-preferences-model/provid
 import { activatePlugin } from './stores';
 import ExplainPlanModal from './components/explain-plan-modal';
 
-const ExplainPlanModalPlugin = registerCompassPlugin(
+export const ExplainPlanModalPlugin = registerCompassPlugin(
   {
     name: 'ExplainPlanModal',
     component: ExplainPlanModal,

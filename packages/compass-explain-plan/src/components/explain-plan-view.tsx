@@ -107,6 +107,18 @@ type ExplainPlanViewProps = Partial<
   initialViewType?: 'tree' | 'json';
 };
 
+// Prettier blocks the window for seconds on the plans of sharded or complex queries
+const MAX_PRETTIFY_LENGTH = 100_000;
+
+function formatRawExplainPlan(
+  rawExplainPlan: ExplainPlanModalState['rawExplainPlan']
+): string {
+  const text = JSON.stringify(rawExplainPlan);
+  return text.length > MAX_PRETTIFY_LENGTH
+    ? JSON.stringify(rawExplainPlan, null, 2)
+    : prettify(text, 'json');
+}
+
 export const ExplainPlanView: React.FunctionComponent<ExplainPlanViewProps> = ({
   explainPlan,
   rawExplainPlan,
@@ -118,10 +130,10 @@ export const ExplainPlanView: React.FunctionComponent<ExplainPlanViewProps> = ({
   );
 
   const rawExplainPlanText = useMemo(() => {
-    return rawExplainPlan
-      ? prettify(JSON.stringify(rawExplainPlan), 'json')
+    return rawExplainPlan && viewType === 'json'
+      ? formatRawExplainPlan(rawExplainPlan)
       : '';
-  }, [rawExplainPlan]);
+  }, [rawExplainPlan, viewType]);
 
   const explainPlanIndexFields = useMemo(() => {
     return (
@@ -199,6 +211,9 @@ export const ExplainPlanView: React.FunctionComponent<ExplainPlanViewProps> = ({
               indexKeysExamined={explainPlan?.totalKeysExamined ?? 0}
               indexType={explainPlan?.indexType ?? 'UNAVAILABLE'}
               indexKeys={explainPlanIndexFields}
+              collectionScanStages={
+                explainPlan?.executionStats?.collectionScanStages
+              }
             ></ExplainPlanSummary>
           </div>
         )}

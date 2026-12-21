@@ -76,6 +76,7 @@ const extractHighlights = (stage: Omit<ExplainTreeNodeData, 'highlights'>) => {
   switch (stage.name) {
     case 'IXSCAN':
     case 'EXPRESS_IXSCAN':
+    case 'DISTINCT_SCAN':
       return {
         'Index Name': stage.details?.indexName,
         'Multi Key Index': stage.details?.isMultiKey,
@@ -87,6 +88,13 @@ const extractHighlights = (stage: Omit<ExplainTreeNodeData, 'highlights'>) => {
     case 'COLLSCAN':
       return {
         'Documents Examined': stage.details?.docsExamined,
+      };
+    case '$lookup':
+    case '$graphLookup':
+      return {
+        'Documents Examined': stage.details.totalDocsExamined,
+        'Index Keys Examined': stage.details.totalKeysExamined,
+        'Collection Scans': stage.details.collectionScans,
       };
     default:
       return {};

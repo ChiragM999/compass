@@ -8,7 +8,7 @@ const kParent = Symbol('ExplainPlan.kParent');
 
 export type Stage = Record<string, any> & {
   stage: string;
-  [kParent]: Stage | null;
+  [kParent]?: Stage | null;
 };
 export type IndexInformation = { fields: Record<string, unknown> } & (
   | { shard: string; index: string }
@@ -76,12 +76,16 @@ export class ExplainPlan {
     this.totalDocsExamined = executionStats?.totalDocsExamined ?? null;
     this.originalExplainData = originalExplainData;
     this.winningPlan = qpInfo.winningPlan;
+    if (!executionStats?.executionStages && this.winningPlan) {
+      ExplainPlan.addParentStages(this.winningPlan);
+    }
   }
 
   private _getIndexEntries(): IndexEntry[] {
     const ixscan = this.findAllStagesByName('IXSCAN');
     const expressIxscan = this.findAllStagesByName('EXPRESS_IXSCAN');
     const countScan = this.findAllStagesByName('COUNT_SCAN');
+    const distinctScan = this.findAllStagesByName('DISTINCT_SCAN');
     // special case for IDHACK stage, using the _id_ index.
     const idhack = this.findStageByName('IDHACK');
     const ret: IndexEntry[] = (this.executionStats?.stageIndexes ?? []).map(
@@ -90,7 +94,13 @@ export class ExplainPlan {
         stage: null,
       })
     );
-    for (const stage of [...ixscan, ...expressIxscan, ...countScan, idhack]) {
+    for (const stage of [
+      ...ixscan,
+      ...expressIxscan,
+      ...countScan,
+      ...distinctScan,
+      idhack,
+    ]) {
       if (!stage) continue;
       let shard: string | null = null;
       if (this.isSharded) {
@@ -138,14 +148,27 @@ export class ExplainPlan {
   }
 
   get isCovered(): boolean {
-    // @todo (thomas) implement for sharded explain plans
-    if (this.totalDocsExamined && this.totalDocsExamined > 0) {
+    if (
+      (this.totalDocsExamined ?? 0) > 0 ||
+      this.isCollectionScan ||
+      this.executionStats?.collectionScanStages?.length
+    ) {
       return false;
     }
-    const ixscan = this.findStageByName('IXSCAN');
-    const expressIxscan = this.findStageByName('EXPRESS_IXSCAN');
-    const stage = ixscan || expressIxscan;
-    return stage?.parentName !== 'FETCH';
+    const scans = [...this._getStageIterator()].filter((stage) =>
+      ['IXSCAN', 'EXPRESS_IXSCAN', 'DISTINCT_SCAN', 'COUNT_SCAN'].includes(
+        stage.stage
+      )
+    );
+    return (
+      scans.length > 0 &&
+      scans.every(
+        (stage) =>
+          ![...ExplainPlan.getParentStages(stage)].some(
+            (parent) => parent.stage === 'FETCH'
+          )
+      )
+    );
   }
 
   get isMultiKey(): boolean {
@@ -153,7 +176,10 @@ export class ExplainPlan {
   }
 
   get inMemorySort(): boolean {
-    return this.findAllStagesByName('SORT').length !== 0;
+    return [...this._getStageIterator()].some(
+      (stage) =>
+        (stage.stage === 'SORT' || stage.stage === '$sort') && !stage.usedDisk
+    );
   }
 
   get isCollectionScan(): boolean {
@@ -363,7 +389,7 @@ export class ExplainPlan {
    * first. Does not yield the stage itself.
    */
   static *getParentStages(stage: Stage): Iterable<Stage> {
-    let current: Stage | null = stage;
+    let current: Stage | null | undefined = stage;
     while ((current = current?.[kParent])) {
       yield current;
     }
