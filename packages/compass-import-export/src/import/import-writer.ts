@@ -24,11 +24,11 @@ type BulkOpResult = {
   numWriteErrors: number;
 };
 
-class ImportWriterError extends Error {
-  writeErrors: any[];
+export class ImportWriterError extends Error {
+  writeErrors: ImportWriterProgressError[];
   name = 'ImportWriterError';
 
-  constructor(writeErrors: any[]) {
+  constructor(writeErrors: ImportWriterProgressError[]) {
     super('Something went wrong while writing data to a collection');
     this.writeErrors = writeErrors;
   }
@@ -60,6 +60,9 @@ function writeErrorToJSError({
   return e;
 }
 
+// Documents can be up to 16 MB each, so 1,000 of them don't always fit in memory
+const MAX_BATCH_BYTES = 16 * 1024 * 1024;
+
 export class ImportWriter {
   dataService: Pick<DataService, 'bulkWrite' | 'insertOne'>;
   ns: string;
@@ -69,6 +72,7 @@ export class ImportWriter {
   docsErrored: number;
   stopOnErrors?: boolean;
   batch: Document[];
+  private batchBytes = 0;
   _batchCounter: number;
   errorCallback?: (error: ErrorJSON) => void;
 
@@ -89,12 +93,17 @@ export class ImportWriter {
     this._batchCounter = 0;
   }
 
-  async write(document: Document) {
+  write(document: Document, bytes = 0): Promise<void> | undefined {
     this.batch.push(document);
+    this.batchBytes += bytes;
 
-    if (this.batch.length >= this.BATCH_SIZE) {
-      await this._executeBatch();
+    if (
+      this.batch.length >= this.BATCH_SIZE ||
+      this.batchBytes >= MAX_BATCH_BYTES
+    ) {
+      return this._executeBatch();
     }
+    return undefined;
   }
 
   async finish() {
@@ -114,6 +123,7 @@ export class ImportWriter {
     this.docsProcessed += documents.length;
 
     this.batch = [];
+    this.batchBytes = 0;
 
     let bulkWriteResult: PartialBulkWriteResult;
     try {
@@ -127,31 +137,38 @@ export class ImportWriter {
           checkKeys: false,
         }
       );
-    } catch (bulkWriteError: any) {
+    } catch (bulkWriteError: unknown) {
+      if (typeof bulkWriteError !== 'object' || bulkWriteError === null) {
+        throw bulkWriteError;
+      }
+
       // Currently, the server does not support batched inserts for FLE2:
       // https://jira.mongodb.org/browse/SERVER-66315
       // We check for this specific error and re-try inserting documents one by one.
-      if (bulkWriteError.code === 6371202) {
+      if ('code' in bulkWriteError && bulkWriteError.code === 6371202) {
         this.BATCH_SIZE = 1;
 
         bulkWriteResult = await this._insertOneByOne(documents);
       } else {
-        // If we are writing with `ordered: false`, bulkWrite will throw and
-        // will not return any result, but server might write some docs and bulk
-        // result can still be accessed on the error instance
-
-        // Driver seems to return null instead of undefined in some rare cases
-        // when the operation ends in error, instead of relying on
-        // `_mergeBulkOpResult` default argument substitution, we need to keep
-        // this OR expression here
-        bulkWriteResult =
-          (bulkWriteError as { result?: BulkWriteSummary }).result || {};
-
-        if (this.stopOnErrors) {
-          this.docsWritten += bulkWriteResult.insertedCount || 0;
-          this.docsErrored += bulkWriteResult.writeErrors?.length || 0;
+        const result =
+          'result' in bulkWriteError ? bulkWriteError.result : null;
+        if (!result || typeof result !== 'object') {
           throw bulkWriteError;
         }
+        const insertedCount =
+          'insertedCount' in result && typeof result.insertedCount === 'number'
+            ? result.insertedCount
+            : 0;
+        const writeErrors: BulkWriteOperationError[] =
+          'writeErrors' in result && Array.isArray(result.writeErrors)
+            ? result.writeErrors
+            : [];
+        if (this.stopOnErrors || writeErrors.length === 0) {
+          this.docsWritten += insertedCount;
+          this.docsErrored += writeErrors.length;
+          throw bulkWriteError;
+        }
+        bulkWriteResult = { insertedCount, writeErrors };
       }
     }
 

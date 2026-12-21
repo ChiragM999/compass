@@ -1064,3 +1064,141 @@ async function makeInput(filepath: string, lineEnding: string) {
 
   return input;
 }
+
+describe('CSV row delivery', function () {
+  function input(text: string, sizes: number[]) {
+    const bytes = Buffer.from(text);
+    const chunks: Buffer[] = [];
+    for (let offset = 0; offset < bytes.length; ) {
+      const size = sizes[chunks.length % sizes.length];
+      chunks.push(bytes.subarray(offset, offset + size));
+      offset += size;
+    }
+    return Readable.from(chunks);
+  }
+
+  for (const sizes of [
+    [Infinity],
+    [65536],
+    [1, 2, 5, 7, 5, 1, 1, 31, 127, 509, 997],
+  ]) {
+    describe(`chunks of ${sizes.join(',')}`, function () {
+      for (const count of [63, 64, 65]) {
+        it(`delivers ${count} typed rows in order`, async function () {
+          const newline = count === 64 ? '\r\n' : '\n';
+          const values = Array.from({ length: count }, (_, i) =>
+            i === 0
+              ? 'é"quoted' + newline + 'line'
+              : count === 63 && i === 62
+              ? 'x'.repeat(131072)
+              : String(i)
+          );
+          const lines = values.map(
+            (value, i) =>
+              `${i},"${value.replace(/"/g, '""')}",9007199254740993${
+                i % 2 ? ',' : ''
+              }`
+          );
+          const bulkWrite = sinon.stub().resolves({ insertedCount: count });
+          const progress: number[] = [];
+          const result = await importCSV({
+            dataService: { bulkWrite, insertOne: sinon.stub() },
+            ns: 'db.col',
+            fields: { n: 'int', 'a.b': 'string', id: 'long', extra: 'string' },
+            newline,
+            input: input(
+              ['\uFEFFn,a.b,id,extra', ...lines].join(newline),
+              sizes
+            ),
+            progressCallback: ({ docsProcessed }) =>
+              progress.push(docsProcessed),
+          });
+          expect(result.docsWritten).to.equal(count);
+          expect(progress).to.deep.equal(_.range(1, count + 1));
+          const operations: { insertOne: { document: Document } }[] =
+            bulkWrite.firstCall.args[1];
+          expect(operations).to.have.length(count);
+          operations.forEach(({ insertOne: { document } }, i) => {
+            expect(EJSON.serialize(document, { relaxed: false })).to.deep.equal(
+              {
+                n: { $numberInt: String(i) },
+                a: { b: values[i] },
+                id: { $numberLong: '9007199254740993' },
+                extra: '',
+              }
+            );
+          });
+        });
+      }
+
+      it('keeps error positions across a group boundary', async function () {
+        const errors: string[] = [];
+        const result = await importCSV({
+          dataService: {
+            bulkWrite: sinon.stub().resolves({ insertedCount: 63 }),
+            insertOne: sinon.stub(),
+          },
+          ns: 'db.col',
+          fields: { n: 'int' },
+          newline: '\n',
+          input: input(
+            ['n', ..._.range(63), 'bad', '"unfinished'].join('\n'),
+            sizes
+          ),
+          errorCallback: ({ message }) => errors.push(message),
+          stopOnErrors: false,
+        });
+        expect(result.docsErrored).to.equal(2);
+        expect(errors).to.deep.equal([
+          '"bad" is not a number [Col 0][Row 64]',
+          'Quoted field unterminated[Row 65]',
+        ]);
+      });
+    });
+  }
+
+  it('does not drain more rows while a write is blocked and cancelled', async function () {
+    const controller = new AbortController();
+    let processed = 0;
+    const bulkWrite = sinon.stub().callsFake(async () => {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(processed).to.equal(1000);
+      controller.abort();
+      return { insertedCount: 1000 };
+    });
+    const result = await importCSV({
+      dataService: { bulkWrite, insertOne: sinon.stub() },
+      ns: 'db.col',
+      fields: { n: 'int' },
+      newline: '\n',
+      input: input(['n', ..._.range(2000)].join('\n'), [Infinity]),
+      abortSignal: controller.signal,
+      progressCallback: ({ docsProcessed }) => {
+        processed = docsProcessed;
+      },
+    });
+    expect(result.aborted).to.equal(true);
+    expect(result.docsProcessed).to.equal(1000);
+    expect(result.docsWritten).to.equal(1000);
+    expect(bulkWrite.calledOnce).to.equal(true);
+  });
+
+  it('stops mid-group on cancellation', async function () {
+    const controller = new AbortController();
+    const bulkWrite = sinon.stub();
+    const result = await importCSV({
+      dataService: { bulkWrite, insertOne: sinon.stub() },
+      ns: 'db.col',
+      fields: { n: 'int' },
+      newline: '\n',
+      input: input(['n', ..._.range(200)].join('\n'), [Infinity]),
+      abortSignal: controller.signal,
+      progressCallback: ({ docsProcessed }) => {
+        if (docsProcessed === 23) controller.abort();
+      },
+    });
+    expect(result.aborted).to.equal(true);
+    expect(result.docsProcessed).to.equal(23);
+    expect(bulkWrite.called).to.equal(false);
+  });
+});

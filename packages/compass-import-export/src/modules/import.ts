@@ -295,6 +295,28 @@ export const startImport = (): ImportThunkAction<Promise<void>> => {
     }, 1000);
 
     let dataService: DataService | undefined;
+    const emitImportFinished = (docsWritten: number) => {
+      const payload = {
+        ns,
+        size: fileSize,
+        fileType,
+        docsWritten,
+        fileIsMultilineJSON,
+        delimiter,
+        ignoreBlanks,
+        stopOnErrors,
+        hasExcluded: exclude.length > 0,
+        hasTransformed: transform.length > 0,
+      };
+
+      // Don't emit when the data service is disconnected
+      if (dataService?.isConnected()) {
+        appRegistry.emit('import-finished', payload, {
+          connectionId,
+        });
+      }
+    };
+
     let result: ImportResult;
     try {
       if (!connectionId) {
@@ -333,6 +355,7 @@ export const startImport = (): ImportThunkAction<Promise<void>> => {
       progressCallback.flush();
     } catch (error: any) {
       const err = toFileReadError(error);
+      const docsWritten = error?.result?.docsWritten ?? 0;
       track(
         'Import Completed',
         {
@@ -342,7 +365,7 @@ export const startImport = (): ImportThunkAction<Promise<void>> => {
           file_type: fileType,
           all_fields: exclude.length === 0,
           stop_on_error_selected: stopOnErrors,
-          number_of_docs: err.result?.docsWritten,
+          number_of_docs: docsWritten,
           success: !err,
           aborted: abortSignal.aborted,
           ignore_empty_strings: fileType === 'csv' ? ignoreBlanks : undefined,
@@ -352,7 +375,7 @@ export const startImport = (): ImportThunkAction<Promise<void>> => {
 
       log.error(mongoLogId(1001000081), 'Import', 'Import failed', {
         ns,
-        docsWritten: err.result?.docsWritten,
+        docsWritten: docsWritten,
         error: err.message,
       });
       debug('Error while importing:', err.stack);
@@ -361,7 +384,8 @@ export const startImport = (): ImportThunkAction<Promise<void>> => {
       const errInfo =
         err?.writeErrors?.length && err?.writeErrors[0]?.err?.errInfo;
       showFailedToast(
-        err as Error,
+        err,
+        docsWritten,
         errInfo &&
           (() =>
             showErrorDetails({
@@ -370,7 +394,10 @@ export const startImport = (): ImportThunkAction<Promise<void>> => {
             }))
       );
 
-      dispatch(onFailed(err as Error));
+      dispatch(onFailed(err));
+      if (docsWritten > 0) {
+        emitImportFinished(docsWritten);
+      }
       return;
     } finally {
       await errorLog?.close().catch((err) => {
@@ -423,6 +450,7 @@ export const startImport = (): ImportThunkAction<Promise<void>> => {
 
     if (result.aborted) {
       showCancelledToast({
+        docsWritten: result.docsWritten,
         errors: firstErrors,
         actionHandler: viewErrorLog,
       });
@@ -463,26 +491,7 @@ export const startImport = (): ImportThunkAction<Promise<void>> => {
         firstErrors,
       })
     );
-
-    const payload = {
-      ns,
-      size: fileSize,
-      fileType,
-      docsWritten: result.docsWritten,
-      fileIsMultilineJSON,
-      delimiter,
-      ignoreBlanks,
-      stopOnErrors,
-      hasExcluded: exclude.length > 0,
-      hasTransformed: transform.length > 0,
-    };
-
-    // Don't emit when the data service is disconnected
-    if (dataService?.isConnected()) {
-      appRegistry.emit('import-finished', payload, {
-        connectionId,
-      });
-    }
+    emitImportFinished(result.docsWritten);
   };
 };
 

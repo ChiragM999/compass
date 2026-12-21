@@ -1,4 +1,4 @@
-import type { Readable } from 'node:stream';
+import { Duplex, PassThrough, Readable } from 'node:stream';
 import type { Document } from 'bson';
 import Papa from 'papaparse';
 import toNS from '@mongodb-js/mongodb-ns';
@@ -24,18 +24,10 @@ type ImportCSVOptions = ImportOptions & {
   fields: IncludedFields; // the type chosen by the user to make each field
 };
 
-// papaparse keys each row object by the value returned from transformHeader.
-// Appending the column index keeps those keys unique (so papaparse doesn't
-// rename duplicated CSV headers itself) while keeping them readable.
-function columnKey(header: string, index: number): string {
-  return `${header}_${index}`;
-}
-
 class CSVTransformer {
   fields: IncludedFields;
   ignoreEmptyStrings?: boolean;
   headerFields: string[];
-  columnKeys: string[];
   parsedHeader?: Record<string, PathPart[]>;
 
   constructor({
@@ -48,18 +40,13 @@ class CSVTransformer {
     this.fields = fields;
     this.ignoreEmptyStrings = ignoreEmptyStrings;
     this.headerFields = [];
-    this.columnKeys = [];
   }
 
-  addHeaderField(field: string, key: string) {
-    this.headerFields.push(field);
-    // Stored verbatim: papaparse keys rows using exactly the string returned
-    // from transformHeader, which can differ from `columnKey(field, index)`
-    // if the header name is fixed up below.
-    this.columnKeys.push(key);
-  }
-
-  transform(row: Record<string, string>): Document {
+  transform({ data, errors }: Papa.ParseStepResult<string[]>): Document {
+    const quoteError = errors.find(({ type }) => type === 'Quotes');
+    if (quoteError) {
+      throw new Error(quoteError.message);
+    }
     if (!this.parsedHeader) {
       // There's a quirk in papaparse where it calls transformHeader()
       // before it finishes auto-detecting the line endings. We could pass
@@ -83,14 +70,9 @@ class CSVTransformer {
       // edge case.
     }
 
-    // papaparse renames duplicated headers and keys the row by the renamed
-    // headers, so we address columns by the key we returned from
-    // transformHeader and map them back to the original header name. Assigning
-    // in header order keeps the previous behaviour where the last column wins
-    // when there are duplicate field names.
     const rowByName: Record<string, string> = Object.create(null);
     for (const [index, name] of this.headerFields.entries()) {
-      rowByName[name] = row[this.columnKeys[index]];
+      rowByName[name] = data[index];
     }
 
     return makeDocFromCSV(
@@ -131,21 +113,82 @@ export async function importCSV({
 
   const transformer = new CSVTransformer({ fields, ignoreEmptyStrings });
 
-  const parseStream = Papa.parse(Papa.NODE_STREAM_INPUT, {
-    delimiter,
-    newline,
-    header: true,
-    transformHeader: function (header: string, index: number): string {
-      debug('importCSV:transformHeader', header, index);
-      const key = columnKey(header, index);
-      transformer.addHeaderField(header, key);
-      return key;
+  const csvInput = new PassThrough().setEncoding('utf8');
+  // Papa re-splits the unread input on every fast-mode resume. Keep one
+  // group behind the row stream so a single read needn't resume the parser.
+  const group: Papa.ParseStepResult<string[]>[] = [];
+  let groupBytes = 0;
+  let complete = false;
+  let pausedParser: Papa.Parser | undefined;
+  const rows = new Readable({
+    objectMode: true,
+    read() {
+      if ((!pausedParser && !complete) || !drainGroup()) {
+        return;
+      }
+      if (complete) {
+        rows.push(null);
+        return;
+      }
+      const parser = pausedParser;
+      pausedParser = undefined;
+      parser?.resume();
     },
   });
 
-  const streams = [parseStream];
+  function drainGroup(): boolean {
+    while (group.length) {
+      if (!rows.push(group.shift())) {
+        return false;
+      }
+    }
+    groupBytes = 0;
+    return true;
+  }
 
-  return await doImport(input, streams, transformer, {
+  const parseStream = Duplex.from({ writable: csvInput, readable: rows });
+
+  Papa.parse<string[]>(csvInput, {
+    delimiter,
+    newline,
+    skipEmptyLines: true,
+    step(result, parser) {
+      if (transformer.headerFields.length === 0) {
+        const quoteError = result.errors.find(({ type }) => type === 'Quotes');
+        if (quoteError) {
+          rows.destroy(new Error(`Invalid CSV header: ${quoteError.message}`));
+        } else {
+          transformer.headerFields = result.data;
+        }
+        return;
+      }
+      if (rows.destroyed || abortSignal?.aborted) {
+        parser.abort();
+        return;
+      }
+      group.push(result);
+      // Count separators too. A single complete record may cross the limit.
+      groupBytes += result.data.length;
+      for (const cell of result.data) {
+        groupBytes += Buffer.byteLength(cell);
+      }
+      if ((group.length >= 64 || groupBytes >= 64 * 1024) && !drainGroup()) {
+        pausedParser = parser;
+        parser.pause();
+      }
+    },
+    complete() {
+      complete = true;
+      if (!rows.destroyed && drainGroup()) {
+        rows.push(null);
+      }
+    },
+    error(error) {
+      rows.destroy(error);
+    },
+  });
+
+  return await doImport(input, [parseStream], transformer, {
     dataService,
     ns,
     abortSignal,

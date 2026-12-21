@@ -5,8 +5,9 @@ import stripBomStream from 'strip-bom-stream';
 import { createDebug } from '../utils/logger';
 import { Utf8Validator } from '../utils/utf8-validator';
 import { ByteCounter } from '../utils/byte-counter';
+import { createTransferYield } from '../utils/transfer-yield';
 import type { ImportResult, ErrorJSON, ImportOptions } from './import-types';
-import { ImportWriter } from './import-writer';
+import { ImportWriter, ImportWriterError } from './import-writer';
 
 const debug = createDebug('import');
 
@@ -75,7 +76,8 @@ type DocStats = { biggestDocSize: number; hasUnboundArray: boolean };
 export class DocStatsCollector {
   private stats: DocStats = { biggestDocSize: 0, hasUnboundArray: false };
 
-  collect(doc: Document) {
+  /** Returns about how large the document is, 0 when that is not known */
+  collect(doc: Document): number {
     this.stats.hasUnboundArray =
       this.stats.hasUnboundArray || hasArrayOfLength(doc, 250);
     try {
@@ -84,8 +86,10 @@ export class DocStatsCollector {
         this.stats.biggestDocSize,
         docString.length
       );
+      return docString.length;
     } catch {
       // We ignore the JSON stringification error
+      return 0;
     }
   }
 
@@ -97,6 +101,7 @@ export class DocStatsCollector {
 type Transformer = {
   transform: (chunk: any) => Document;
   lineAnnotation: (numProcessed: number) => string;
+  getParseError?: () => Error | undefined;
 };
 
 export async function doImport(
@@ -123,10 +128,8 @@ export async function doImport(
   let numProcessed = 0;
   let numParseErrors = 0;
 
-  // Stream errors just get thrown synchronously unless we listen for the event
-  // on each stream we use in the pipeline. By destroying the stream we're
-  // iterating on and passing the error, the "for await line" will throw inside
-  // the try/catch below. Relevant test: "errors if a file is truncated utf8"
+  let rowError: Error | undefined;
+
   function streamErrorListener(error: Error) {
     stream.destroy(error);
   }
@@ -151,8 +154,17 @@ export async function doImport(
     stream = addAbortSignal(abortSignal, stream);
   }
 
+  const yieldIfNeeded = createTransferYield();
   try {
     for await (const chunk of stream) {
+      const pause = yieldIfNeeded();
+      if (pause) {
+        await pause;
+        if (stream.errored) {
+          throw stream.errored;
+        }
+      }
+
       // Call progress and increase the number processed even if it errors
       // below. The import writer stats at the end stores how many got written.
       // This way progress updates continue even if every row fails to parse.
@@ -178,7 +190,8 @@ export async function doImport(
         }${transformer.lineAnnotation(numProcessed)}`;
 
         if (stopOnErrors) {
-          throw err;
+          rowError = err instanceof Error ? err : new Error(String(err));
+          break;
         } else {
           const transformedError = errorToJSON(err);
           debug('transform error', transformedError);
@@ -187,15 +200,17 @@ export async function doImport(
         continue;
       }
 
-      docStatsCollector.collect(doc);
+      const bytes = docStatsCollector.collect(doc);
 
       try {
-        // write
-        await importWriter.write(doc);
+        const write = importWriter.write(doc, bytes);
+        if (write) {
+          await write;
+        }
       } catch (err: any) {
         // if there is no writeErrors property, then it isn't an
         // ImportWriteError, so probably not recoverable
-        if (!err.writeErrors) {
+        if (!(err instanceof ImportWriterError)) {
           throw err;
         }
 
@@ -212,9 +227,15 @@ export async function doImport(
       }
     }
 
-    input.removeListener('error', streamErrorListener);
-    for (const s of allStreams) {
-      s.removeListener('error', streamErrorListener);
+    if (abortSignal?.aborted) {
+      debug('import:aborting');
+      return makeImportResult(
+        importWriter,
+        numProcessed,
+        numParseErrors,
+        docStatsCollector,
+        true
+      );
     }
 
     // also insert the remaining partial batch
@@ -223,7 +244,7 @@ export async function doImport(
     } catch (err: any) {
       // if there is no writeErrors property, then it isn't an
       // ImportWriteError, so probably not recoverable
-      if (!err.writeErrors) {
+      if (!(err instanceof ImportWriterError)) {
         throw err;
       }
 
@@ -237,6 +258,14 @@ export async function doImport(
       for (const error of err.writeErrors) {
         errorCallback?.(errorToJSON(error));
       }
+    }
+    if (rowError) {
+      throw rowError;
+    }
+    const parseError = transformer.getParseError?.();
+    if (parseError) {
+      parseError.message += transformer.lineAnnotation(numProcessed + 1);
+      throw parseError;
     }
   } catch (err: any) {
     if (err.code === 'ABORT_ERR') {
@@ -262,6 +291,11 @@ export async function doImport(
     );
 
     throw err;
+  } finally {
+    input.destroy();
+    for (const s of allStreams) {
+      s.destroy();
+    }
   }
 
   debug('import:completing');

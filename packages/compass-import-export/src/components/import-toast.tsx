@@ -193,14 +193,17 @@ export function showCompletedWithErrorsToast({
 }
 
 export function showCancelledToast({
+  docsWritten,
   errors,
   actionHandler,
 }: {
+  docsWritten: number;
   errors: Error[];
   actionHandler?: () => void;
 }) {
+  const written = writtenCountText(docsWritten);
   if (errors.length > 0) {
-    const statusMessage = getToastErrorsText(errors);
+    const statusMessage = `${written} ${getToastErrorsText(errors)}`;
     openToast(importToastId, {
       title: 'Import aborted with the following errors:',
       description: (
@@ -217,20 +220,25 @@ export function showCancelledToast({
 
   openToast(importToastId, {
     title: 'Import aborted.',
-    description: null,
+    description: written,
     variant: 'warning',
   });
 }
 
+function writtenCountText(count: number) {
+  return `${count} document${count === 1 ? '' : 's'} written.`;
+}
+
 export function showFailedToast(
   err: Error | undefined,
+  docsWritten: number,
   showErrorDetails?: () => void
 ) {
   openToast(importToastId, {
     title: 'Failed to import with the following error:',
     description: (
       <>
-        {err?.message}&nbsp;
+        {writtenCountText(docsWritten)} {err?.message}&nbsp;
         {showErrorDetails && (
           <Link
             onClick={() => {
