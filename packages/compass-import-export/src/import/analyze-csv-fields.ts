@@ -63,6 +63,7 @@ function addRowToResult(
   fields: Record<string, CSVField>,
   rowNum: number,
   data: string[],
+  textFields: Set<CSVField>,
   ignoreEmptyStrings?: boolean
 ) {
   for (const [name, field] of Object.entries(fields)) {
@@ -77,6 +78,13 @@ function addRowToResult(
           firstColumnIndex: columnIndex,
           firstValue: original,
         };
+      } else if (
+        !ignoreEmptyStrings &&
+        type === 'string' &&
+        field.types[type].firstValue === '' &&
+        original !== ''
+      ) {
+        textFields.add(field);
       }
 
       ++field.types[type].count;
@@ -84,7 +92,14 @@ function addRowToResult(
   }
 }
 
-function pickFieldType(field: CSVField): CSVParsableFieldType {
+function pickFieldType(
+  field: CSVField,
+  hasText: boolean
+): CSVParsableFieldType {
+  if (hasText || field.types.string?.firstValue) {
+    return 'string';
+  }
+
   const types = Object.keys(field.types);
 
   if (types.length === 1) {
@@ -145,8 +160,10 @@ export async function analyzeCSVFields({
   const parseStream = Papa.parse(Papa.NODE_STREAM_INPUT, {
     delimiter,
     newline,
+    skipEmptyLines: true,
   });
 
+  const textFields = new Set<CSVField>();
   let numRows = 0;
   const analyzeStream = new Transform({
     objectMode: true,
@@ -169,6 +186,7 @@ export async function analyzeCSVFields({
           result.fields,
           result.totalRows,
           chunk,
+          textFields,
           ignoreEmptyStrings
         );
         result.totalRows = numRows;
@@ -205,7 +223,7 @@ export async function analyzeCSVFields({
   }
 
   for (const field of Object.values(result.fields)) {
-    field.detected = pickFieldType(field);
+    field.detected = pickFieldType(field, textFields.has(field));
   }
 
   return result;

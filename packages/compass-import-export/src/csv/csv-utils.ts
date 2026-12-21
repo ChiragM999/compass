@@ -41,8 +41,8 @@ export function formatCSVValue(
 ) {
   value = value.replace(/"/g, '""');
 
-  if (escapeFormulae) {
-    value = value.replace(/^([=+\-@].+)$/, "'$1");
+  if (escapeFormulae && /^[=+\-@][\s\S]/.test(value)) {
+    value = `'${value}`;
   }
 
   if (escapeLinebreaks) {
@@ -55,7 +55,7 @@ export function formatCSVValue(
     value = value.replace(/\r/g, '\\r').replace(/\n/g, '\\n');
   }
 
-  if (value.indexOf(delimiter) !== -1 || value.indexOf('"') !== -1) {
+  if (value.includes(delimiter) || /["\r\n]/.test(value)) {
     // Put quotes around a value if it contains the delimiter or an escaped
     // quote. This will also affect EJSON objects and arrays
     value = `"${value}"`;
@@ -99,7 +99,6 @@ export function stringifyCSVValue(
     if (typeof value === 'string') {
       return formatCSVValue(value, {
         delimiter,
-        escapeLinebreaks: true,
         escapeFormulae,
       });
     }
@@ -230,7 +229,8 @@ function isEJSON(value: string) {
 export function detectCSVFieldType(
   value: string,
   name: string,
-  ignoreEmptyStrings?: boolean
+  ignoreEmptyStrings?: boolean,
+  allowPaddedNumbers = false
 ): CSVDetectableFieldType | 'undefined' {
   // for some types we can go further and also look at the field name
   if (name === '_id' && OBJECTID_REGEX.test(value)) {
@@ -258,6 +258,10 @@ export function detectCSVFieldType(
   }
 
   if (FLOAT_REGEX.test(value)) {
+    if (!allowPaddedNumbers && /^\s*-?0\d/.test(value)) {
+      return 'string';
+    }
+
     // first separate floating point numbers from integers
 
     // 1.0 should be double
@@ -417,12 +421,13 @@ export function makeDocFromCSV(
         ) as CSVParsableFieldType
       );
     }
-    if (type === 'number') {
+    if (type === 'number' && original !== '') {
       type = overrideDetectedFieldType(
         detectCSVFieldType(
           original,
           fieldName,
-          ignoreEmptyStrings
+          ignoreEmptyStrings,
+          true
         ) as CSVParsableFieldType
       );
       if (!['int', 'long', 'double'].includes(type)) {
@@ -435,7 +440,10 @@ export function makeDocFromCSV(
     const path = parsedHeader[name];
 
     try {
-      const value = parseCSVValue(original, type);
+      const value =
+        original === '' && type !== 'string'
+          ? null
+          : parseCSVValue(original, type);
 
       placeValue(doc, path, value, true);
     } catch (err: unknown) {

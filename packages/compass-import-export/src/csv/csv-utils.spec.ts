@@ -43,10 +43,10 @@ import type {
 } from './csv-types';
 
 describe('formatCSVValue', function () {
-  it('does not escape line breaks by default', function () {
+  it('quotes line breaks by default', function () {
     const options = { delimiter: ',' as const };
-    expect(formatCSVValue('\n', options)).to.equal('\n');
-    expect(formatCSVValue('\r\n', options)).to.equal('\r\n');
+    expect(formatCSVValue('\n', options)).to.equal('"\n"');
+    expect(formatCSVValue('\r\n', options)).to.equal('"\r\n"');
   });
 
   it('escapes line breaks if escapeLineBreaks is true', function () {
@@ -92,8 +92,8 @@ describe('stringifyCSVValue', function () {
     expect(stringifyCSVValue('foo', options)).to.equal('foo');
     expect(stringifyCSVValue('foo, bar', options)).to.equal('"foo, bar"');
     expect(stringifyCSVValue('foo"bar', options)).to.equal('"foo""bar"');
-    expect(stringifyCSVValue('foo\nbar', options)).to.equal('foo\\nbar');
-    expect(stringifyCSVValue('foo\r\nbar', options)).to.equal('foo\\r\\nbar');
+    expect(stringifyCSVValue('foo\nbar', options)).to.equal('"foo\nbar"');
+    expect(stringifyCSVValue('foo\r\nbar', options)).to.equal('"foo\r\nbar"');
   });
 
   it('stringifies date', function () {

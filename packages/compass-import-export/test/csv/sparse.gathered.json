@@ -1,6 +1,6 @@
 {
   "paths": [["_id"], ["bar"], ["baz"], ["foo"]],
-  "docsProcessed": 9,
+  "docsProcessed": 8,
   "aborted": false,
   "projection": {
     "_id": 1,

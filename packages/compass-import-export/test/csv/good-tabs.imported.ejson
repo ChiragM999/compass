@@ -9,9 +9,7 @@
     "_id": {
       "$numberInt": "2"
     },
-    "value": {
-      "$numberInt": "1234"
-    }
+    "value": "1234"
   },
   {
     "_id": {

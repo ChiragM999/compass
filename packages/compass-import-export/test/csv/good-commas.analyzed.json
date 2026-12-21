@@ -1,6 +1,5 @@
 {
   "totalRows": 3,
-  "aborted": false,
   "fields": {
     "_id": {
       "types": {
@@ -36,7 +35,8 @@
         }
       },
       "columnIndexes": [1],
-      "detected": "mixed"
+      "detected": "string"
     }
-  }
+  },
+  "aborted": false
 }

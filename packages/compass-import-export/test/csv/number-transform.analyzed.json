@@ -43,7 +43,7 @@
           "count": 1,
           "firstRowIndex": 0,
           "firstColumnIndex": 3,
-          "firstValue": "WEST 16 ROAD"
+          "firstValue": "EXAMPLE ROAD"
         }
       },
       "columnIndexes": [3],
@@ -63,7 +63,7 @@
     },
     "Job_doc_#": {
       "types": {
-        "int": {
+        "string": {
           "count": 1,
           "firstRowIndex": 0,
           "firstColumnIndex": 5,
@@ -71,7 +71,7 @@
         }
       },
       "columnIndexes": [5],
-      "detected": "int"
+      "detected": "string"
     },
     "Job_Type": {
       "types": {
@@ -111,7 +111,7 @@
     },
     "Lot": {
       "types": {
-        "int": {
+        "string": {
           "count": 1,
           "firstRowIndex": 0,
           "firstColumnIndex": 9,
@@ -119,7 +119,7 @@
         }
       },
       "columnIndexes": [9],
-      "detected": "int"
+      "detected": "string"
     },
     "Community_Board": {
       "types": {
@@ -243,7 +243,7 @@
     },
     "Permit_Sequence_#": {
       "types": {
-        "int": {
+        "string": {
           "count": 1,
           "firstRowIndex": 0,
           "firstColumnIndex": 20,
@@ -251,7 +251,7 @@
         }
       },
       "columnIndexes": [20],
-      "detected": "int"
+      "detected": "string"
     },
     "Permit_Subtype": {
       "types": {
@@ -343,7 +343,7 @@
           "count": 1,
           "firstRowIndex": 0,
           "firstColumnIndex": 28,
-          "firstValue": "DONALD"
+          "firstValue": "ALEX"
         }
       },
       "columnIndexes": [28],
@@ -355,7 +355,7 @@
           "count": 1,
           "firstRowIndex": 0,
           "firstColumnIndex": 29,
-          "firstValue": "O'SULLIVAN"
+          "firstValue": "EXAMPLE"
         }
       },
       "columnIndexes": [29],
@@ -367,7 +367,7 @@
           "count": 1,
           "firstRowIndex": 0,
           "firstColumnIndex": 30,
-          "firstValue": "NAVILLUS TILE INC"
+          "firstValue": "EXAMPLE TILE INC"
         }
       },
       "columnIndexes": [30],
@@ -379,7 +379,7 @@
           "count": 1,
           "firstRowIndex": 0,
           "firstColumnIndex": 31,
-          "firstValue": "2127501808"
+          "firstValue": "2025550100"
         }
       },
       "columnIndexes": [31],
@@ -399,15 +399,15 @@
     },
     "Permittee's_License_#": {
       "types": {
-        "int": {
+        "string": {
           "count": 1,
           "firstRowIndex": 0,
           "firstColumnIndex": 33,
-          "firstValue": "0015163"
+          "firstValue": "1234567"
         }
       },
       "columnIndexes": [33],
-      "detected": "int"
+      "detected": "string"
     },
     "Act_as_Superintendent": {
       "types": {
@@ -535,7 +535,7 @@
           "count": 1,
           "firstRowIndex": 0,
           "firstColumnIndex": 44,
-          "firstValue": "TERENCE HAIRSTON ARCHITECT, PLLC"
+          "firstValue": "SAMPLE DESIGN, PLLC"
         }
       },
       "columnIndexes": [44],
@@ -547,7 +547,7 @@
           "count": 1,
           "firstRowIndex": 0,
           "firstColumnIndex": 45,
-          "firstValue": "TERENCE"
+          "firstValue": "SAM"
         }
       },
       "columnIndexes": [45],
@@ -559,7 +559,7 @@
           "count": 1,
           "firstRowIndex": 0,
           "firstColumnIndex": 46,
-          "firstValue": "HAIRSTON"
+          "firstValue": "SAMPLE"
         }
       },
       "columnIndexes": [46],
@@ -583,7 +583,7 @@
           "count": 1,
           "firstRowIndex": 0,
           "firstColumnIndex": 48,
-          "firstValue": "WEST 36TH STREET"
+          "firstValue": "SAMPLE STREET"
         }
       },
       "columnIndexes": [48],
@@ -631,7 +631,7 @@
           "count": 1,
           "firstRowIndex": 0,
           "firstColumnIndex": 52,
-          "firstValue": "9176924778"
+          "firstValue": "2025550101"
         }
       },
       "columnIndexes": [52],

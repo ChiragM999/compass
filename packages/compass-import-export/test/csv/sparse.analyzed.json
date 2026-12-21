@@ -1,5 +1,5 @@
 {
-  "totalRows": 9,
+  "totalRows": 8,
   "fields": {
     "foo": {
       "types": {
@@ -10,7 +10,7 @@
           "firstValue": "1"
         },
         "undefined": {
-          "count": 5,
+          "count": 4,
           "firstRowIndex": 3,
           "firstColumnIndex": 0,
           "firstValue": ""
@@ -22,7 +22,7 @@
     "bar": {
       "types": {
         "undefined": {
-          "count": 4,
+          "count": 3,
           "firstRowIndex": 0,
           "firstColumnIndex": 1,
           "firstValue": ""
@@ -40,7 +40,7 @@
     "baz": {
       "types": {
         "undefined": {
-          "count": 5,
+          "count": 4,
           "firstRowIndex": 0,
           "firstColumnIndex": 2,
           "firstValue": ""

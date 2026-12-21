@@ -28,7 +28,6 @@
       "$numberInt": "3"
     }
   },
-  {},
   {
     "bar": {
       "$numberInt": "2"

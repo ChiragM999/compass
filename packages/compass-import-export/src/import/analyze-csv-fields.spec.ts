@@ -3,11 +3,14 @@ import assert from 'node:assert';
 import path from 'node:path';
 import fs from 'node:fs';
 import { Readable } from 'node:stream';
-import { expect } from 'chai';
+import chai, { expect } from 'chai';
+import chaiAsPromised from 'chai-as-promised';
 import sinon from 'sinon';
 import { fixtures } from '../../test/fixtures';
 import { guessFileType } from './guess-filetype';
 import { analyzeCSVFields } from './analyze-csv-fields';
+
+chai.use(chaiAsPromised);
 
 describe('analyzeCSVFields', function () {
   for (const filepath of Object.values(fixtures.csv)) {
@@ -131,7 +134,7 @@ describe('analyzeCSVFields', function () {
 
     if (type === 'mixed') {
       expectedTypes = ['int', 'double', 'string', 'date', 'long'];
-      expectedDetected = 'mixed';
+      expectedDetected = 'string';
     }
 
     if (type === 'regex') {
