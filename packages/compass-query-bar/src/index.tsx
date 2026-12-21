@@ -23,6 +23,7 @@ import {
   useQueryBarComponent,
   useChangeQueryBarQuery,
   useQueryBarQuery,
+  useGetQueryBarFilter,
   useLastAppliedQuery,
   useIsLastAppliedQueryOutdated,
   queryBarServiceLocator,
@@ -84,6 +85,7 @@ export default QueryBarPlugin;
 export {
   useChangeQueryBarQuery,
   useQueryBarQuery,
+  useGetQueryBarFilter,
   useLastAppliedQuery,
   useIsLastAppliedQueryOutdated,
   queryBarServiceLocator,

@@ -1,4 +1,4 @@
-import React, { useCallback, useRef, useMemo } from 'react';
+import React, { useCallback, useMemo } from 'react';
 import {
   Label,
   TextInput,
@@ -8,7 +8,6 @@ import {
   spacing,
   palette,
   useDarkMode,
-  useCurrentValueRef,
 } from '@mongodb-js/compass-components';
 import { useTelemetry } from '@mongodb-js/compass-telemetry/provider';
 import { useConnectionInfoRef } from '@mongodb-js/compass-connections/provider';
@@ -25,7 +24,7 @@ import {
 import type { QueryProperty } from '../constants/query-properties';
 import type { RootState } from '../stores/query-bar-store';
 import { connect } from '../stores/context';
-import OptionEditor from './option-editor';
+import OptionEditor, { useQueryEditOnBlur } from './option-editor';
 
 const queryOptionStyles = css({
   display: 'flex',
@@ -123,9 +122,9 @@ const QueryOption: React.FunctionComponent<QueryOptionProps> = ({
   hasError,
   onChange,
   id,
-  placeholder,
+  placeholder: inputPlaceholder,
   name,
-  value,
+  value: inputValue,
   onApply,
   disabled = false,
   onUnsafeIntegerReceived,
@@ -133,14 +132,11 @@ const QueryOption: React.FunctionComponent<QueryOptionProps> = ({
   const track = useTelemetry();
   const connectionInfoRef = useConnectionInfoRef();
   const darkMode = useDarkMode();
-  const editorPreviousValueRef = useRef<string | undefined>(value);
-  const editorCurrentValueRef = useCurrentValueRef<string | undefined>(value);
-
   const optionDefinition = OPTION_DEFINITION[name];
   const isDocumentEditor = optionDefinition.type === 'document';
 
-  placeholder ??= optionDefinition.placeholder;
-  value ??= '';
+  const placeholder = inputPlaceholder ?? optionDefinition.placeholder;
+  const value = inputValue ?? '';
 
   const onValueChange = useCallback(
     (newVal: string) => {
@@ -153,16 +149,10 @@ const QueryOption: React.FunctionComponent<QueryOptionProps> = ({
     return onUnsafeIntegerReceived(name);
   }, [name, onUnsafeIntegerReceived]);
 
-  const onBlurEditor = useCallback(() => {
-    if (
-      !!editorCurrentValueRef.current &&
-      editorCurrentValueRef.current !== editorPreviousValueRef.current &&
-      (editorPreviousValueRef.current || editorCurrentValueRef.current !== '{}')
-    ) {
-      track('Query Edited', { option_name: name }, connectionInfoRef.current);
-      editorPreviousValueRef.current = editorCurrentValueRef.current;
-    }
-  }, [editorCurrentValueRef, track, name, connectionInfoRef]);
+  const trackEdit = useCallback(() => {
+    track('Query Edited', { option_name: name }, connectionInfoRef.current);
+  }, [track, name, connectionInfoRef]);
+  const onBlurEditor = useQueryEditOnBlur(inputValue, trackEdit);
 
   // MaxTimeMS warning tooltip logic
   const maxTimeMSEnvLimit = usePreference('maxTimeMSEnvLimit');
@@ -215,12 +205,10 @@ const QueryOption: React.FunctionComponent<QueryOptionProps> = ({
         {isDocumentEditor ? (
           <OptionEditor
             optionName={name as QueryOptionOfTypeDocument}
-            hasError={hasError}
             id={id}
             onChange={onValueChange}
-            onBlur={onBlurEditor}
+            onEdit={trackEdit}
             placeholder={placeholder}
-            value={value}
             data-testid={`query-bar-option-${name}-input`}
             onApply={onApply}
             disabled={disabled}
@@ -286,7 +274,10 @@ const QueryOption: React.FunctionComponent<QueryOptionProps> = ({
 };
 
 const ConnectedQueryOption = connect(
-  (state: RootState, ownProps: { name: QueryProperty }) => {
+  (state: RootState, ownProps: { name: QueryBarProperty }) => {
+    if (OPTION_DEFINITION[ownProps.name].type === 'document') {
+      return { value: undefined, hasError: false };
+    }
     const field = state.queryBar.fields[ownProps.name];
     return {
       value: field.string,

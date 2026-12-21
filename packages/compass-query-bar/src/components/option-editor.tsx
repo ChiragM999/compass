@@ -9,6 +9,7 @@ import {
   css,
   cx,
   useFocusRing,
+  useCurrentValueRef,
   palette,
   spacing,
   rafraf,
@@ -41,11 +42,7 @@ import {
 } from '../stores/query-bar-reducer';
 import type { ChangeFilterEvent } from '../modules/change-filter';
 import { getQueryAttributes } from '../utils';
-import type {
-  BaseQuery,
-  QueryFormFields,
-  QueryProperty,
-} from '../constants/query-properties';
+import type { BaseQuery, QueryProperty } from '../constants/query-properties';
 import { QUERY_PROPERTIES } from '../constants/query-properties';
 import { mapQueryToFormFields } from '../utils/query';
 import { DEFAULT_FIELD_VALUES } from '../constants/query-bar-store';
@@ -146,7 +143,69 @@ const getDiagnosticActionTooltipTheme = (darkMode?: boolean) => ({
   options: { dark: darkMode },
 });
 
+export function useQueryEditOnBlur(
+  value: string | undefined,
+  onEdit?: () => void
+) {
+  const previous = useRef(value);
+  const valueRef = useCurrentValueRef(value);
+  return useCallback(() => {
+    if (
+      valueRef.current &&
+      valueRef.current !== previous.current &&
+      (previous.current || valueRef.current !== '{}')
+    ) {
+      onEdit?.();
+      previous.current = valueRef.current;
+    }
+  }, [valueRef, onEdit]);
+}
+
+type OptionInputProps = Omit<
+  React.ComponentPropsWithoutRef<typeof InlineEditor>,
+  'initialText' | 'text' | 'onBlur'
+> & {
+  editorRef: React.Ref<EditorRef>;
+  optionName: QueryOptionOfTypeDocument;
+  text: string;
+  onEdit?: () => void;
+  onBlur?: () => void;
+};
+
+function OptionInput({
+  editorRef,
+  optionName: _optionName,
+  text,
+  onEdit,
+  onBlur,
+  ...props
+}: OptionInputProps) {
+  const trackEdit = useQueryEditOnBlur(text, onEdit);
+  return (
+    <InlineEditor
+      {...props}
+      ref={editorRef}
+      text={text}
+      onBlur={onBlur ?? trackEdit}
+    />
+  );
+}
+
+// Subscribe at the text boundary so keystrokes don't rebuild the option and
+// its completion, history and drag/drop UI.
+const ConnectedOptionInput = connect(
+  (
+    { queryBar }: RootState,
+    { optionName }: Pick<OptionInputProps, 'optionName'>
+  ) => ({
+    text: queryBar.fields[optionName].string,
+  }),
+  {}
+)(OptionInput);
+
 type OptionEditorProps = {
+  Input?: React.ComponentType<OptionInputProps>;
+  onEdit?: () => void;
   optionName: QueryOptionOfTypeDocument;
   namespace: string;
   id?: string;
@@ -175,7 +234,22 @@ type OptionEditorProps = {
   onFilterChange?: (event: ChangeFilterEvent) => void;
 };
 
+function useCommittedCallback<Args extends unknown[], Result>(
+  callback: (...args: Args) => Result
+): (...args: Args) => Result {
+  const callbackRef = useRef(callback);
+  React.useLayoutEffect(() => {
+    callbackRef.current = callback;
+  }, [callback]);
+  return useCallback(
+    (...args: Args) => callbackRef.current(...args),
+    [callbackRef]
+  );
+}
+
 export const OptionEditor: React.FunctionComponent<OptionEditorProps> = ({
+  Input = OptionInput,
+  onEdit,
   optionName,
   namespace,
   id,
@@ -187,7 +261,7 @@ export const OptionEditor: React.FunctionComponent<OptionEditorProps> = ({
   placeholder,
   serverVersion = '3.6.0',
   value = '',
-  ['data-testid']: dataTestId,
+  'data-testid': dataTestId,
   disabled = false,
   recentQueries,
   favoriteQueries,
@@ -207,7 +281,9 @@ export const OptionEditor: React.FunctionComponent<OptionEditorProps> = ({
   const darkMode = useDarkMode();
 
   const onApplyRef = useRef(onApply);
-  onApplyRef.current = onApply;
+  React.useLayoutEffect(() => {
+    onApplyRef.current = onApply;
+  }, [onApply]);
 
   const commands = useMemo<Command[]>(() => {
     return [
@@ -232,6 +308,34 @@ export const OptionEditor: React.FunctionComponent<OptionEditorProps> = ({
     ];
   }, [optionName, recentQueries, favoriteQueries]);
 
+  const handleApplySavedQuery = useCommittedCallback(
+    (query: SavedQuery['queryProperties']) => {
+      // When we are applying a query from `filter` field, we want to apply the whole query,
+      // otherwise we want to preserve the other fields that are already in the current query.
+      const fieldsToPreserve =
+        optionName === 'filter'
+          ? []
+          : QUERY_PROPERTIES.filter((x) => x !== optionName);
+      onApplyQuery(query, fieldsToPreserve);
+      if (!query[optionName]) {
+        return;
+      }
+      void mapQueryToFormFields(
+        { maxTimeMS: maxTimeMSPreference },
+        {
+          ...DEFAULT_FIELD_VALUES,
+          ...query,
+        }
+      ).then((formFields) => {
+        const optionFormField = formFields[optionName];
+        if (optionFormField?.string) {
+          // When we did apply something we want to move the cursor to the end of the input.
+          editorRef.current?.cursorDocEnd();
+        }
+      });
+    }
+  );
+
   const completer = useMemo(() => {
     return createQueryWithHistoryAutocompleter({
       queryProperty: optionName,
@@ -240,40 +344,14 @@ export const OptionEditor: React.FunctionComponent<OptionEditorProps> = ({
         fields: schemaFields,
         serverVersion,
       },
-      onApply: (query: SavedQuery['queryProperties']) => {
-        // When we are applying a query from `filter` field, we want to apply the whole query,
-        // otherwise we want to preserve the other fields that are already in the current query.
-        const fieldsToPreserve =
-          optionName === 'filter'
-            ? []
-            : QUERY_PROPERTIES.filter((x) => x !== optionName);
-        onApplyQuery(query, fieldsToPreserve);
-        if (!query[optionName]) {
-          return;
-        }
-        void mapQueryToFormFields(
-          { maxTimeMS: maxTimeMSPreference },
-          {
-            ...DEFAULT_FIELD_VALUES,
-            ...query,
-          }
-        ).then((formFields) => {
-          const optionFormField =
-            formFields[optionName as keyof QueryFormFields];
-          if (optionFormField?.string) {
-            // When we did apply something we want to move the cursor to the end of the input.
-            editorRef.current?.cursorDocEnd();
-          }
-        });
-      },
+      onApply: handleApplySavedQuery,
       theme: darkMode ? 'dark' : 'light',
     });
   }, [
-    maxTimeMSPreference,
     savedQueries,
     schemaFields,
     serverVersion,
-    onApplyQuery,
+    handleApplySavedQuery,
     darkMode,
     optionName,
   ]);
@@ -426,8 +504,10 @@ export const OptionEditor: React.FunctionComponent<OptionEditorProps> = ({
       onDragLeave={onDragLeave}
       data-drag-over={isDragOver ? 'true' : undefined}
     >
-      <InlineEditor
-        ref={editorRef}
+      <Input
+        editorRef={editorRef}
+        optionName={optionName}
+        onEdit={onEdit}
         id={id}
         text={value}
         showAnnotationsGutter={optionName === 'filter'}
@@ -451,6 +531,7 @@ export function getOptionBasedQueries(
   type: 'recent' | 'favorite',
   queries: (AutoCompleteRecentQuery | AutoCompleteFavoriteQuery)[]
 ) {
+  const seenQueries = new Set<string>();
   return (
     queries
       .map((query) => ({
@@ -468,20 +549,13 @@ export function getOptionBasedQueries(
       // - its empty
       // - its an `update` query
       // - its a duplicate
-      .filter((query, i, arr) => {
+      .filter((query) => {
+        const key = JSON.stringify(query.queryProperties);
+        const isDuplicate = seenQueries.has(key);
+        seenQueries.add(key);
         const queryIsUpdate = 'update' in query.queryProperties;
         const queryIsEmpty = Object.keys(query.queryProperties).length === 0;
-        if (queryIsEmpty || queryIsUpdate) {
-          return false;
-        }
-        return (
-          i ===
-          arr.findIndex(
-            (t) =>
-              JSON.stringify(t.queryProperties) ===
-              JSON.stringify(query.queryProperties)
-          )
-        );
+        return !queryIsEmpty && !queryIsUpdate && !isDuplicate;
       })
       .sort((a, b) => a.lastExecuted.getTime() - b.lastExecuted.getTime())
       // Only take the most recent 5 queries.
@@ -489,9 +563,20 @@ export function getOptionBasedQueries(
   );
 }
 
-const mapStateToProps = ({
-  queryBar: { namespace, serverVersion, recentQueries, favoriteQueries },
-}: RootState) => ({
+const mapStateToProps = (
+  {
+    queryBar: {
+      fields,
+      namespace,
+      serverVersion,
+      recentQueries,
+      favoriteQueries,
+    },
+  }: RootState,
+  { optionName }: Pick<OptionEditorProps, 'optionName'>
+) => ({
+  hasError: !fields[optionName].valid,
+  Input: ConnectedOptionInput,
   namespace,
   serverVersion,
   recentQueries,

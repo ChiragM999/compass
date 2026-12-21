@@ -38,6 +38,14 @@ export function useQueryBarQuery() {
   }, [fields]);
 }
 
+export function useGetQueryBarFilter() {
+  const store = useStore();
+  return useCallback(
+    () => mapFormFieldsToQuery(store.getState().queryBar.fields).filter,
+    [store]
+  );
+}
+
 const DEFAULT_QUERY: BaseQuery = cloneDeep(DEFAULT_QUERY_VALUES);
 
 function selectLastAppliedQuery(

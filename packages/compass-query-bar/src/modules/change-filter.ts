@@ -1,15 +1,10 @@
-import {
-  clone,
-  get,
-  has,
-  includes,
-  isArray,
-  isEqualWith,
-  isPlainObject,
-  pull,
-} from 'lodash';
+import { clone, get, isArray, isEqualWith, isPlainObject } from 'lodash';
 import { bsonEqual, hasDistinctValue } from '@mongodb-js/mongodb-query-util';
 import mergeGeoFilter from './merge-geo-filter';
+
+function isFilter(value: unknown): value is Record<string, unknown> {
+  return isPlainObject(value);
+}
 
 type ClearValueArgs = {
   /**
@@ -154,70 +149,68 @@ export function addDistinctValue(
   input: unknown,
   args: ToggleDistinctValueArgs
 ): unknown {
-  const filter = clone(input) as any;
-  const field = get(filter, args.field, undefined);
+  const filter = isFilter(input) ? { ...input } : {};
+  const field: unknown = filter[args.field];
 
-  // field not present in filter yet, add primitive value
   if (field === undefined) {
-    filter[args.field] = args.value;
+    return { ...filter, [args.field]: args.value };
+  }
+  if (hasDistinctValue(field, args.value)) {
     return filter;
   }
-  // field is object, could be a $in clause or a primitive value
-  if (isPlainObject(field)) {
-    if (has(field, '$in')) {
-      // add value to $in array if it is not present yet
-      const inArray = filter[args.field].$in;
-      if (!includes(inArray, args.value)) {
-        filter[args.field].$in.push(args.value);
-      }
-      return filter;
-    }
-    // it is not a $in operator, replace the value
-    filter[args.field] = args.value;
-    return filter;
+  if (isFilter(field)) {
+    const values: unknown = field.$in;
+    return {
+      ...filter,
+      [args.field]: Array.isArray(values)
+        ? { ...field, $in: [...values, args.value] }
+        : args.value,
+    };
   }
-  // in all other cases, we want to turn a primitive value into a $in list
-  filter[args.field] = { $in: [field, args.value] };
-  return filter;
+  return { ...filter, [args.field]: { $in: [field, args.value] } };
 }
 
 /**
- * removes a distinct value from a field on the filter, converting primitive
- * values to $in lists as required.
+ * Removes a distinct value from a field on the filter.
  */
 export function removeDistinctValue(
   input: unknown,
   args: ToggleDistinctValueArgs
 ): unknown {
-  const filter = clone(input) as any;
-  const field = get(filter, args.field, undefined);
-
+  const filter = isFilter(input) ? { ...input } : {};
+  const field: unknown = filter[args.field];
   if (field === undefined) {
     return;
   }
 
-  if (isPlainObject(field)) {
-    if (has(field, '$in')) {
-      // add value to $in array if it is not present yet
-      const inArray = filter[args.field].$in;
-      const newArray = pull(inArray, args.value);
-      // if $in array was reduced to single value, replace with primitive
-      if (newArray.length > 1) {
-        filter[args.field].$in = newArray;
-      } else if (newArray.length === 1) {
-        filter[args.field] = newArray[0];
-      } else {
-        delete filter[args.field];
-      }
+  const values: unknown = isFilter(field) ? field.$in : undefined;
+  if (Array.isArray(values)) {
+    const remaining = values.filter(
+      (other: unknown) => !isEqualWith(args.value, other, bsonEqual)
+    );
+    if (remaining.length === values.length) {
       return filter;
     }
-  }
-  // if value to remove is the same as the primitive value, unset field
-  if (isEqualWith(field, args.value, bsonEqual)) {
+    const operators = isFilter(field) ? { ...field } : {};
+    delete operators.$in;
+    if (remaining.length > 1) {
+      return { ...filter, [args.field]: { ...operators, $in: remaining } };
+    }
+    if (Object.keys(operators).length) {
+      return {
+        ...filter,
+        [args.field]: remaining.length
+          ? { ...operators, $in: remaining }
+          : operators,
+      };
+    }
+    if (remaining.length === 1) {
+      return { ...filter, [args.field]: remaining[0] };
+    }
     delete filter[args.field];
-    return filter;
+  } else if (hasDistinctValue(field, args.value)) {
+    delete filter[args.field];
   }
-  // else do nothing
   return filter;
 }
 
@@ -229,7 +222,7 @@ export function toggleDistinctValue(
   input: unknown,
   args: ToggleDistinctValueArgs
 ): unknown {
-  const field = get(input, args.field, undefined);
+  const field: unknown = isFilter(input) ? input[args.field] : undefined;
   const modFn = hasDistinctValue(field, args.value)
     ? removeDistinctValue
     : addDistinctValue;
