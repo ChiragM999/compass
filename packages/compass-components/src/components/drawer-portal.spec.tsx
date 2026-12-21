@@ -16,6 +16,43 @@ import {
 } from './drawer-portal';
 
 describe('DrawerSection', function () {
+  it('keeps same-id rails mounted across selection and isolates their panels', async function () {
+    function Groups({ selected }: { selected: number }) {
+      return (
+        <>
+          {[0, 1].map((group) => (
+            <DrawerContentProvider key={group}>
+              <DrawerAnchor reserveToolbar>
+                <div aria-current={selected === group}>
+                  <DrawerSection
+                    id="indexes"
+                    label="Indexes"
+                    title="Indexes"
+                    glyph="Trash"
+                  >
+                    Group {group}
+                  </DrawerSection>
+                </div>
+              </DrawerAnchor>
+            </DrawerContentProvider>
+          ))}
+        </>
+      );
+    }
+    const { rerender } = render(<Groups selected={0} />);
+    const buttons = () => screen.getAllByRole('button', { name: 'Indexes' });
+    const [left, right] = buttons();
+    userEvent.click(left);
+    await waitFor(() => expect(screen.getByText('Group 0')).to.be.visible);
+    expect(screen.queryByText('Group 1')).to.equal(null);
+    rerender(<Groups selected={1} />);
+    expect(buttons()[0]).to.equal(left);
+    expect(buttons()[1]).to.equal(right);
+    userEvent.click(right);
+    await waitFor(() => expect(screen.getByText('Group 1')).to.be.visible);
+    expect(screen.getByText('Group 0')).to.be.visible;
+  });
+
   it('renders DrawerSection in the portal and updates the content when it updates', async function () {
     let setCount: React.Dispatch<React.SetStateAction<number>> = () => {};
 

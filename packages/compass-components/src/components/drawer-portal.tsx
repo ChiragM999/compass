@@ -66,6 +66,14 @@ type DrawerActionsContextValue = {
   };
 };
 
+type DrawerScope = {
+  anchorClass: string;
+  onDrawerSectionOpen?: (id: string) => void;
+  onDrawerSectionHide?: (id: string) => void;
+};
+const DrawerScopeContext = React.createContext<DrawerScope>({
+  anchorClass: 'compass-drawer-anchor',
+});
 const DrawerStateContext = React.createContext<DrawerSectionProps[]>([]);
 
 const DrawerOpenStateContext =
@@ -154,6 +162,16 @@ export const DrawerContentProvider: React.FunctionComponent<{
   onDrawerSectionHide?: (drawerSectionId: string) => void;
   children?: React.ReactNode;
 }> = ({ onDrawerSectionOpen, onDrawerSectionHide, children }) => {
+  const anchorId = React.useId();
+  const parent = useContext(DrawerScopeContext);
+  const scope = useMemo(
+    () => ({
+      anchorClass: `drawer-${anchorId}`,
+      onDrawerSectionOpen: onDrawerSectionOpen ?? parent.onDrawerSectionOpen,
+      onDrawerSectionHide: onDrawerSectionHide ?? parent.onDrawerSectionHide,
+    }),
+    [anchorId, onDrawerSectionOpen, onDrawerSectionHide, parent]
+  );
   const [drawerState, setDrawerState] = useState<DrawerSectionProps[]>([]);
   const [drawerOpenState, setDrawerOpenState] =
     useState<DrawerOpenStateContextValue>(false);
@@ -228,34 +246,36 @@ export const DrawerContentProvider: React.FunctionComponent<{
     }
 
     if (drawerCurrentTab) {
-      onDrawerSectionOpen?.(drawerCurrentTab);
+      scope.onDrawerSectionOpen?.(drawerCurrentTab);
     }
 
     if (prevDrawerCurrentTabRef.current) {
-      onDrawerSectionHide?.(prevDrawerCurrentTabRef.current);
+      scope.onDrawerSectionHide?.(prevDrawerCurrentTabRef.current);
     }
 
     prevDrawerCurrentTabRef.current = drawerCurrentTab;
-  }, [drawerCurrentTab, onDrawerSectionHide, onDrawerSectionOpen]);
+  }, [drawerCurrentTab, scope]);
 
   return (
-    <DrawerStateContext.Provider value={drawerState}>
-      <DrawerOpenStateContext.Provider value={drawerOpenState}>
-        <DrawerSetOpenStateContext.Provider value={setDrawerOpenState}>
-          <DrawerCurrentTabStateContext.Provider value={drawerCurrentTab}>
-            <DrawerSetCurrentTabContext.Provider value={setDrawerCurrentTab}>
-              <DrawerActionsContext.Provider value={drawerActions}>
-                <BeforeSectionHideContext.Provider
-                  value={beforeSectionHideContextValue}
-                >
-                  {children}
-                </BeforeSectionHideContext.Provider>
-              </DrawerActionsContext.Provider>
-            </DrawerSetCurrentTabContext.Provider>
-          </DrawerCurrentTabStateContext.Provider>
-        </DrawerSetOpenStateContext.Provider>
-      </DrawerOpenStateContext.Provider>
-    </DrawerStateContext.Provider>
+    <DrawerScopeContext.Provider value={scope}>
+      <DrawerStateContext.Provider value={drawerState}>
+        <DrawerOpenStateContext.Provider value={drawerOpenState}>
+          <DrawerSetOpenStateContext.Provider value={setDrawerOpenState}>
+            <DrawerCurrentTabStateContext.Provider value={drawerCurrentTab}>
+              <DrawerSetCurrentTabContext.Provider value={setDrawerCurrentTab}>
+                <DrawerActionsContext.Provider value={drawerActions}>
+                  <BeforeSectionHideContext.Provider
+                    value={beforeSectionHideContextValue}
+                  >
+                    {children}
+                  </BeforeSectionHideContext.Provider>
+                </DrawerActionsContext.Provider>
+              </DrawerSetCurrentTabContext.Provider>
+            </DrawerCurrentTabStateContext.Provider>
+          </DrawerSetOpenStateContext.Provider>
+        </DrawerOpenStateContext.Provider>
+      </DrawerStateContext.Provider>
+    </DrawerScopeContext.Provider>
   );
 };
 
@@ -361,8 +381,15 @@ const drawerTitleGroupStyles = css({
  */
 export const DrawerAnchor: React.FunctionComponent<{
   children?: React.ReactNode;
-}> = ({ children }) => {
+  /** Give the width of the toolbar to the content while the drawer is closed */
+  hideToolbarWhenClosed?: boolean;
+  /** Reserve LeafyGreen's closed rail before sections register in effects. */
+  reserveToolbar?: boolean;
+}> = ({ children, hideToolbarWhenClosed = false, reserveToolbar = false }) => {
+  const { anchorClass } = useContext(DrawerScopeContext);
+  const selector = `[class~="${anchorClass}"]`;
   const actions = useContext(DrawerActionsContext);
+  const isDrawerOpen = useContext(DrawerOpenStateContext);
   const drawerSectionItems = useContext(DrawerStateContext);
   const currentDrawerTab = useContext(DrawerCurrentTabStateContext);
   const { callbacks: beforeSectionHideCallbacks, checkBeforeHide } = useContext(
@@ -417,7 +444,7 @@ export const DrawerAnchor: React.FunctionComponent<{
   // Intercept clicks on toolbar buttons and close button to route through guarded functions
   useLayoutEffect(
     function () {
-      const drawerEl = document.querySelector('.compass-drawer-anchor');
+      const drawerEl = document.querySelector(selector);
       if (!drawerEl) {
         return;
       }
@@ -429,7 +456,7 @@ export const DrawerAnchor: React.FunctionComponent<{
         // Find the clicked button
         const target = event.target as HTMLElement;
         const button = target.closest<HTMLButtonElement>('button[aria-label]');
-        if (!button) {
+        if (!button || button.closest('.compass-drawer-anchor') !== drawerEl) {
           return;
         }
 
@@ -536,6 +563,7 @@ export const DrawerAnchor: React.FunctionComponent<{
       };
     },
     [
+      selector,
       toolbarData,
       currentDrawerTab,
       beforeSectionHideCallbacks,
@@ -546,7 +574,7 @@ export const DrawerAnchor: React.FunctionComponent<{
 
   useLayoutEffect(
     function () {
-      const drawerEl = document.querySelector('.compass-drawer-anchor');
+      const drawerEl = document.querySelector(selector);
       if (!drawerEl) {
         throw new Error(
           'Can not use DrawerSection without DrawerAnchor being mounted on the page'
@@ -598,7 +626,7 @@ export const DrawerAnchor: React.FunctionComponent<{
         mutationObserver.disconnect();
       };
     },
-    [toolbarData]
+    [selector, toolbarData]
   );
 
   return (
@@ -621,10 +649,20 @@ export const DrawerAnchor: React.FunctionComponent<{
         toolbarData={toolbarData}
         className={cx(
           drawerLayoutFixesStyles,
-          toolbarData.length === 0 && emptyDrawerLayoutFixesStyles,
+          reserveToolbar &&
+            !isDrawerOpen &&
+            css({
+              transition: 'none',
+              gridTemplateAreas: '"content drawer"',
+              gridTemplateColumns: 'minmax(0, 1fr) 48px !important',
+            }),
+          ((!reserveToolbar && toolbarData.length === 0) ||
+            (hideToolbarWhenClosed && !isDrawerOpen)) &&
+            emptyDrawerLayoutFixesStyles,
           // classname is the only property leafygreen passes over to the drawer
           // wrapper component that would allow us to target it
-          'compass-drawer-anchor'
+          'compass-drawer-anchor',
+          anchorClass
         )}
       >
         <DrawerContextGrabber>{children}</DrawerContextGrabber>
@@ -649,14 +687,21 @@ function querySectionPortal(
 export const DrawerSection: React.FunctionComponent<
   React.PropsWithChildren<DrawerSectionProps>
 > = ({ children, ...props }) => {
+  const { anchorClass } = useContext(DrawerScopeContext);
+  const sectionSelector = `[class~="${anchorClass}"] > div:nth-child(2)`;
   const [portalNode, setPortalNode] = useState<Element | null>(() => {
-    return querySectionPortal(document, props.id);
+    return querySectionPortal(
+      document.querySelector(sectionSelector),
+      props.id
+    );
   });
   const actions = useContext(DrawerActionsContext);
   const prevProps = useRef<DrawerSectionProps>();
   useSyncStateOnPropChange(() => {
-    setPortalNode(querySectionPortal(document, props.id));
-  }, [props.id]);
+    setPortalNode(
+      querySectionPortal(document.querySelector(sectionSelector), props.id)
+    );
+  }, [props.id, sectionSelector]);
   useEffect(() => {
     if (!isEqual(prevProps.current, props)) {
       actions.current.updateToolbarData({ autoOpen: false, ...props });
@@ -664,9 +709,7 @@ export const DrawerSection: React.FunctionComponent<
     }
   });
   useLayoutEffect(() => {
-    const drawerEl = document.querySelector(
-      '.compass-drawer-anchor > div:nth-child(2)'
-    );
+    const drawerEl = document.querySelector(sectionSelector);
     if (!drawerEl) {
       throw new Error(
         'Can not use DrawerSection without DrawerAnchor being mounted on the page'
@@ -700,7 +743,7 @@ export const DrawerSection: React.FunctionComponent<
     return () => {
       mutationObserver.disconnect();
     };
-  }, [props.id]);
+  }, [props.id, sectionSelector]);
 
   // TODO(COMPASS-10475): Cleanup workaround for drawer beforeSectionHide
   useEffect(() => {

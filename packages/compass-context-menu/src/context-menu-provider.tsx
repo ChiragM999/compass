@@ -1,6 +1,7 @@
 import React, {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useState,
   useMemo,
   createContext,
@@ -45,16 +46,17 @@ export function ContextMenuProvider({
     position: { x: 0, y: 0 },
   });
   const close = useCallback(
-    () => setMenu((prev) => ({ ...prev, isOpen: false })),
+    () =>
+      setMenu((prev) =>
+        prev.isOpen ? { ...prev, isOpen: false, itemGroups: [] } : prev
+      ),
     [setMenu]
   );
 
   const onContextMenuOpenRef = useRef(onContextMenuOpen);
-  // NB: This is not using `useCurrentValueRef` from compass-components because
-  // this would cause a circular dep. We know what we're doing, see
-  // `useCurrentValueRef` documentation for explanation
-  // eslint-disable-next-line react-hooks/refs
-  onContextMenuOpenRef.current = onContextMenuOpen;
+  useLayoutEffect(() => {
+    onContextMenuOpenRef.current = onContextMenuOpen;
+  }, [onContextMenuOpen]);
 
   const handleClosingEvent = useCallback(
     (event: Event) => {
@@ -91,21 +93,18 @@ export function ContextMenuProvider({
 
     container.addEventListener('contextmenu', handleContextMenu);
     window.addEventListener('resize', handleClosingEvent);
-    window.addEventListener(
-      'scroll',
-      (e) => {
-        const isCompassContextMenu =
-          e.target instanceof HTMLElement &&
-          e.target.classList.contains(contextMenuClassName);
-        if (!isCompassContextMenu) handleClosingEvent(e);
-      },
-      { capture: true }
-    );
+    function handleScroll(event: Event) {
+      const isCompassContextMenu =
+        event.target instanceof HTMLElement &&
+        event.target.classList.contains(contextMenuClassName);
+      if (!isCompassContextMenu) handleClosingEvent(event);
+    }
+    window.addEventListener('scroll', handleScroll, { capture: true });
 
     return () => {
       container.removeEventListener('contextmenu', handleContextMenu);
       window.removeEventListener('resize', handleClosingEvent);
-      window.removeEventListener('scroll', handleClosingEvent, {
+      window.removeEventListener('scroll', handleScroll, {
         capture: true,
       });
     };

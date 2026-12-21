@@ -166,11 +166,15 @@ export const GuideCue = <T extends HTMLElement>({
 
   useEffect(() => {
     const listener = ({ detail }: ShowCueEventDetail) => {
-      setOpen(
+      const isShown =
+        !detail.isShown &&
         cueData.cueId === detail.cueId &&
-          cueData.groupId === detail.groupId &&
-          isIntersecting
-      );
+        cueData.groupId === detail.groupId &&
+        isIntersecting;
+      if (isShown) {
+        detail.isShown = true;
+      }
+      setOpen(isShown);
     };
     guideCueService.addEventListener('show-cue', listener);
     return () => {

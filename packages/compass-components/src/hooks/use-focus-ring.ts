@@ -105,10 +105,10 @@ const focusRingWithinDark = css({
   '&:focus-within': focusRingVisibleStyles(true),
 });
 
-const focusRingHover = (darkMode: boolean) =>
-  css({
-    '&:hover': focusRingHoverVisibleStyles(darkMode),
-  });
+const focusRingHover = {
+  light: css({ '&:hover': focusRingHoverVisibleStyles(false) }),
+  dark: css({ '&:hover': focusRingHoverVisibleStyles(true) }),
+};
 
 /**
  * Provides focus ring styles with a few additional options allowing to override
@@ -159,7 +159,7 @@ export function useFocusRing({
   }, [focusWithin, darkMode]);
 
   const hoverClass = useMemo(() => {
-    return hover && focusRingHover(!!darkMode);
+    return hover && focusRingHover[darkMode ? 'dark' : 'light'];
   }, [hover, darkMode]);
 
   return {

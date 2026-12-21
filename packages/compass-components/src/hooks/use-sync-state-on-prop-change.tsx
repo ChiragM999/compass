@@ -1,5 +1,9 @@
 import { useState } from 'react';
 
+function strictlyEqual<T>(a: T, b: T): boolean {
+  return a === b;
+}
+
 /**
  * Helper hook to update local component state based on the prop change. This is
  * recommended over calling `setState` directly inside effects, but **_is still
@@ -13,9 +17,7 @@ import { useState } from 'react';
 export function useSyncStateOnPropChange<T = unknown>(
   setStateFn: () => void,
   deps: T[],
-  isEqual: (a: T, b: T) => boolean = (a, b) => {
-    return a === b;
-  }
+  isEqual: (a: T, b: T) => boolean = strictlyEqual
 ) {
   const [prevDeps, setPrevDeps] = useState(deps);
   if (

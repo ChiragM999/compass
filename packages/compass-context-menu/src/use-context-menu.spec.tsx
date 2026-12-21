@@ -7,12 +7,48 @@ import {
 } from '@mongodb-js/testing-library-compass';
 import { expect } from 'chai';
 import sinon from 'sinon';
-import { useContextMenu } from './use-context-menu';
+import { getContextMenuContent } from './context-menu-content';
+import { createContextMenuRef, useContextMenu } from './use-context-menu';
 import { ContextMenuProvider } from './context-menu-provider';
 import type { ContextMenuItem, ContextMenuWrapperProps } from './types';
 
 // We need to import from testing-library-compass directly to avoid the extra wrapping.
 const { render } = testingLibrary;
+
+describe('createContextMenuRef', function () {
+  it('keeps sibling triggers independent and reads current groups once per event', function () {
+    const left = document.createElement('div');
+    const right = document.createElement('div');
+    let label = 'first';
+    const a = createContextMenuRef(() => [
+      { telemetryLabel: 'left', items: [{ label }] },
+    ]);
+    const b = createContextMenuRef([
+      { telemetryLabel: 'right', items: [{ label: 'other' }] },
+    ]);
+    function labels(node: HTMLElement) {
+      const event = new MouseEvent('contextmenu');
+      node.dispatchEvent(event);
+      return getContextMenuContent(event).flatMap((group) =>
+        group.items.map((item) => item.label)
+      );
+    }
+    a(left);
+    b(right);
+    a(left);
+    expect(labels(left)).to.deep.equal(['first']);
+    expect(labels(right)).to.deep.equal(['other']);
+    b(null);
+    label = 'latest';
+    expect(labels(right)).to.deep.equal([]);
+    expect(labels(left)).to.deep.equal(['latest']);
+    b(right);
+    a(null);
+    expect(labels(left)).to.deep.equal([]);
+    expect(labels(right)).to.deep.equal(['other']);
+    b(null);
+  });
+});
 
 describe('useContextMenu', function () {
   const TestMenu: React.FC<ContextMenuWrapperProps> = ({ menu }) => (

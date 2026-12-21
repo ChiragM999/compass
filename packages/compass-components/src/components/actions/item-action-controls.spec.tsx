@@ -9,10 +9,52 @@ import {
 import { expect } from 'chai';
 import sinon from 'sinon';
 
+import { SmallIconButton } from './small-icon-button';
 import { ItemActionControls } from './item-action-controls';
 
 describe('item action controls components', function () {
   afterEach(cleanup);
+  for (const darkMode of [false, true]) {
+    it(`preserves small action buttons and glyph sizes with darkMode=${darkMode}`, function () {
+      const ref = React.createRef<HTMLButtonElement>();
+      const onClick = sinon.spy();
+      const { rerender } = render(
+        <SmallIconButton
+          ref={ref}
+          label="Edit"
+          glyph="Edit"
+          size="xsmall"
+          darkMode={darkMode}
+          onClick={onClick}
+        />
+      );
+      const button = screen.getByRole('button', { name: 'Edit' });
+      expect(ref.current).to.equal(button);
+      userEvent.click(button);
+      expect(onClick).to.have.been.calledOnce;
+      for (const glyph of ['Edit', 'Copy', 'Clone', 'Trash', 'Plus']) {
+        rerender(
+          <SmallIconButton
+            ref={ref}
+            label={glyph}
+            glyph={glyph}
+            size="xsmall"
+            darkMode={darkMode}
+            disabled
+            onClick={onClick}
+          />
+        );
+        expect(screen.getByRole('button', { name: glyph })).to.equal(button);
+        expect(button).to.have.attr('aria-disabled', 'true');
+        const icon = within(button).getByRole('img', { name: `${glyph} Icon` });
+        expect(icon).to.have.attr('width', '12');
+        expect(icon).to.have.attr('height', '12');
+        userEvent.click(button);
+      }
+      expect(onClick).to.have.been.calledOnce;
+    });
+  }
+
   describe('<ItemActionControls>', function () {
     it('renders nothing if num of actions === 0', function () {
       render(
@@ -160,6 +202,7 @@ describe('item action controls components', function () {
           ]}
           onAction={onAction}
           data-testid="test-actions"
+          iconSize="xsmall"
           collapseToMenuThreshold={2}
         />
       );

@@ -5,7 +5,7 @@ import {
 } from '@react-aria/interactions';
 import { mergeProps } from '@react-aria/utils';
 import type React from 'react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 export const FocusStates = {
   NoFocus: 'NoFocus',
@@ -51,12 +51,11 @@ export function useFocusState(): [
   const mergedProps = useMemo(() => {
     return mergeProps(focusProps, focusWithinProps);
   }, [focusProps, focusWithinProps]);
-  focusStateRef.current = getFocusState(
-    isFocused,
-    isFocusWithin,
-    isFocusVisible
-  );
-  return [mergedProps, focusStateRef.current, focusStateRef];
+  const focusState = getFocusState(isFocused, isFocusWithin, isFocusVisible);
+  useLayoutEffect(() => {
+    focusStateRef.current = focusState;
+  }, [focusState]);
+  return [mergedProps, focusState, focusStateRef];
 }
 
 function checkBodyFocused(): boolean {

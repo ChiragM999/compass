@@ -1,4 +1,4 @@
-export { useContextMenu } from './use-context-menu';
+export { createContextMenuRef, useContextMenu } from './use-context-menu';
 export { ContextMenuProvider } from './context-menu-provider';
 export type {
   ContextMenuItem,

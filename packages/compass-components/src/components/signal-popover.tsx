@@ -490,7 +490,7 @@ const closeButtonMultiSignalStyles = css({
   right: CLOSE_BTN_RIGHT_WITH_MULTI_SIGNALS,
 });
 
-const SignalPopover: React.FunctionComponent<SignalPopoverProps> = ({
+const VisibleSignalPopover: React.FunctionComponent<SignalPopoverProps> = ({
   signals: _signals,
   darkMode: _darkMode,
   onPopoverOpenChange: _onPopoverOpenChange,
@@ -727,5 +727,13 @@ const SignalPopover: React.FunctionComponent<SignalPopoverProps> = ({
     </InteractivePopover>
   );
 };
+
+const HiddenSignalPopover: React.FunctionComponent<SignalPopoverProps> = () =>
+  null;
+
+const SignalPopover =
+  process.env.COMPASS_DISABLE_INSIGHTS === '1'
+    ? HiddenSignalPopover
+    : VisibleSignalPopover;
 
 export { SignalPopover, SignalHooksProvider };

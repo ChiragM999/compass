@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import LeafyGreenProvider from '@leafygreen-ui/leafygreen-provider';
 import { ConfirmationModalArea } from '../hooks/use-confirmation';
 import { ToastArea } from '../hooks/use-toast';
@@ -20,6 +20,11 @@ import {
 } from './document-list/bson-display-options-context';
 
 type GuideCueProviderProps = React.ComponentProps<typeof GuideCueProvider>;
+
+type PopoverContainers = {
+  portalContainer: HTMLElement | null;
+  scrollContainer: HTMLElement | null;
+};
 
 type CompassComponentsProviderProps = {
   /**
@@ -112,6 +117,22 @@ function useDarkMode(_darkMode?: boolean) {
   return isDarkModeControlled ? _darkMode : darkMode;
 }
 
+function createPopoverContainers(initialContainer: HTMLElement | null) {
+  const popoverPortalContainer: PopoverContainers = {
+    portalContainer: initialContainer,
+    scrollContainer: null,
+  };
+  return {
+    popoverPortalContainer,
+    setPortalContainer(element: HTMLElement | null) {
+      popoverPortalContainer.portalContainer = element;
+    },
+    setScrollContainer(element: HTMLElement | null) {
+      popoverPortalContainer.scrollContainer = element;
+    },
+  };
+}
+
 /**
  * This component combines most of the existing compass-component providers into
  * one for the purposes of being reused between compass-main (electron) and
@@ -146,21 +167,11 @@ export const CompassComponentsProvider = ({
   const darkMode = useDarkMode(_darkMode);
   useFocusOutlineColorVariable(darkMode);
 
-  // Leafygreen doesn't accept refs for dom elements so we are required to
-  // trigger a state update when the popover ref is resolved. This is very
-  // pricey operation as this re-renders the whole application tree, but there
-  // is literally no way around it with how leafygreen popover works and lucky
-  // for us, this will usually cause a state update only once
-  const [portalContainer, setPortalContainer] = useState<HTMLElement | null>(
-    _popoverPortalContainer ?? null
-  );
-  const [scrollContainer, setScrollContainer] = useState<HTMLElement | null>(
-    null
-  );
-
-  const popoverPortalContainer = useMemo(() => {
-    return { portalContainer, scrollContainer };
-  }, [portalContainer, scrollContainer]);
+  // Leafygreen doesn't accept refs for dom elements. Popovers read the container
+  // from this object when they open, so it's enough to fill it in: a state
+  // update would render the whole application a second time right after start
+  const [{ popoverPortalContainer, setPortalContainer, setScrollContainer }] =
+    useState(() => createPopoverContainers(_popoverPortalContainer ?? null));
 
   return (
     <LeafyGreenProvider

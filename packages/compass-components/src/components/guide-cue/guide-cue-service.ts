@@ -14,6 +14,11 @@ import {
 export type ShowCueEventDetail = CustomEvent<{
   cueId: string;
   groupId?: GroupName;
+  /**
+   * Set by the first component that shows the cue. Every row of a list can have
+   * the same cue, and the focus traps of two of them throw when a row goes away
+   */
+  isShown?: boolean;
 }>;
 
 type CustomEventListenerOrEventListenerObject<E> =

@@ -4,6 +4,9 @@ import { ContextMenuContext } from './context-menu-provider';
 import { appendContextMenuContent } from './context-menu-content';
 import type { ContextMenuItem, ContextMenuItemGroup } from './types';
 
+type MenuGroups<T extends ContextMenuItem> =
+  ContextMenuItemGroup<T>[] | (() => ContextMenuItemGroup<T>[]);
+
 export type ContextMenuMethods<T extends ContextMenuItem> = {
   /**
    * Close the context menu.
@@ -13,18 +16,31 @@ export type ContextMenuMethods<T extends ContextMenuItem> = {
    * Register the menu item group for the context menu.
    * @returns a callback ref to be passed onto the element responsible for triggering the menu.
    */
-  registerItemGroups(
-    groups: ContextMenuItemGroup<T>[]
-  ): RefCallback<HTMLElement>;
+  registerItemGroups(groups: MenuGroups<T>): RefCallback<HTMLElement>;
 };
+
+export function createContextMenuRef<T extends ContextMenuItem>(
+  groups: MenuGroups<T>
+): RefCallback<HTMLElement> {
+  let previous: HTMLElement | null = null;
+  function listener(event: MouseEvent): void {
+    appendContextMenuContent(
+      event,
+      ...(typeof groups === 'function' ? groups() : groups)
+    );
+  }
+  return (trigger) => {
+    previous?.removeEventListener('contextmenu', listener);
+    trigger?.addEventListener('contextmenu', listener);
+    previous = trigger;
+  };
+}
 
 export function useContextMenu<
   T extends ContextMenuItem = ContextMenuItem,
 >(): ContextMenuMethods<T> {
   const context = useContext(ContextMenuContext);
-  const previous = useRef<null | [HTMLElement, (event: MouseEvent) => void]>(
-    null
-  );
+  const previous = useRef<RefCallback<HTMLElement> | null>(null);
 
   return useMemo(() => {
     if (!context) {
@@ -36,23 +52,16 @@ export function useContextMenu<
       /**
        * @returns a callback ref, passed onto the element responsible for triggering the menu.
        */
-      registerItemGroups(groups: ContextMenuItemGroup<T>[]) {
-        function listener(event: MouseEvent): void {
-          appendContextMenuContent(event, ...groups);
-        }
-
-        return (trigger: HTMLElement | null) => {
-          if (previous.current) {
-            const [previousTrigger, previousListener] = previous.current;
-            previousTrigger.removeEventListener(
-              'contextmenu',
-              previousListener
-            );
-          }
+      registerItemGroups(groups: MenuGroups<T>) {
+        const ref = createContextMenuRef(groups);
+        return (trigger) => {
           if (trigger) {
-            trigger.addEventListener('contextmenu', listener);
-            previous.current = [trigger, listener];
+            previous.current?.(null);
+            previous.current = ref;
+          } else if (previous.current === ref) {
+            previous.current = null;
           }
+          ref(trigger);
         };
       },
     };

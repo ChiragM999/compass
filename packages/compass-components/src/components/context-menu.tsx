@@ -10,7 +10,6 @@ import {
   type ContextMenuWrapperProps,
   contextMenuClassName,
 } from '@mongodb-js/compass-context-menu';
-import { useCurrentValueRef } from '../hooks/use-current-value-ref';
 import { Menu, MenuItem, MenuSeparator, SubMenu } from './leafygreen';
 
 export type {
@@ -185,6 +184,14 @@ export function ContextMenu({
   );
 }
 
+function useCommittedGroupReader<Groups>(read: () => Groups): () => Groups {
+  const latest = useRef(read);
+  useLayoutEffect(() => {
+    latest.current = read;
+  }, [read]);
+  return React.useCallback(() => latest.current(), [latest]);
+}
+
 /** Registers context menu groups - groups and items that are `undefined` will get filtered. */
 export function useContextMenuGroups(
   getGroups: () => (
@@ -193,32 +200,28 @@ export function useContextMenuGroups(
       })
     | undefined
   )[],
-  dependencies: React.DependencyList = []
+  _dependencies?: React.DependencyList
 ): React.RefCallback<HTMLElement> {
-  const getGroupsCurrentRef = useCurrentValueRef(getGroups);
-  const memoizedGroups: ContextMenuItemGroup[] = useMemo(
-    () => {
-      const groups = getGroupsCurrentRef.current();
-      // Cleanup all undefined fields across items and groups which is used
-      // for conditional displaying of groups and items.
-      return groups
-        .filter(
-          (group): group is ContextMenuItemGroup =>
-            group !== undefined &&
-            group.items !== undefined &&
-            group.items.length > 0
-        )
-        .map(({ items, telemetryLabel }) => ({
-          items: items?.filter((item) => item !== undefined),
-          telemetryLabel,
-        }));
-    },
-    // Breaking the rule on purpose here: we're building a hook that works as
-    // react useMemo, so deliberately spreading the `dependencies` (which is not
-    // recommended usually)
-    // eslint-disable-next-line react-hooks/use-memo
-    [getGroupsCurrentRef, ...dependencies]
-  );
+  const readGroupsCurrent = useCommittedGroupReader(getGroups);
   const contextMenu = useContextMenu();
-  return contextMenu.registerItemGroups(memoizedGroups);
+  const readGroups = React.useCallback(() => {
+    const groups = readGroupsCurrent();
+    // Cleanup all undefined fields across items and groups which is used
+    // for conditional displaying of groups and items.
+    return groups
+      .filter(
+        (group): group is ContextMenuItemGroup =>
+          group !== undefined &&
+          group.items !== undefined &&
+          group.items.length > 0
+      )
+      .map(({ items, telemetryLabel }) => ({
+        items: items?.filter((item) => item !== undefined),
+        telemetryLabel,
+      }));
+  }, [readGroupsCurrent]);
+  return useMemo(
+    () => contextMenu.registerItemGroups(readGroups),
+    [contextMenu, readGroups]
+  );
 }

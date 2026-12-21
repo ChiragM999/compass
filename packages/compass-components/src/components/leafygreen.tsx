@@ -107,16 +107,17 @@ export { useMergeRefs } from '@leafygreen-ui/hooks';
 
 // 2. Wrap and make any changes/workaround to leafygreen components.
 const Tooltip = withStackedComponentStyles(LGTooltip);
-const Icon = ({
-  size,
-  ...rest
-}: Omit<React.ComponentProps<typeof LeafyGreenIcon>, 'size'> & {
-  size?: LeafyGreenIconSize | 'xsmall' | number;
-}) => {
-  size = size === 'xsmall' ? 12 : size;
-  return <LeafyGreenIcon size={size} {...rest} />;
-};
-Icon.isGlyph = true;
+const Icon = Object.assign(
+  React.memo(function Icon({
+    size,
+    ...rest
+  }: Omit<React.ComponentProps<typeof LeafyGreenIcon>, 'size'> & {
+    size?: LeafyGreenIconSize | 'xsmall' | number;
+  }) {
+    return <LeafyGreenIcon size={size === 'xsmall' ? 12 : size} {...rest} />;
+  }),
+  { isGlyph: true }
+);
 
 delete (MarketingModal as React.ComponentType<any>).propTypes;
 delete (Checkbox as React.ComponentType<any>).propTypes;

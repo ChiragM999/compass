@@ -188,6 +188,11 @@ const ConfirmationModalStateHandler: React.FunctionComponent<{
 
   const initialFocusId = useId();
 
+  // Each request already remounts the dialog under a new key.
+  if (confirmationProps.confirmationId === -1) {
+    return <>{children}</>;
+  }
+
   return (
     <>
       {children}

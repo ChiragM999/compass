@@ -5,9 +5,11 @@ import { ItemActionButtonSize } from './constants';
 import type { ItemComponentProps } from './types';
 import { SmallIconButton } from './small-icon-button';
 
+const emptyIcon = <></>;
+
 export function ItemActionButton<Action extends string>({
   action,
-  icon = <></>,
+  icon = emptyIcon,
   label,
   tooltip,
   iconSize = ItemActionButtonSize.Default,

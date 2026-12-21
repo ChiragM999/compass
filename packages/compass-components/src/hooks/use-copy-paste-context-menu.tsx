@@ -1,4 +1,4 @@
-import React, { useCallback, useState, useEffect } from 'react';
+import React from 'react';
 
 import { useContextMenuGroups } from '../components/context-menu';
 
@@ -12,16 +12,6 @@ const NON_TEXT_INPUT_TYPES = [
   'color',
   'range',
 ];
-const SELECTION_EVENTS = [
-  'selectionchange',
-  'focusin',
-  'focusout',
-  'input',
-  'keyup',
-  'mouseup',
-  'contextmenu',
-];
-
 const isEditableTextElement = (
   element: Element | null
 ): element is HTMLElement => {
@@ -51,6 +41,8 @@ function elementIsTextInput(
   );
 }
 
+type SelectionState = ReturnType<typeof getSelectionState>;
+
 const getSelectionState = () => {
   const activeElement = document.activeElement;
   const selection = window.getSelection();
@@ -75,125 +67,58 @@ const getSelectionState = () => {
   };
 };
 
+const cut = async ({ activeElement, selectedText }: SelectionState) => {
+  if (!selectedText || !activeElement) return;
+
+  await navigator.clipboard.writeText(selectedText);
+  document.execCommand('delete');
+};
+
+const copy = async ({ selectedText }: SelectionState) => {
+  if (!selectedText) return;
+
+  await navigator.clipboard.writeText(selectedText);
+};
+
+const paste = async ({ activeElement }: SelectionState) => {
+  if (!isEditableTextElement(activeElement)) return;
+
+  try {
+    const text = await navigator.clipboard.readText();
+    document.execCommand('insertText', false, text);
+  } catch {
+    // Ignore a paste error, the users may have strict permissions enabled
+    // for websites to paste in their browser.
+  }
+};
+
+// Reading the selection makes the browser lay out the page, so this happens
+// only when the menu opens and not whenever the selection changes
+const getItems = () => {
+  // Firefox up till 2024 didn't have readText.
+  if (typeof navigator.clipboard?.writeText !== 'function') {
+    return [];
+  }
+  const selection = getSelectionState();
+  const hasSelection = selection.selectedText.length > 0;
+  const isEditable = isEditableTextElement(selection.activeElement);
+  return [
+    hasSelection && isEditable
+      ? { label: 'Cut', onAction: () => void cut(selection) }
+      : undefined,
+    hasSelection
+      ? { label: 'Copy', onAction: () => void copy(selection) }
+      : undefined,
+    isEditable
+      ? { label: 'Paste', onAction: () => void paste(selection) }
+      : undefined,
+  ].filter((item) => item !== undefined);
+};
+
 export function useCopyPasteContextMenu() {
-  const [editCapabilities, setEditCapabilities] = useState({
-    canCut: false,
-    canCopy: false,
-    canPaste: false,
-  });
-  const [contextState, setContextState] = useState<{
-    activeElement: Element | null;
-    selectionStart: number;
-    selectionEnd: number;
-    selectedText: string;
-  } | null>(null);
-
-  useEffect(() => {
-    // Firefox up till 2024 didn't have readText.
-    const browserHasClipboardCapability =
-      !!navigator.clipboard &&
-      typeof navigator.clipboard.writeText === 'function';
-    if (!browserHasClipboardCapability) {
-      // Never enable the actions when the browser doesn't support it.
-      return;
-    }
-
-    const captureSelectionState = () => {
-      const selectionState = getSelectionState();
-
-      setContextState(selectionState);
-
-      const hasSelection = selectionState.selectedText.length > 0;
-      const isEditable = isEditableTextElement(selectionState.activeElement);
-
-      setEditCapabilities({
-        canCopy: hasSelection,
-        canCut: hasSelection && isEditable,
-        canPaste: isEditable,
-      });
-    };
-
-    // Listen to events that can change selection or focus.
-    // These impact if and what we can cut/copy/paste.
-    for (const event of SELECTION_EVENTS) {
-      document.addEventListener(event, captureSelectionState);
-    }
-
-    // Initial capture.
-    captureSelectionState();
-
-    return () => {
-      for (const event of SELECTION_EVENTS) {
-        document.removeEventListener(event, captureSelectionState);
-      }
-    };
-  }, []);
-
-  const onCut = useCallback(async () => {
-    if (!contextState?.selectedText || !contextState.activeElement) return;
-
-    const selectedText = contextState.selectedText;
-
-    await navigator.clipboard.writeText(selectedText);
-    document.execCommand('delete');
-  }, [contextState]);
-
-  const onCopy = useCallback(async () => {
-    if (!contextState?.selectedText) return;
-
-    await navigator.clipboard.writeText(contextState.selectedText);
-  }, [contextState]);
-
-  const onPaste = useCallback(async () => {
-    if (!contextState?.activeElement) return;
-
-    const element = contextState.activeElement;
-
-    if (isEditableTextElement(element)) {
-      try {
-        const text = await navigator.clipboard.readText();
-        document.execCommand('insertText', false, text);
-      } catch {
-        // Ignore a paste error, the users may have strict permissions enabled
-        // for websites to paste in their browser.
-      }
-    }
-  }, [contextState]);
-
   return useContextMenuGroups(
-    () => [
-      {
-        telemetryLabel: 'Edit Menu',
-        items: [
-          editCapabilities.canCut
-            ? {
-                label: 'Cut',
-                onAction: onCut,
-              }
-            : undefined,
-          editCapabilities.canCopy
-            ? {
-                label: 'Copy',
-                onAction: onCopy,
-              }
-            : undefined,
-          editCapabilities.canPaste
-            ? {
-                label: 'Paste',
-                onAction: onPaste,
-              }
-            : undefined,
-        ].filter(Boolean),
-      },
-    ],
-    [
-      editCapabilities.canCut,
-      editCapabilities.canCopy,
-      editCapabilities.canPaste,
-      onCut,
-      onCopy,
-      onPaste,
-    ]
+    () => [{ telemetryLabel: 'Edit Menu', items: getItems() }],
+    []
   );
 }
 

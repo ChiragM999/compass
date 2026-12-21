@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 
 import { palette } from '@leafygreen-ui/palette';
 import { css, cx } from '@leafygreen-ui/emotion';
@@ -56,6 +56,11 @@ const containerStylesLight = css({
 
 export const defaultSidebarWidth = 300;
 
+function getStoredWidth(storageKey?: string) {
+  const width = storageKey ? Number(localStorage.getItem(storageKey)) : 0;
+  return width > 0 ? width : undefined;
+}
+
 const ResizableSidebar = ({
   initialWidth = defaultSidebarWidth,
   minWidth = 210,
@@ -63,15 +68,29 @@ const ResizableSidebar = ({
   className,
   style,
   useNewTheme,
+  storageKey,
   ...props
 }: {
   initialWidth?: number;
   minWidth?: number;
   children: JSX.Element;
   useNewTheme?: boolean;
+  /** Where to remember the width, forgotten with the window when not set */
+  storageKey?: string;
 } & React.HTMLProps<HTMLDivElement>): JSX.Element => {
   const darkMode = useDarkMode();
-  const [width, setWidth] = useState(initialWidth);
+  const [width, setWidth] = useState(
+    () => getStoredWidth(storageKey) ?? initialWidth
+  );
+  useEffect(() => {
+    if (!storageKey || width === initialWidth) {
+      return;
+    }
+    const timeout = setTimeout(() => {
+      localStorage.setItem(storageKey, String(Math.round(width)));
+    }, 300);
+    return () => clearTimeout(timeout);
+  }, [storageKey, width, initialWidth]);
   const newThemeStyles = useNewTheme
     ? {
         '--item-color-active': darkMode ? palette.white : palette.gray.dark3,

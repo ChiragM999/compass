@@ -1,4 +1,5 @@
 import React from 'react';
+import { SmallIconButton } from '../actions/small-icon-button';
 import { expect } from 'chai';
 import { render, screen, cleanup } from '@mongodb-js/testing-library-compass';
 import {
@@ -149,6 +150,24 @@ describe('link', function () {
 
   describe('IconButton component', function () {
     afterEach(cleanup);
+
+    it('tracks small action links when a menu supplies an href', function () {
+      const linkProps = { href: 'https://www.mongodb.com/docs' };
+      render(
+        <RequiredURLSearchParamsProvider {...params}>
+          <SmallIconButton
+            {...linkProps}
+            label="Docs"
+            glyph="Copy"
+            size="xsmall"
+          />
+        </RequiredURLSearchParamsProvider>
+      );
+      expect(screen.getByRole('link', { name: 'Docs' })).to.have.attr(
+        'href',
+        'https://www.mongodb.com/docs?utm_source=compass&utm_medium=product'
+      );
+    });
 
     it('should append utm params to mongodb.com hrefs', function () {
       render(

@@ -87,7 +87,7 @@ const BannerWithSummary: React.FunctionComponent<
   ) &
     DismissProps
 > = ({
-  ['data-testid']: dataTestId,
+  'data-testid': dataTestId,
   messages,
   onAction,
   actionText,

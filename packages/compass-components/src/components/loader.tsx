@@ -104,7 +104,7 @@ function SpinLoader({
 function SpinLoaderWithLabel({
   className,
   progressText,
-  ['data-testid']: dataTestId,
+  'data-testid': dataTestId,
   children,
   darkMode: _darkMode,
   ...props

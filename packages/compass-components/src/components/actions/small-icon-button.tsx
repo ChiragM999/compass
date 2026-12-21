@@ -1,12 +1,25 @@
 import React, { forwardRef } from 'react';
 import { css, cx } from '@leafygreen-ui/emotion';
 import { spacing } from '@leafygreen-ui/tokens';
-import type { AccessibleIconButtonProps } from '@leafygreen-ui/icon-button';
+import LGIconButton, {
+  type AccessibleIconButtonProps,
+} from '@leafygreen-ui/icon-button';
+import Edit from '@leafygreen-ui/icon/Edit';
+import Copy from '@leafygreen-ui/icon/Copy';
+import Clone from '@leafygreen-ui/icon/Clone';
+import Trash from '@leafygreen-ui/icon/Trash';
 
 import { IconButton } from '../leafygreen';
 
 import type { ItemActionButtonSize } from './constants';
 import { ActionGlyph } from './action-glyph';
+
+const actionIcons = new Map([
+  ['Edit', Edit],
+  ['Copy', Copy],
+  ['Clone', Clone],
+  ['Trash', Trash],
+]);
 
 const iconContainerStyle = css({
   display: 'block',
@@ -46,18 +59,27 @@ export const SmallIconButton = forwardRef(function SmallIconButton(
   { glyph, size, label, children, className, ...rest }: SmallIconButtonProps,
   ref: React.Ref<HTMLButtonElement>
 ) {
+  const Control = 'href' in rest ? IconButton : LGIconButton;
+  const Glyph =
+    size === 'xsmall' && typeof glyph === 'string'
+      ? actionIcons.get(glyph)
+      : undefined;
   return (
-    <IconButton
+    <Control
       ref={ref}
       className={cx(buttonSizeStyle[size], className)}
       aria-label={label}
       {...rest}
     >
       <span role="presentation" className={iconContainerStyle}>
-        <ActionGlyph glyph={glyph} size={size} />
+        {Glyph ? (
+          <Glyph size={12} />
+        ) : (
+          <ActionGlyph glyph={glyph} size={size} />
+        )}
       </span>
       {/* Only here to make leafygreen menus work */}
       {children}
-    </IconButton>
+    </Control>
   );
 });

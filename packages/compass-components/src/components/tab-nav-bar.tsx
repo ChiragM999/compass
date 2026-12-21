@@ -19,6 +19,14 @@ const tabsContainerStyles = css({
   padding: `0 ${spacing[400]}px`,
 });
 
+const compactTabsContainerStyles = css({
+  '& [role=tab]': {
+    minHeight: 32,
+    height: 32,
+    paddingBlock: 0,
+  },
+});
+
 const tabsContainerDarkStyles = css({
   background: palette.black,
 });
@@ -37,6 +45,7 @@ type TabNavBarProps = {
   'data-testid'?: string;
   'aria-label': string;
   activeTabIndex: number;
+  compact?: boolean;
   onTabClicked: (tabIndex: number) => void;
   tabs: Array<{
     name: string;
@@ -54,6 +63,7 @@ function TabNavBar({
   'data-testid': dataTestId,
   'aria-label': ariaLabel,
   activeTabIndex,
+  compact = false,
   onTabClicked,
   tabs,
 }: TabNavBarProps): React.ReactElement | null {
@@ -64,6 +74,7 @@ function TabNavBar({
       <div
         className={cx(
           tabsContainerStyles,
+          compact && compactTabsContainerStyles,
           darkMode ? tabsContainerDarkStyles : tabsContainerLightStyles
         )}
       >

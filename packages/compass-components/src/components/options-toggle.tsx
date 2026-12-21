@@ -36,16 +36,18 @@ type OptionsToggleProps = {
   id?: string;
 };
 
+const defaultLabel = () => 'Options';
+const defaultAriaLabel = (expanded: boolean) =>
+  expanded ? 'Fewer Options' : 'More Options';
+
 export const OptionsToggle: React.FunctionComponent<OptionsToggleProps> = ({
   'aria-controls': ariaControls,
   isExpanded,
   id,
   'data-testid': dataTestId,
   onToggleOptions,
-  label = () => 'Options',
-  'aria-label': ariaLabel = (expanded) => {
-    return expanded ? 'Fewer Options' : 'More Options';
-  },
+  label = defaultLabel,
+  'aria-label': ariaLabel = defaultAriaLabel,
 }) => {
   const optionsIcon = useMemo(
     () => (isExpanded ? 'CaretDown' : 'CaretRight'),

@@ -13,10 +13,10 @@ const RequiredURLSearchParamsContext =
 export const RequiredURLSearchParamsProvider: React.FC<
   React.PropsWithChildren<RequiredURLSearchParamsContextValue>
 > = ({ utmSource, utmMedium, children }) => {
-  const value: RequiredURLSearchParamsContextValue = {
-    utmSource,
-    utmMedium,
-  };
+  const value = useMemo<RequiredURLSearchParamsContextValue>(
+    () => ({ utmSource, utmMedium }),
+    [utmSource, utmMedium]
+  );
 
   return (
     <RequiredURLSearchParamsContext.Provider value={value}>
