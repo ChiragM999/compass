@@ -4,7 +4,9 @@
 
 I wanted Compass to open faster, scroll smoothly and stop using CPU when I leave a bunch of tabs open.
 
-Download the unsigned installer for your system from [GitHub Releases](https://github.com/ChiragM999/compass/releases). Compass Fast keeps its own settings and saved connections. Get updates from the same page. Auto-update, telemetry, AI and Insights are off.
+Download the unsigned installer for your system from [GitHub Releases](https://github.com/ChiragM999/compass/releases). Compass Fast keeps its own settings and saved connections. Telemetry, AI and Insights are off.
+
+**It never updates itself.** Security fixes for Electron and Compass only reach you when you install a newer version from that page.
 
 ## What's different
 
@@ -16,28 +18,29 @@ Download the unsigned installer for your system from [GitHub Releases](https://g
 
 ## What I measured
 
-I ran the same 163 steps with up to 31 tabs on an i5-13500H laptop (P-cores, 4K at 120 Hz). These are medians of three runs, except for startup memory, which uses five launches. The fork build used a warmed startup cache.
+I ran the same 169 steps with up to 31 tabs on an i5-13500H laptop (P-cores, 4K at 120 Hz). These are medians of three runs, except for memory at startup, which uses five launches. The fork used a warmed startup cache.
 
 | Measure | Official Compass 1.54.1 | Compass Fast |
 |---|---:|---:|
-| Startup | 2,849 ms | 777 ms |
-| Memory at startup | 611 MiB | 362 MiB |
-| CPU time over 30 s with Performance open | 36.3 s | 2.6 s |
-| Memory with 31 tabs open | 2,100 MiB | 863 MiB |
-| CPU time, all 163 steps | 286 s | 156 s |
-| Highest memory measured after a step | 2,596 MiB | 1,493 MiB |
-| Memory after closing all tabs | 1,199 MiB | 954 MiB |
-| Garbage created | 14,169 MiB | 2,636 MiB |
-| GC pauses | 4,479 ms | 1,020 ms |
-| React renders | 1.48M | 0.42M |
-| Elapsed time | 256 s | 206 s |
-| Energy | 2,588 J | 1,837 J |
-| JSON scroll, average fps | 7 | 105 |
-| Table scroll, average fps | 16 | 79 |
-| Schema scroll, average fps | 47 | 107 |
-| List scroll, average fps | 80 | 102 |
+| Startup | 2,795 ms | 885 ms |
+| Memory at startup | 609 MiB | 358 MiB |
+| CPU time over 30 s with Performance open | 35.1 s | 3.0 s |
+| CPU time over 30 s idle with 30 tabs | 2.7 s | 0.2 s |
+| Memory with 31 tabs open | 2,075 MiB | 860 MiB |
+| CPU time, all 169 steps | 311 s | 164 s |
+| Highest memory measured after a step | 2,423 MiB | 1,414 MiB |
+| Memory after closing all tabs | 1,162 MiB | 964 MiB |
+| Garbage created | 14,573 MiB | 2,510 MiB |
+| GC pauses | 4,986 ms | 947 ms |
+| React renders | 1.73M | 0.30M |
+| Elapsed time | 314 s | 257 s |
+| Energy | 3,072 J | 2,188 J |
+| JSON scroll, average fps | 7 | 106 |
+| Table scroll, average fps | 15 | 98 |
+| Schema scroll, average fps | 47 | 106 |
+| List scroll, average fps | 80 | 101 |
 
-Two things got slower. Table view can stutter when scrolling sideways across very wide collections, and aggregation preview took about 7% longer.
+Some things got slower. With a dozen tabs open, Explain takes about 50 ms longer to open (75 ms the first time) and Export to Language about 15 ms (90 ms the first time). Exporting a small collection to JSON takes about 0.15 s longer. If you fling through Schema very fast you can see fields appear a frame late.
 
 ## Build from source
 

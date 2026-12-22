@@ -2,6 +2,29 @@
 
 December 2026 · Highlights since upstream `f0df50e53`.
 
+## Latest round
+
+- Start when settings cannot be saved (`bfcb92a5b`)
+- Name the risky options in a connection link, never their values (`c00f2e2a9`)
+- Save closes the dialog for a connection opened from the command line (`b645a4eaa`)
+- Drop cancelled edits from the JSON view (`b0326232a`)
+- List the collections of six databases at a time (`37b258ea0`)
+- Scroll very wide tables sideways without rebuilding columns (`eb11a6037`)
+- Scroll the table with less work per frame (`9768fcd98`)
+- Close many tabs faster (`123d1e5af`)
+- Fix the render error when a Documents tab closes (`07ff61976`)
+- Take the first Performance reading right away (`c23e0f100`)
+- Load Export to Language and Data Modeling on hover (`6caac44e9`)
+- Open the menu on a second right-click at the same spot (`4ffb1ea8d`)
+
+## Behaves differently from Compass
+
+- CSV import skips blank rows without counting them. In a file with one column, that drops every empty value. A broken quote fails the row or the header.
+- Copy as EJSON writes canonical EJSON (`$numberInt` and so on).
+- Casting to Int32 or Int64 rejects fractions instead of cutting them off.
+- Schema date charts use UTC. The Performance collection list hides idle rows.
+- The app never updates itself.
+
 ## Startup and memory
 
 - Build feature flags and time zones on demand (`1df34bc9d`)
