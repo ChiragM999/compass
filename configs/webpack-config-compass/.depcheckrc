@@ -15,4 +15,4 @@ ignores:
   - '@babel/runtime'
   - 'babel-plugin-istanbul'
   # recursive
-  - 'mongodb-compass'
+  - 'compass-fast'

@@ -1101,7 +1101,7 @@ async function getCompassBuildMetadata(): Promise<BinPathOptions> {
       };
     } else {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
-      metadata = require('mongodb-compass/dist/target.json');
+      metadata = require('compass-fast/dist/target.json');
     }
     // Double-checking that Compass app path exists, not only the metadata
     await fs.stat(metadata.appPath as string);
