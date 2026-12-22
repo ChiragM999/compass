@@ -4,6 +4,10 @@
 
 I wanted Compass to open faster, scroll smoothly and stop using CPU when I leave a bunch of tabs open.
 
+![Official Compass and Compass Fast starting side by side: 2.46 s and 0.47 s](docs/images/startup.gif)
+
+Real speed on the same laptop, recorded one after the other in a small window. Both apps had been opened before. The table below was measured in a full 4K window, so its startup times are higher.
+
 Download the unsigned installer for your system from [GitHub Releases](https://github.com/ChiragM999/compass/releases). Compass Fast keeps its own settings and saved connections. Telemetry, AI and Insights are off.
 
 **It never updates itself.** Security fixes for Electron and Compass only reach you when you install a newer version from that page.
