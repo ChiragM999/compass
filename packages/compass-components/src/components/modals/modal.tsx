@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useLayoutEffect, useRef } from 'react';
 import { css, cx } from '@leafygreen-ui/emotion';
 import { spacing } from '@leafygreen-ui/tokens';
 import { Body, Modal as LeafyGreenModal } from '../leafygreen';
@@ -34,11 +34,86 @@ function UnwrappedModal({
   children,
   fullScreen = false,
   ...props
-}: Omit<React.ComponentProps<typeof LeafyGreenModal>, 'backdropClassName'> & {
+}: Omit<
+  React.ComponentPropsWithoutRef<typeof LeafyGreenModal>,
+  'backdropClassName'
+> & {
   fullScreen?: boolean;
 }): React.ReactElement {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) {
+      return;
+    }
+
+    const document = dialog.ownerDocument;
+    let suspendedCaret: Range | undefined;
+    function restoreCaret() {
+      const range = suspendedCaret;
+      const selection = document.getSelection();
+      suspendedCaret = undefined;
+      if (range?.startContainer.isConnected && selection?.rangeCount === 0) {
+        selection.addRange(range);
+      }
+    }
+
+    const restoreIfClosed = () => {
+      queueMicrotask(() => {
+        if (!dialog.open && suspendedCaret) {
+          restoreCaret();
+        }
+      });
+    };
+    const onBeforeToggle = (event: ToggleEvent) => {
+      if (event.newState === 'closed') {
+        restoreIfClosed();
+        return;
+      }
+      if (
+        event.defaultPrevented ||
+        suspendedCaret ||
+        !(document.activeElement instanceof HTMLButtonElement) ||
+        document.querySelector('dialog:modal')
+      ) {
+        return;
+      }
+
+      const selection = document.getSelection();
+      if (!selection?.rangeCount || !selection.isCollapsed) {
+        return;
+      }
+      const range = selection.getRangeAt(0);
+      const anchor = range.startContainer;
+      const element = anchor instanceof Element ? anchor : anchor.parentElement;
+      if (
+        !(element instanceof HTMLElement) ||
+        element.isContentEditable ||
+        element.closest('input, textarea, [contenteditable]') ||
+        dialog.contains(element)
+      ) {
+        return;
+      }
+
+      // Blink searches inert content for an outside caret on every modal frame.
+      // Preserve an incidental, collapsed position while the dialog has focus.
+      suspendedCaret = range;
+      selection.removeAllRanges();
+      restoreIfClosed();
+    };
+
+    dialog.addEventListener('beforetoggle', onBeforeToggle);
+    return () => {
+      dialog.removeEventListener('beforetoggle', onBeforeToggle);
+      if (suspendedCaret) {
+        queueMicrotask(restoreCaret);
+      }
+    };
+  }, []);
+
   return (
     <LeafyGreenModal
+      ref={dialogRef}
       className={cx(
         styles,
         {
