@@ -46,7 +46,7 @@
       "$numberInt": "2025550100"
     },
     "Permittee's_License_Type": "GC",
-    "Permittee's_License_#": "1234567",
+    "Permittee's_License_#": "0123456",
     "Owner's_Business_Type": "INDIVIDUAL",
     "Non-Profit": "N",
     "Owner's_Business_Name": "SAMPLE DESIGN, PLLC",
@@ -62,7 +62,7 @@
       "$numberInt": "10018"
     },
     "Owner's_Phone_#": {
-      "$numberLong": "2025550101"
+      "$numberLong": "9175550101"
     },
     "DOBRunDate": "05/22/2018 12:00:00 AM",
     "PERMIT_SI_NO": {
