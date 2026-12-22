@@ -58,7 +58,10 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends fakeroot rpm libkrb5-dev libsecret-1-dev
+          apt-get install -y --no-install-recommends clang-19 fakeroot rpm libkrb5-dev libsecret-1-dev
+          # gcc 12 cannot compile the headers of Electron 45.8
+          echo "CC=clang-19" >> "$GITHUB_ENV"
+          echo "CXX=clang++-19" >> "$GITHUB_ENV"
       - name: Locate WiX 3 and use Bash for npm scripts
         if: runner.os == 'Windows'
         shell: pwsh
