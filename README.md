@@ -40,7 +40,9 @@ I ran the same 169 steps with up to 31 tabs on an i5-13500H laptop (P-cores, 4K 
 | Schema scroll, average fps | 47 | 106 |
 | List scroll, average fps | 80 | 101 |
 
-Some things got slower. With a dozen tabs open, Explain takes about 50 ms longer to open (75 ms the first time) and Export to Language about 15 ms (90 ms the first time). Exporting a small collection to JSON takes about 0.15 s longer. If you fling through Schema very fast you can see fields appear a frame late.
+The table comes from a build a few fixes older than this source. One full run with those fixes gave the same picture.
+
+Some things got slower. The first time you open Export to Language takes about 40 ms longer. Exporting a small collection to JSON takes 0.15 to 0.2 s longer. If you fling through Schema very fast you can see fields appear a frame late.
 
 ## Build from source
 

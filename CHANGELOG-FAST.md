@@ -16,6 +16,8 @@ December 2026 · Highlights since upstream `f0df50e53`.
 - Take the first Performance reading right away (`c23e0f100`)
 - Load Export to Language and Data Modeling on hover (`6caac44e9`)
 - Open the menu on a second right-click at the same spot (`4ffb1ea8d`)
+- Open Explain and Export to Language faster with many tabs open (`c9578db90`)
+- Keep unchanged rows when the collection list updates (`f83f9c22d`)
 
 ## Behaves differently from Compass
 
