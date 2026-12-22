@@ -1,7 +1,16 @@
 import React from 'react';
 import type { ComponentProps } from 'react';
-import { render, screen } from '@mongodb-js/testing-library-compass';
+import {
+  render,
+  screen,
+  userEvent,
+  waitFor,
+} from '@mongodb-js/testing-library-compass';
 import { expect } from 'chai';
+import {
+  CollectionLinkProvider,
+  CollectionLinkService,
+} from '@mongodb-js/compass-components';
 import sinon from 'sinon';
 import {
   setComboboxValue,
@@ -166,6 +175,95 @@ describe('lookup', function () {
     });
     expect(error).to.be.null;
   });
+
+  for (const direction of ['forward', 'reverse']) {
+    it(`fills empty fields using the ${direction} link and keeps typed values`, async function () {
+      const forward = direction === 'forward';
+      const ordersToCustomers = {
+        from: 'orders',
+        field: 'customerId',
+        to: 'customers',
+        toField: '_id',
+        guess: false,
+      };
+      const service = new CollectionLinkService(
+        () =>
+          Promise.resolve({
+            remembered: [],
+            files: [ordersToCustomers],
+            diagrams: [],
+          }),
+        () => Promise.resolve(true)
+      );
+      const from = forward ? 'customers' : 'orders';
+      const namespace = forward ? 'shop.orders' : 'shop.customers';
+      const collectionsFields = {
+        customers: { fields: ['_id'], isLoading: false, type: 'collection' },
+        orders: {
+          fields: ['customerId'],
+          isLoading: false,
+          type: 'collection',
+        },
+        shipments: {
+          fields: ['customerId'],
+          isLoading: false,
+          type: 'collection',
+        },
+      } satisfies ComponentProps<typeof LookupForm>['collectionsFields'];
+      const onChange = sinon.spy();
+      render(
+        <CollectionLinkProvider value={service}>
+          <LookupForm
+            namespace={namespace}
+            fields={SAMPLE_FIELDS}
+            collectionsFields={collectionsFields}
+            onChange={onChange}
+            onSelectCollection={() => {}}
+          />
+        </CollectionLinkProvider>
+      );
+      await waitFor(() => expect(service.getSnapshot()).to.exist);
+      await setComboboxValue(/select collection/i, 'shipments');
+      await setComboboxValue(/select collection/i, from);
+      const localField = forward ? 'customerId' : '_id';
+      const foreignField = forward ? '_id' : 'customerId';
+      expect(JSON.parse(onChange.lastCall.args[0])).to.deep.equal({
+        from,
+        localField,
+        foreignField,
+        as: from,
+      });
+      expect(
+        screen.getByRole('textbox', { name: 'Select local field' })
+      ).to.have.property('value', localField);
+      // Visiting a filled field without a change
+      const localInput = screen.getByRole('textbox', {
+        name: 'Select local field',
+      });
+      userEvent.click(localInput);
+      userEvent.tab();
+      await setComboboxValue(/select collection/i, 'shipments');
+      expect(JSON.parse(onChange.lastCall.args[0])).to.include({
+        from: 'shipments',
+        localField: '',
+      });
+      await setComboboxValue(/select collection/i, from);
+      setInputElementValueByRole(
+        'textbox',
+        'Name of the array',
+        'matchedOrders'
+      );
+      setInputElementValueByRole('textbox', /select local field/i, 'address');
+      await setComboboxValue(/select local field/i, 'address');
+      await setComboboxValue(/select collection/i, 'shipments');
+      expect(JSON.parse(onChange.lastCall.args[0])).to.deep.equal({
+        from: 'shipments',
+        localField: 'address',
+        foreignField: '',
+        as: 'matchedOrders',
+      });
+    });
+  }
 
   context('when handling collections and foreign fields', function () {
     it('calls onSelectCollection when collection is selected', async function () {

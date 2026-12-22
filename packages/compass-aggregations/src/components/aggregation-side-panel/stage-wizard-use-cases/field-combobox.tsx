@@ -56,7 +56,10 @@ export const FieldCombobox = ({
   value,
   ...props
 }: Partial<CustomComboboxProps> & {
-  fields: WizardComponentProps['fields'];
+  fields: ReadonlyArray<{
+    name: string;
+    type?: WizardComponentProps['fields'][number]['type'];
+  }>;
   // When selecting a field, if its nested or parent field should be disabled.
   // Only applicable when its a multiselect combobox.
   isRelatedFieldDisabled?: boolean;

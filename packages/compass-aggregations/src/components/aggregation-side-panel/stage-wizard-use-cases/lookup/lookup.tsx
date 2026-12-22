@@ -6,9 +6,14 @@ import {
   Combobox,
   ComboboxWithCustomOption,
   ComboboxOption,
+  isLinkQueryPath,
+  useCollectionLinkCatalog,
+  useCollectionLinkService,
+  type CollectionLinkCatalog,
 } from '@mongodb-js/compass-components';
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { connect } from 'react-redux';
+import toNS from '@mongodb-js/mongodb-ns';
 import type { RootState } from '../../../../modules';
 import { fetchCollectionFields } from '../../../../modules/collections-fields';
 import type { CollectionData } from '../../../../modules/collections-fields';
@@ -45,7 +50,36 @@ const inputFieldStyles = css({
   width: '300px',
 });
 
-type LookupOwnProps = WizardComponentProps;
+type LinkedFields = { localField?: string; foreignField?: string };
+
+/** The one link between two collections, whichever of them has the field */
+function findLinkedFields(
+  catalog: CollectionLinkCatalog,
+  namespace: string,
+  from: string,
+  collections: Record<string, CollectionData>
+): LinkedFields {
+  const { database, collection } = toNS(namespace);
+  const linksTo = (source: string, target: string) =>
+    catalog
+      .outgoing(database, source, ({ to }) => Object.hasOwn(collections, to))
+      .filter(({ to, field }) => to === target && isLinkQueryPath(field));
+
+  const outgoing = linksTo(collection, from);
+  if (outgoing.length > 1) return {};
+  if (outgoing.length === 1) {
+    return {
+      localField: outgoing[0].field,
+      foreignField: outgoing[0].toField,
+    };
+  }
+  const incoming = linksTo(from, collection);
+  return incoming.length === 1
+    ? { localField: incoming[0].toField, foreignField: incoming[0].field }
+    : {};
+}
+
+type LookupOwnProps = WizardComponentProps & { namespace?: string };
 type MappedProps = {
   collectionsFields: Record<string, CollectionData>;
   onSelectCollection: (collection: string) => void;
@@ -57,6 +91,7 @@ export const LookupForm = ({
   collectionsFields,
   onSelectCollection,
   onChange,
+  namespace,
 }: LookupProps) => {
   const [formData, setFormData] = useState<LookupFormState>({
     as: '',
@@ -64,6 +99,14 @@ export const LookupForm = ({
     foreignField: '',
     localField: '',
   });
+
+  // What the links filled in, so that another collection can replace it
+  const [suggested, setSuggested] = useState<LinkedFields>({});
+  const catalog = useCollectionLinkCatalog();
+  const linkService = useCollectionLinkService();
+  useEffect(() => {
+    void linkService?.load().catch(() => undefined);
+  }, [linkService]);
 
   const onSelectOption = useCallback(
     (option: keyof LookupFormState, value: string | null) => {
@@ -76,11 +119,25 @@ export const LookupForm = ({
       // 2. The value was set initially programmatically and
       //  was not changed by the user or the value is empty
       const newData: LookupFormState = { ...formData, [option]: value };
-      if (
-        option === 'from' &&
-        (!formData.as || formData.from === formData.as)
-      ) {
-        newData.as = value;
+      if (option === 'from') {
+        if (!formData.as || formData.from === formData.as) {
+          newData.as = value;
+        }
+        const linked =
+          catalog && namespace && Object.hasOwn(collectionsFields, value)
+            ? findLinkedFields(catalog, namespace, value, collectionsFields)
+            : {};
+        const filled: LinkedFields = {};
+        for (const name of ['localField', 'foreignField'] as const) {
+          if (!formData[name] || formData[name] === suggested[name]) {
+            newData[name] = linked[name] ?? '';
+            filled[name] = linked[name];
+          }
+        }
+        setSuggested(filled);
+      } else if (value !== formData[option]) {
+        // The combobox also reports an unchanged value, when it loses the focus
+        setSuggested({ ...suggested, [option]: undefined });
       }
 
       // Call onChange with the new value and an error if any of the fields is empty
@@ -97,13 +154,32 @@ export const LookupForm = ({
 
       setFormData(newData);
     },
-    [formData, setFormData, onChange, onSelectCollection]
+    [
+      catalog,
+      collectionsFields,
+      formData,
+      namespace,
+      onChange,
+      onSelectCollection,
+      suggested,
+    ]
   );
 
   const collectionInfo = useMemo(
     () => (formData.from ? collectionsFields[formData.from] : null),
     [formData.from, collectionsFields]
   );
+
+  const localFields =
+    formData.localField &&
+    !fields.some(({ name }) => name === formData.localField)
+      ? [...fields, { name: formData.localField, type: undefined }]
+      : fields;
+  const foreignFields = collectionInfo?.fields ?? [];
+  const foreignOptions =
+    formData.foreignField && !foreignFields.includes(formData.foreignField)
+      ? [...foreignFields, formData.foreignField]
+      : foreignFields;
 
   return (
     <div className={containerStyles}>
@@ -127,6 +203,8 @@ export const LookupForm = ({
         <ComboboxWithCustomOption
           className={inputFieldStyles}
           aria-label="Select foreign field"
+          value={formData.foreignField || null}
+          inputValue={formData.foreignField}
           placeholder="Select foreign field"
           size="default"
           clearable={false}
@@ -149,7 +227,7 @@ export const LookupForm = ({
           searchEmptyMessage={
             !formData.from ? 'Select a collection first.' : undefined
           }
-          options={(collectionInfo?.fields ?? []).map((x) => ({ value: x }))}
+          options={foreignOptions.map((value) => ({ value }))}
           renderOption={(option, index) => {
             return (
               <ComboboxOption
@@ -166,12 +244,14 @@ export const LookupForm = ({
         <FieldCombobox
           className={inputFieldStyles}
           aria-label="Select local field"
+          value={formData.localField || null}
+          inputValue={formData.localField}
           placeholder="Select local field"
           clearable={false}
           onChange={(value: string | null) =>
             onSelectOption('localField', value)
           }
-          fields={fields}
+          fields={localFields}
         />
       </div>
       <div className={formGroup}>
@@ -199,6 +279,7 @@ export const LookupForm = ({
 
 export default connect(
   (state: RootState) => ({
+    namespace: state.namespace,
     collectionsFields: state.collectionsFields,
   }),
   {

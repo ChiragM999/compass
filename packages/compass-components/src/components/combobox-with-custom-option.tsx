@@ -23,7 +23,12 @@ export const ComboboxWithCustomOption = <
   const [search, setSearch] = useState('');
 
   const comboboxOptions = useMemo(() => {
-    const allOptions = [...userOptions, ...customOptions];
+    const allOptions = [
+      ...userOptions,
+      ...customOptions.filter(
+        ({ value }) => !userOptions.some((option) => option.value === value)
+      ),
+    ];
     const _opts = allOptions.map((option, index) =>
       renderOption(option, index, false)
     );

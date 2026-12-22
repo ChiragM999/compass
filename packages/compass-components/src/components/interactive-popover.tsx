@@ -7,6 +7,7 @@ import { palette } from '@leafygreen-ui/palette';
 import { rgba } from 'polished';
 import { useDarkMode } from '../hooks/use-theme';
 import { useHotkeys } from '../hooks/use-hotkeys';
+import { useIsHiddenContent } from '../hooks/use-hidden-content';
 import { Icon, IconButton, Popover } from './leafygreen';
 
 const borderRadius = spacing[200];
@@ -93,6 +94,14 @@ function InteractivePopover<TriggerElement extends HTMLElement>({
       triggerRef.current?.focus();
     });
   }, [setOpen]);
+
+  // The content is in a portal, so it would stay on the screen
+  const isHidden = useIsHiddenContent();
+  useEffect(() => {
+    if (isHidden && open) {
+      setOpen(false);
+    }
+  }, [isHidden, open, setOpen]);
 
   const onClickTrigger = useCallback(
     (event: React.MouseEvent<TriggerElement>) => {
