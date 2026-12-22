@@ -474,8 +474,14 @@ function WorkspaceTabs({
   const handlers = useRef<{
     down: (event: KeyboardEvent) => void;
     up: (event: KeyboardEvent) => void;
+    cancel: () => void;
   } | null>(null);
   useLayoutEffect(() => {
+    const cancel = () => {
+      if (!target) return;
+      setTarget(null);
+      priorFocus.current?.focus({ preventScroll: true });
+    };
     const down = (e: KeyboardEvent) => {
       if (!(e.ctrlKey || e.metaKey || target)) return;
       if (hasOpenWorkspaceDialog()) {
@@ -488,15 +494,15 @@ function WorkspaceTabs({
           ? e.code === 'BracketRight'
             ? onSelectNextTab
             : e.code === 'BracketLeft'
-            ? onSelectPrevTab
-            : e.code === 'KeyT'
-            ? onReopenTab
-            : undefined
+              ? onSelectPrevTab
+              : e.code === 'KeyT'
+                ? onReopenTab
+                : undefined
           : e.code === 'KeyT'
-          ? onCreateNewTab
-          : e.code === 'KeyW'
-          ? () => onCloseTab(selectedTabIndex)
-          : undefined;
+            ? onCreateNewTab
+            : e.code === 'KeyW'
+              ? () => onCloseTab(selectedTabIndex)
+              : undefined;
         if (action) {
           e.preventDefault();
           e.stopPropagation();
@@ -508,13 +514,13 @@ function WorkspaceTabs({
       if (e.key === 'Escape' && target) {
         e.preventDefault();
         e.stopPropagation();
-        setTarget(null);
-        priorFocus.current?.focus({ preventScroll: true });
+        cancel();
         return;
       }
+      const isArrow =
+        target !== null && (e.key === 'ArrowDown' || e.key === 'ArrowUp');
       if (
-        e.key !== 'Tab' ||
-        !e.ctrlKey ||
+        !(isArrow || (e.key === 'Tab' && e.ctrlKey)) ||
         e.altKey ||
         e.metaKey ||
         !tabs.length
@@ -524,12 +530,11 @@ function WorkspaceTabs({
       e.stopPropagation();
       if (!target && document.activeElement instanceof HTMLElement)
         priorFocus.current = document.activeElement;
+      const back = isArrow ? e.key === 'ArrowUp' : e.shiftKey;
       setTarget((previous) => {
         const i = tabs.findIndex((t) => t.id === previous);
         return tabs[
-          ((i < 0 ? selectedTabIndex : i) +
-            (e.shiftKey ? -1 : 1) +
-            tabs.length) %
+          ((i < 0 ? selectedTabIndex : i) + (back ? -1 : 1) + tabs.length) %
             tabs.length
         ].id;
       });
@@ -540,7 +545,7 @@ function WorkspaceTabs({
         else choose(index);
       }
     };
-    handlers.current = { down, up };
+    handlers.current = { down, up, cancel };
   });
   useEffect(() => {
     if (!focused) {
@@ -549,7 +554,7 @@ function WorkspaceTabs({
     }
     const down = (event: KeyboardEvent) => handlers.current?.down(event);
     const up = (event: KeyboardEvent) => handlers.current?.up(event);
-    const cancel = () => setTarget(null);
+    const cancel = () => handlers.current?.cancel();
     window.addEventListener('keydown', down, true);
     window.addEventListener('keyup', up, true);
     window.addEventListener('blur', cancel);

@@ -154,12 +154,44 @@ describe('WorkspaceTabs', function () {
       expect(onSelectSpy).not.to.have.been.called;
     });
 
+    it('gives the focus back when the window loses it', function () {
+      render(<input aria-label="Filter" />);
+      const input = screen.getByLabelText('Filter');
+      input.focus();
+      fireEvent.keyDown(input, { ctrlKey: true, key: 'Tab' });
+      expect(document.activeElement).to.equal(screen.getByRole('listbox'));
+      fireEvent.blur(window);
+      expect(screen.queryByRole('listbox')).to.not.exist;
+      expect(document.activeElement).to.equal(input);
+      expect(onSelectSpy).not.to.have.been.called;
+    });
+
     it('previews in strip order, wraps and commits on Control release', function () {
       fireEvent.keyDown(window, { ctrlKey: true, key: 'Tab' });
       expect(
         screen.getByRole('listbox').getAttribute('aria-activedescendant')
       ).to.equal('preview-3-content');
       fireEvent.keyDown(window, { ctrlKey: true, key: 'Tab' });
+      expect(onSelectSpy).not.to.have.been.called;
+      fireEvent.keyUp(window, { key: 'Control' });
+      expect(onSelectSpy).to.have.been.calledOnceWith(0);
+    });
+    it('moves the preview with the up and down arrow keys', function () {
+      const selected = () => screen.getByRole('option', { selected: true }).id;
+      expect(
+        fireEvent.keyDown(window, { ctrlKey: true, key: 'ArrowDown' })
+      ).to.equal(true);
+      expect(screen.queryByRole('listbox')).to.not.exist;
+
+      fireEvent.keyDown(window, { ctrlKey: true, key: 'Tab' });
+      expect(selected()).to.equal('preview-3-content');
+      expect(
+        fireEvent.keyDown(window, { ctrlKey: true, key: 'ArrowUp' })
+      ).to.equal(false);
+      expect(selected()).to.equal('preview-2-content');
+      fireEvent.keyDown(window, { ctrlKey: true, key: 'ArrowDown' });
+      fireEvent.keyDown(window, { ctrlKey: true, key: 'ArrowDown' });
+      expect(selected()).to.equal('preview-1-content');
       expect(onSelectSpy).not.to.have.been.called;
       fireEvent.keyUp(window, { key: 'Control' });
       expect(onSelectSpy).to.have.been.calledOnceWith(0);
