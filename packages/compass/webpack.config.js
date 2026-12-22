@@ -294,8 +294,10 @@ module.exports = (_env, args) => {
         rules: [
           {
             // The index files of our own packages also export React components.
-            // Without this, main evaluates all of compass-components at startup
-            test: /[\\/]packages[\\/]compass-[^\\/]+[\\/]src[\\/]/,
+            // Without this, main evaluates all of compass-components at startup.
+            // Not for compass-user-data: it re-exports zod, and webpack then
+            // turns z.coerce.date() into z.date()
+            test: /[\\/]packages[\\/]compass-(?!user-data[\\/])[^\\/]+[\\/]src[\\/]/,
             sideEffects: false,
           },
           lodashRule,
