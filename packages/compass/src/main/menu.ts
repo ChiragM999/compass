@@ -58,9 +58,9 @@ function quitItem(
         .then((result) => {
           if (result.response === 0) {
             if (result.checkboxChecked)
-              void compassApp.preferences.savePreferences({
-                enableShowDialogOnQuit: false,
-              });
+              compassApp.preferences
+                .savePreferences({ enableShowDialogOnQuit: false })
+                .catch((err) => debug('failed to save the quit choice', err));
             electronApp.quit();
           }
         });
