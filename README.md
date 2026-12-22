@@ -4,9 +4,9 @@
 
 I wanted Compass to open faster, scroll smoothly and stop using CPU when I leave a bunch of tabs open.
 
-![Official Compass and Compass Fast starting side by side: 2.46 s and 0.47 s](docs/images/startup.gif)
+https://github.com/user-attachments/assets/e48e97d9-5a80-45d5-be5c-7843c80ecf60
 
-Real speed on the same laptop, recorded one after the other in a small window. Both apps had been opened before. The table below was measured in a full 4K window, so its startup times are higher.
+The startup times in the video (2.46 s and 0.47 s) come from a real recording on the same laptop, one app after the other in a small window. Both apps had been opened before. The table below was measured in a full 4K window, so its startup times are higher.
 
 Download the unsigned installer for your system from [GitHub Releases](https://github.com/ChiragM999/compass/releases). Compass Fast keeps its own settings and saved connections. Telemetry, AI and Insights are off.
 
@@ -15,6 +15,7 @@ Download the unsigned installer for your system from [GitHub Releases](https://g
 ## What's different
 
 - Split two tabs side by side. Drag between groups, move a tab with Ctrl+Alt+Left or Right, and focus a side with Ctrl+1 or Ctrl+2.
+- Click an ID to preview the document it points to, or Ctrl/Cmd+click to open it. Click an `_id` to find what uses it.
 - Press Ctrl+P for tabs, databases, collections, pins and recents. Ctrl+Shift+P opens the command palette.
 - Hold Ctrl and tap Tab to cycle through a group. Middle-click to close a tab and Ctrl+Shift+T to reopen it. Ctrl+B toggles the sidebar.
 - Table view uses TanStack Table and Virtual. Pin columns per tab and nested path. The root `_id` starts pinned. Compact rows are optional.
@@ -24,25 +25,25 @@ Download the unsigned installer for your system from [GitHub Releases](https://g
 
 I ran the same 169 steps with up to 31 tabs on an i5-13500H laptop (P-cores, 4K at 120 Hz). These are medians of three runs, except for memory at startup, which uses five launches. The fork used a warmed startup cache.
 
-| Measure | Official Compass 1.54.1 | Compass Fast |
-|---|---:|---:|
-| Startup | 2,795 ms | 885 ms |
-| Memory at startup | 609 MiB | 358 MiB |
-| CPU time over 30 s with Performance open | 35.1 s | 3.0 s |
-| CPU time over 30 s idle with 30 tabs | 2.7 s | 0.2 s |
-| Memory with 31 tabs open | 2,075 MiB | 860 MiB |
-| CPU time, all 169 steps | 311 s | 164 s |
-| Highest memory measured after a step | 2,423 MiB | 1,414 MiB |
-| Memory after closing all tabs | 1,162 MiB | 964 MiB |
-| Garbage created | 14,573 MiB | 2,510 MiB |
-| GC pauses | 4,986 ms | 947 ms |
-| React renders | 1.73M | 0.30M |
-| Elapsed time | 314 s | 257 s |
-| Energy | 3,072 J | 2,188 J |
-| JSON scroll, average fps | 7 | 106 |
-| Table scroll, average fps | 15 | 98 |
-| Schema scroll, average fps | 47 | 106 |
-| List scroll, average fps | 80 | 101 |
+| Measure                                  | Official Compass 1.54.1 | Compass Fast |
+| ---------------------------------------- | ----------------------: | -----------: |
+| Startup                                  |                2,795 ms |       885 ms |
+| Memory at startup                        |                 609 MiB |      358 MiB |
+| CPU time over 30 s with Performance open |                  35.1 s |        3.0 s |
+| CPU time over 30 s idle with 30 tabs     |                   2.7 s |        0.2 s |
+| Memory with 31 tabs open                 |               2,075 MiB |      860 MiB |
+| CPU time, all 169 steps                  |                   311 s |        164 s |
+| Highest memory measured after a step     |               2,423 MiB |    1,414 MiB |
+| Memory after closing all tabs            |               1,162 MiB |      964 MiB |
+| Garbage created                          |              14,573 MiB |    2,510 MiB |
+| GC pauses                                |                4,986 ms |       947 ms |
+| React renders                            |                   1.73M |        0.30M |
+| Elapsed time                             |                   314 s |        257 s |
+| Energy                                   |                 3,072 J |      2,188 J |
+| JSON scroll, average fps                 |                       7 |          106 |
+| Table scroll, average fps                |                      15 |           98 |
+| Schema scroll, average fps               |                      47 |          106 |
+| List scroll, average fps                 |                      80 |          101 |
 
 The table comes from a build a few fixes older than this source. One full run with those fixes gave the same picture.
 
