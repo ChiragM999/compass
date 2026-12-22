@@ -2,7 +2,20 @@
 
 December 2026 · Highlights since upstream `f0df50e53`.
 
-## Latest round
+## New in v1.54.1-fast.4
+
+- ID links: click an ID to preview the linked document, open it here or beside, or see where it is used
+- Settings regrouped into General, Appearance, Data, Connections, Proxy, and Privacy & Safety, with clearer labels
+- Up and Down arrows move through the Ctrl+Tab list
+- Documents and Aggregations stay loaded when you switch between them
+- Open a collection before its statistics arrive
+- Keep the filter of a saved bulk update opened from My Queries. Before, it could update the whole collection
+- Keep the type of numbers, dates, ObjectIds and UUIDs when a row scrolls away or Enter submits the insert dialog
+- Report an edit that lost against another change on encrypted or sharded collections, instead of showing it as saved
+- Ask before Refresh, paging, Find, Reset or closing a tab drops open edits
+- Show writes the server did not confirm as unconfirmed
+
+## Round before
 
 - Start when settings cannot be saved (`bfcb92a5b`)
 - Name the risky options in a connection link, never their values (`c00f2e2a9`)
