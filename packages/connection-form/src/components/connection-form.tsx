@@ -637,8 +637,8 @@ function ConnectionForm({
                       className={bannerStyles}
                     >
                       Advanced Connection Options are hidden while the
-                      &quot;Protect Connection String Secrets&quot; setting is
-                      enabled. Disable the setting to configure Advanced
+                      &quot;Hide Passwords in Connection Strings&quot; setting
+                      is enabled. Disable the setting to configure Advanced
                       Connection Options or edit your connection string.
                     </Banner>
                   )}

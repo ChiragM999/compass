@@ -15,7 +15,9 @@ export const SaveSettingsButton = `${SettingsModal} [data-testid="submit-button"
 export const SettingsModalTabSelector = (name: string) =>
   `${SettingsModal} [data-testid="sidebar-${name}-item"]`;
 export const GeneralSettingsButton = SettingsModalTabSelector('general');
-export const GeneralSettingsContent = `${SettingsModal} [data-testid="general-settings"]`;
+export const DataSettingsButton = SettingsModalTabSelector('data');
+export const PrivacySettingsButton = SettingsModalTabSelector('privacy');
+export const PrivacySettingsContent = `${SettingsModal} [data-testid="privacy-settings"]`;
 export const ArtificialIntelligenceSettingsButton =
   SettingsModalTabSelector('ai');
 export const ArtificialIntelligenceSettingsContent = `${SettingsModal} [data-testid="gen-ai-settings"]`;

@@ -44,7 +44,7 @@ async function getTimezoneHintText(
 }
 
 async function changeTimezone(browser: CompassBrowser, timezone: string) {
-  await browser.openSettingsModal('general');
+  await browser.openSettingsModal('data');
 
   const inputSelector = Selectors.SettingsComboboxInputElement('timezone');
   await browser.clickVisible(inputSelector);

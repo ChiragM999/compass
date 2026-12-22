@@ -15,7 +15,8 @@ import { saveSettings, closeModal, selectTab } from '../stores/settings';
 import type { RootState } from '../stores';
 import GeneralSettings, { generalFields } from './settings/general';
 import { ProxySettings, proxyFields } from './settings/proxy-settings';
-import OIDCSettings, { oidcFields } from './settings/oidc-settings';
+import DataSettings, { dataFields } from './settings/data';
+import ConnectionsSettings, { connectionsFields } from './settings/connections';
 import GenAISettings, { genaiFields } from './settings/gen-ai-settings';
 import PrivacySettings, { privacyFields } from './settings/privacy';
 import ThemeSettings, { themeFields } from './settings/theme';
@@ -101,26 +102,32 @@ export const SettingsModal: React.FunctionComponent<SettingsModalProps> = ({
       {
         tabId: 'theme' as SettingsTabId,
         preferences: themeFields,
-        name: 'Theme',
+        name: 'Appearance',
         component: ThemeSettings,
       },
       {
-        tabId: 'privacy' as SettingsTabId,
-        preferences: privacyFields,
-        name: 'Privacy',
-        component: PrivacySettings,
+        tabId: 'data' as SettingsTabId,
+        preferences: dataFields,
+        name: 'Data',
+        component: DataSettings,
+      },
+      {
+        tabId: 'connections' as SettingsTabId,
+        preferences: connectionsFields,
+        name: 'Connections',
+        component: ConnectionsSettings,
       },
       {
         tabId: 'proxy' as SettingsTabId,
         preferences: proxyFields,
-        name: 'Proxy Configuration',
+        name: 'Proxy',
         component: ProxySettings,
       },
       {
-        tabId: 'oidc' as SettingsTabId,
-        preferences: oidcFields,
-        name: 'OIDC',
-        component: OIDCSettings,
+        tabId: 'privacy' as SettingsTabId,
+        preferences: privacyFields,
+        name: 'Privacy & Safety',
+        component: PrivacySettings,
       },
       {
         tabId: 'ai' as SettingsTabId,

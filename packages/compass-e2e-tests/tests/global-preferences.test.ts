@@ -178,7 +178,6 @@ describe('Global preferences', function () {
       // setting did something and that it would be detected by our assertions
       // below.
       await browser.openSettingsModal('privacy');
-      await browser.clickVisible(Selectors.GeneralSettingsButton);
       {
         const { disabled, value, bannerText } = await getCheckboxAndBannerState(
           browser,
@@ -190,6 +189,7 @@ describe('Global preferences', function () {
           'This setting cannot be modified as it has been set in the global configuration file.'
         );
       }
+      await browser.clickVisible(Selectors.GeneralSettingsButton);
       {
         const { disabled, value, bannerText } = await getCheckboxAndBannerState(
           browser,

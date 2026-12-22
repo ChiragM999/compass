@@ -24,14 +24,18 @@ const WelcomeModalActionTypes = {
 
 export const closeModal = (): WelcomeModalThunkAction<void> => {
   return (dispatch, _getState, { preferences }) => {
-    void preferences.savePreferences({ showedNetworkOptIn: true });
+    preferences
+      .savePreferences({ showedNetworkOptIn: true })
+      .catch(() => undefined);
     dispatch({ type: WelcomeModalActionTypes.ModalClosed });
   };
 };
 
 export const openSettings = (): WelcomeModalThunkAction<void> => {
   return (dispatch, _getState, { preferences, globalAppRegistry }) => {
-    void preferences.savePreferences({ showedNetworkOptIn: true });
+    preferences
+      .savePreferences({ showedNetworkOptIn: true })
+      .catch(() => undefined);
     dispatch({ type: WelcomeModalActionTypes.OpenSettingsClicked });
     globalAppRegistry.emit('open-compass-settings', 'privacy');
   };

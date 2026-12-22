@@ -24,9 +24,9 @@ async function setReadOnlyFeatureViaSettingsModal(
   await browser.waitForOpenModal(Selectors.SettingsModal);
 
   await browser.waitUntil(async () => {
-    await browser.clickVisible(Selectors.GeneralSettingsButton);
+    await browser.clickVisible(Selectors.PrivacySettingsButton);
 
-    const featuresSettingsContent = browser.$(Selectors.GeneralSettingsContent);
+    const featuresSettingsContent = browser.$(Selectors.PrivacySettingsContent);
     const isFeaturesSettingsContentExisting =
       await featuresSettingsContent.isExisting();
 

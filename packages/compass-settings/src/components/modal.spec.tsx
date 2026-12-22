@@ -15,6 +15,12 @@ import { Provider } from 'react-redux';
 
 import configureStore from '../../test/configure-store';
 import { SettingsModal } from './modal';
+import { generalFields } from './settings/general';
+import { themeFields } from './settings/theme';
+import { dataFields } from './settings/data';
+import { connectionsFields } from './settings/connections';
+import { proxyFields } from './settings/proxy-settings';
+import { privacyFields } from './settings/privacy';
 
 describe('SettingsModal', function () {
   let onCloseSpy: SinonSpy;
@@ -106,6 +112,37 @@ describe('SettingsModal', function () {
       const button = within(sidebar).queryByTestId(`sidebar-${option}-item`);
       expect(button, `it renders ${option} button`).to.not.exist;
     }
+  });
+
+  it('shows every setting in exactly one category', function () {
+    const fields = [
+      ...generalFields,
+      ...themeFields,
+      ...dataFields,
+      ...connectionsFields,
+      ...proxyFields,
+      ...privacyFields,
+    ];
+    expect(new Set(fields).size).to.equal(fields.length);
+    renderSettingsModal({
+      isOpen: true,
+      userConfigurableSettings: Object.fromEntries(
+        fields.map((field) => [field, undefined])
+      ),
+    });
+    const sidebar = screen.getByTestId('settings-modal-sidebar');
+    expect(
+      within(sidebar)
+        .getAllByRole('tab')
+        .map((tab) => tab.textContent)
+    ).to.deep.equal([
+      'General',
+      'Appearance',
+      'Data',
+      'Connections',
+      'Proxy',
+      'Privacy & Safety',
+    ]);
   });
 
   it('navigates between settings', async function () {

@@ -550,7 +550,7 @@ describe('Collection aggregations tab', function () {
             await browser.openSettingsModal();
             await browser.waitForOpenModal(Selectors.SettingsModal);
 
-            await browser.clickVisible(Selectors.GeneralSettingsButton);
+            await browser.clickVisible(Selectors.DataSettingsButton);
 
             await browser.setValueVisible(
               Selectors.SettingsInputElement('maxTimeMS'),

@@ -6,6 +6,7 @@ import {
   within,
   userEvent,
 } from '@mongodb-js/testing-library-compass';
+import { ThemeProvider } from '@mongodb-js/compass-components';
 import { spy } from 'sinon';
 import { expect } from 'chai';
 
@@ -57,9 +58,35 @@ describe('ThemeSettings', function () {
     expect(onChangeSpy.calledWith('theme', 'DARK')).to.be.true;
   });
 
+  for (const darkMode of [true, false]) {
+    it(`keeps the ${darkMode ? 'dark' : 'light'} theme when the OS sync is turned off`, function () {
+      cleanup();
+      render(
+        <ThemeProvider
+          theme={{ theme: darkMode ? 'Dark' : 'Light', enabled: true }}
+        >
+          <Provider store={store}>
+            <ThemeSettings
+              onChange={onChangeSpy}
+              preferenceStates={{}}
+              themeValue="OS_THEME"
+            />
+          </Provider>
+        </ThemeProvider>
+      );
+      userEvent.click(screen.getByTestId('use-os-theme'), undefined, {
+        skipPointerEventsCheck: true,
+      });
+      expect(onChangeSpy).to.have.been.calledOnceWith(
+        'theme',
+        darkMode ? 'DARK' : 'LIGHT'
+      );
+    });
+  }
+
   it('changes shellFollowsCompassTheme value when option is clicked', function () {
     const checkbox = within(container).getByRole('checkbox', {
-      name: /Use Current Theme in MongoDB Shell/,
+      name: /Use the App Theme in the Shell/,
     }) as HTMLInputElement;
     expect(checkbox.checked).to.be.false;
     userEvent.click(checkbox, undefined, {

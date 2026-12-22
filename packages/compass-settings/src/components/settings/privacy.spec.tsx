@@ -48,11 +48,16 @@ describe('PrivacySettings', function () {
     });
 
     const settings: (keyof ReturnType<typeof getSettings>)[] = [
+      'readOnly',
+      'protectConnectionStrings',
       'autoUpdates',
       'enableMaps',
       'trackUsageStatistics',
-      'enableFeedbackPanel',
     ];
+    it('hides the feedback panel without an Intercom app', function () {
+      expect(within(container).queryByTestId('enableFeedbackPanel')).to.not
+        .exist;
+    });
     settings.forEach((option) => {
       it(`renders ${option}`, function () {
         expect(within(container).getByTestId(option)).to.exist;

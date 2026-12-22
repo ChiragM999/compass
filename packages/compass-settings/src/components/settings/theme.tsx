@@ -10,6 +10,7 @@ import {
   RadioBoxGroup,
   RadioBox,
   palette,
+  useDarkMode,
 } from '@mongodb-js/compass-components';
 import type {
   PreferenceStateInformation,
@@ -20,7 +21,7 @@ import { changeFieldValue } from '../../stores/settings';
 import { settingStateLabels } from './state-labels';
 import SettingsList from './settings-list';
 
-const shellThemeFields = ['shellFollowsCompassTheme'] as const;
+const otherFields = ['shellFollowsCompassTheme', 'compactDocuments'] as const;
 
 type ThemeSettingsProps = {
   onChange: (field: 'theme', value: THEMES) => void;
@@ -93,11 +94,15 @@ export const ThemeSettings: React.FunctionComponent<ThemeSettingsProps> = ({
   preferenceStates,
   onChange,
 }) => {
+  const darkMode = useDarkMode();
   const handleOSCheckboxChange = useCallback(
     (event: React.ChangeEvent<HTMLInputElement>) => {
-      onChange('theme', event.target.checked ? 'OS_THEME' : 'LIGHT');
+      onChange(
+        'theme',
+        event.target.checked ? 'OS_THEME' : darkMode ? 'DARK' : 'LIGHT'
+      );
     },
-    [onChange]
+    [darkMode, onChange]
   );
   const handleSelectorChange = useCallback(
     (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -108,8 +113,6 @@ export const ThemeSettings: React.FunctionComponent<ThemeSettingsProps> = ({
 
   return (
     <div data-testid="theme-settings">
-      <div>Change the appearance of the application.</div>
-
       <FormFieldContainer>
         <Checkbox
           className={checkboxStyles}
@@ -160,7 +163,7 @@ export const ThemeSettings: React.FunctionComponent<ThemeSettingsProps> = ({
           </RadioBox>
         </RadioBoxGroup>
       </FormFieldContainer>
-      <SettingsList fields={shellThemeFields} />
+      <SettingsList fields={otherFields} />
     </div>
   );
 };
@@ -174,5 +177,5 @@ const mapDispatch = {
   onChange: changeFieldValue,
 };
 
-export const themeFields = ['theme', ...shellThemeFields] as const;
+export const themeFields = ['theme', ...otherFields] as const;
 export default connect(mapState, mapDispatch)(ThemeSettings);

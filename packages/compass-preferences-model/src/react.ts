@@ -23,6 +23,15 @@ function getDefaultPreferences(): ReadOnlyPreferenceAccess {
   return (defaultPreferences ??= new ReadOnlyPreferenceAccess());
 }
 
+export const ReadOnlyWorkspaceContext = createContext(false);
+
+function useWorkspacePreferenceOverrides():
+  Partial<AllPreferences> | undefined {
+  if (useContext(ReadOnlyWorkspaceContext)) {
+    return { readOnly: true, enableIndexesManagement: false };
+  }
+}
+
 export const PreferencesProvider = PreferencesContext.Provider;
 
 export function usePreferencesContext(): PreferencesAccess {
@@ -49,7 +58,7 @@ export function usePreference<K extends keyof AllPreferences>(
       setValue(value);
     });
   }, [key, preferences]);
-  return value;
+  return useWorkspacePreferenceOverrides()?.[key] ?? value;
 }
 
 /**
@@ -105,7 +114,8 @@ export function usePreferences<K extends (keyof AllPreferences)[]>(
       });
     };
   }, [subscriptionKey, preferences, updateValue]);
-  return values;
+  const overrides = useWorkspacePreferenceOverrides();
+  return overrides ? { ...values, ...pick(overrides, keys) } : values;
 }
 
 type FirstArgument<F> = F extends (...args: [infer A, ...any]) => any

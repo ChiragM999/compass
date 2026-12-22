@@ -646,7 +646,7 @@ const createStoredUserPreferencesProps = (): StoredUserPreferencesProps => ({
     cli: true,
     global: true,
     description: {
-      short: 'Use Current Theme in MongoDB Shell',
+      short: 'Use the App Theme in the Shell',
       long: 'Make the embedded shell follow the current theme instead of always using dark mode.',
     },
     validator: z.boolean().default(false),
@@ -754,8 +754,8 @@ const createStoredUserPreferencesProps = (): StoredUserPreferencesProps => ({
     cli: true,
     global: true,
     description: {
-      short: 'Protect Connection String Secrets',
-      long: 'Hide credentials in connection strings from users.',
+      short: 'Hide Passwords in Connection Strings',
+      long: 'Also hides the advanced connection options and leaves passwords out of exports.',
     },
     validator: z.boolean().default(false),
     type: 'boolean',
@@ -769,7 +769,7 @@ const createStoredUserPreferencesProps = (): StoredUserPreferencesProps => ({
     cli: true,
     global: true,
     description: {
-      short: 'Default Sort for Query Bar',
+      short: 'Default Sort for Queries',
       long: 'All queries executed from the query bar will apply this sort. Not available for views and timeseries.',
       options: {
         '': {
@@ -835,7 +835,7 @@ const createStoredUserPreferencesProps = (): StoredUserPreferencesProps => ({
     cli: true,
     global: true,
     description: {
-      short: 'Show Device Auth Flow Checkbox',
+      short: 'Offer Sign-In on Another Device',
       long: 'Show a checkbox on the connection form to enable device auth flow authentication for MongoDB server OIDC Authentication. This enables a less secure authentication flow that can be used as a fallback when browser-based authentication is unavailable.',
     },
     validator: z.boolean().default(false),
@@ -850,7 +850,7 @@ const createStoredUserPreferencesProps = (): StoredUserPreferencesProps => ({
     cli: true,
     global: true,
     description: {
-      short: 'Browser command to use for authentication',
+      short: 'Browser Command for Signing In',
       long: 'Specify a shell command that is run to start the browser for authenticating with the OIDC identity provider for the server connection or when logging in to your Atlas Cloud account. Leave this empty for default browser.',
     },
     validator: z.string().optional(),
@@ -896,7 +896,8 @@ const createStoredUserPreferencesProps = (): StoredUserPreferencesProps => ({
     cli: true,
     global: true,
     description: {
-      short: 'Upper Limit for maxTimeMS for Database Operations',
+      short: 'Time Limit for Database Operations',
+      long: 'In milliseconds. A query can set a lower limit with maxTimeMS, but not a higher one. Leave empty for no limit.',
     },
     validator: z.number().optional(),
     type: 'number',
@@ -910,7 +911,7 @@ const createStoredUserPreferencesProps = (): StoredUserPreferencesProps => ({
     cli: true,
     global: true,
     description: {
-      short: 'Install as URL Protocol Handler',
+      short: 'Open MongoDB Links in Compass',
       long: 'Register as a handler for mongodb:// and mongodb+srv:// URLs',
     },
     validator: z.boolean().default(true),
@@ -1083,7 +1084,7 @@ const createStoredUserPreferencesProps = (): StoredUserPreferencesProps => ({
     cli: true,
     global: true,
     description: {
-      short: 'Show Quit Confirmation Dialog',
+      short: 'Ask Before Quitting',
       long: 'Toggle whether confirmation dialog is shown when quitting (cmd/ctrl-Q).',
     },
     validator: z.boolean().default(true),
@@ -1243,7 +1244,7 @@ const createStoredUserPreferencesProps = (): StoredUserPreferencesProps => ({
     cli: true,
     global: true,
     description: {
-      short: 'Infer additional namespaces from privileges',
+      short: 'Show Databases and Collections Found in Your Permissions',
       long: "Show databases and collections implied by your roles and privileges, in addition to those returned by listDatabases and listCollections. This may include namespaces that don't exist yet.",
     },
     validator: z.boolean().default(true),
@@ -1255,7 +1256,7 @@ const createStoredUserPreferencesProps = (): StoredUserPreferencesProps => ({
     cli: true,
     global: true,
     description: {
-      short: 'Show Hidden Namespaces',
+      short: 'Show Internal Databases and Collections',
       long: 'Reveal namespaces reserved for internal server or Atlas use. Modifications to these namespaces could lead to unknown issues.',
     },
     validator: z.boolean().default(false),
@@ -1279,7 +1280,7 @@ const createStoredUserPreferencesProps = (): StoredUserPreferencesProps => ({
     cli: true,
     global: true,
     description: {
-      short: 'Personal timezone display preference',
+      short: 'Time Zone for Dates',
       get options() {
         return getTimezoneOptions();
       },
@@ -1302,8 +1303,8 @@ const createStoredUserPreferencesProps = (): StoredUserPreferencesProps => ({
     cli: true,
     global: true,
     description: {
-      short: 'Encoding for Displaying Legacy UUID Values',
-      long: 'Select the encoding to be used when displaying legacy UUID of the binary subtype 3.',
+      short: 'Show Old UUIDs as',
+      long: 'For UUIDs stored as binary subtype 3. Pick the driver that wrote them.',
       options: {
         '': {
           label: 'Raw data (no encoding)',

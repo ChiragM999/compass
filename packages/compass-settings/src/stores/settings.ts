@@ -7,7 +7,14 @@ import type {
 import type { SettingsThunkAction } from '.';
 
 export type SettingsTabId =
-  'general' | 'theme' | 'privacy' | 'oidc' | 'ai' | 'proxy' | 'preview';
+  | 'general'
+  | 'theme'
+  | 'data'
+  | 'connections'
+  | 'proxy'
+  | 'privacy'
+  | 'ai'
+  | 'preview';
 
 export type State = {
   isModalOpen: boolean;

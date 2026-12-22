@@ -10,9 +10,9 @@ import { expect } from 'chai';
 import { Provider } from 'react-redux';
 import configureStore from '../../../test/configure-store';
 import { fetchSettings } from '../../stores/settings';
-import { OIDCSettings } from './oidc-settings';
+import { ConnectionsSettings } from './connections';
 
-describe('OIDCSettings', function () {
+describe('ConnectionsSettings', function () {
   let container: HTMLElement;
   let store: ReturnType<typeof configureStore>;
 
@@ -25,11 +25,11 @@ describe('OIDCSettings', function () {
     await store.dispatch(fetchSettings());
     const component = () => (
       <Provider store={store}>
-        <OIDCSettings />
+        <ConnectionsSettings />
       </Provider>
     );
     render(component());
-    container = screen.getByTestId('oidc-settings');
+    container = screen.getByTestId('connections-settings');
   });
 
   afterEach(function () {
@@ -37,6 +37,7 @@ describe('OIDCSettings', function () {
   });
 
   const settings: (keyof ReturnType<typeof getSettings>)[] = [
+    'showKerberosPasswordField',
     'showOIDCDeviceAuthFlow',
     'persistOIDCTokens',
   ];
