@@ -2,6 +2,7 @@ import type { Action, AnyAction, Reducer } from 'redux';
 import type { MongoDBInstance } from '@mongodb-js/compass-app-stores/provider';
 import type { ThunkAction } from 'redux-thunk';
 import type AppRegistry from '@mongodb-js/compass-app-registry';
+import { reuseUnchangedItems } from './reuse-unchanged-items';
 
 function isAction<A extends AnyAction>(
   action: AnyAction,
@@ -64,7 +65,7 @@ const reducer: Reducer<DatabasesState, Action> = (
   if (isAction<DatabasesChangedAction>(action, DATABASES_CHANGED)) {
     return {
       ...state,
-      databases: action.databases,
+      databases: reuseUnchangedItems(state.databases, action.databases),
       databasesLoadingStatus: {
         status: action.status,
         error: action.error,

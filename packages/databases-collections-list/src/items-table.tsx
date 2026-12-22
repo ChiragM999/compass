@@ -1,4 +1,4 @@
-import React, { Fragment, useCallback, useMemo } from 'react';
+import React, { useCallback, useMemo } from 'react';
 import type {
   LeafyGreenTableCell,
   LGColumnDef,
@@ -58,13 +58,14 @@ export const createButtonStyles = css({
   whiteSpace: 'nowrap',
 });
 
-type ItemsTableProps<T> = {
+type ItemsTableProps<T extends Item> = {
   'data-testid'?: string;
   virtual?: boolean;
   onItemsInView?: (ids: string[]) => void;
   namespace?: string;
   itemType: 'collection' | 'database';
   columns: LGColumnDef<T>[];
+  rowComponent: React.ComponentType<ItemRowProps<T>>;
   items: T[];
   onItemClick: (id: string) => void;
   onDeleteItemClick?: (id: string) => void;
@@ -395,6 +396,62 @@ type RowItem<T> = {
   virtualRow?: LeafyGreenVirtualItem<T>;
 };
 
+type ItemRowProps<T extends Item> = RowItem<T> & {
+  dataTestId?: string;
+  columns: LGColumnDef<T>[];
+  onItemClick: (id: string) => void;
+};
+
+function ItemRow<T extends Item>({
+  dataTestId,
+  row,
+  virtualRow,
+  onItemClick,
+}: ItemRowProps<T>) {
+  // TanStack keeps the same row object when only the columns change, so the
+  // compiler would cache the cells on `row` and keep the old columns.
+  'use no memo';
+  return (
+    <Row
+      className={rowStyles}
+      data-testid={`${dataTestId}-row-${row.original.name ?? row.id}`}
+      row={row}
+      virtualRow={virtualRow}
+      onClick={() => onItemClick(row.original._id)}
+    >
+      {row.getVisibleCells().map((cell: LeafyGreenTableCell<T>) => {
+        const isActionsCell = cell.column.id === 'actions';
+        return (
+          <Cell
+            key={cell.id}
+            id={cell.id}
+            cell={cell}
+            className={cx({
+              [actionsCellClassName]: isActionsCell,
+              [actionsCellStyles]: isActionsCell,
+            })}
+          >
+            {flexRender(cell.column.columnDef.cell, cell.getContext())}
+          </Cell>
+        );
+      })}
+    </Row>
+  );
+}
+
+export function createMemoizedItemRow<T extends Item>() {
+  return React.memo(
+    ItemRow<T>,
+    (previous, next) =>
+      previous.row.original === next.row.original &&
+      previous.row.id === next.row.id &&
+      previous.virtualRow?.index === next.virtualRow?.index &&
+      previous.columns === next.columns &&
+      previous.onItemClick === next.onItemClick &&
+      previous.dataTestId === next.dataTestId
+  );
+}
+
 const ItemsTableInner = <T extends Item>({
   'data-testid': dataTestId,
   namespace,
@@ -407,6 +464,8 @@ const ItemsTableInner = <T extends Item>({
   renderLoadSampleDataBanner,
   tableContainerRef,
   table,
+  columns,
+  rowComponent: ItemRowComponent,
   rowItems,
 }: {
   'data-testid'?: string;
@@ -420,6 +479,8 @@ const ItemsTableInner = <T extends Item>({
   renderLoadSampleDataBanner?: () => React.ReactNode;
   tableContainerRef?: React.RefObject<HTMLDivElement>;
   table: LeafyGreenTable<T> | LeafyGreenVirtualTable<T>;
+  columns: LGColumnDef<T>[];
+  rowComponent: React.ComponentType<ItemRowProps<T>>;
   rowItems: RowItem<T>[];
 }): React.ReactElement => {
   return (
@@ -461,50 +522,20 @@ const ItemsTableInner = <T extends Item>({
             ))}
           </TableHead>
           <TableBody data-testid={`${dataTestId}-body`}>
-            {rowItems.map(({ row, virtualRow }) => {
-              const isExpandedContent = row.isExpandedContent ?? false;
-
-              return (
-                <Fragment key={row.id}>
-                  {!isExpandedContent && (
-                    <Row
-                      className={rowStyles}
-                      data-testid={`${dataTestId}-row-${
-                        (row.original as { name?: string }).name ?? row.id
-                      }`}
-                      row={row}
-                      virtualRow={virtualRow}
-                      onClick={() => onItemClick(row.original._id)}
-                    >
-                      {row
-                        .getVisibleCells()
-                        .map((cell: LeafyGreenTableCell<T>) => {
-                          const isActionsCell = cell.column.id === 'actions';
-
-                          return (
-                            // cell is required
-                            <Cell
-                              key={cell.id}
-                              id={cell.id}
-                              cell={cell}
-                              className={cx({
-                                [actionsCellClassName]: isActionsCell,
-                                [actionsCellStyles]: isActionsCell,
-                              })}
-                            >
-                              {flexRender(
-                                cell.column.columnDef.cell,
-                                cell.getContext()
-                              )}
-                            </Cell>
-                          );
-                        })}
-                    </Row>
-                  )}
-                  {isExpandedContent && <ExpandedContent row={row} />}
-                </Fragment>
-              );
-            })}
+            {rowItems.map(({ row, virtualRow }) =>
+              row.isExpandedContent ? (
+                <ExpandedContent key={row.id} row={row} />
+              ) : (
+                <ItemRowComponent
+                  key={row.id}
+                  dataTestId={dataTestId}
+                  row={row}
+                  virtualRow={virtualRow}
+                  columns={columns}
+                  onItemClick={onItemClick}
+                />
+              )
+            )}
           </TableBody>
         </Table>
       </WorkspaceContainer>
@@ -529,6 +560,7 @@ export const VirtualItemsTable = <T extends Item>({
   namespace,
   itemType,
   columns,
+  rowComponent,
   items,
   onItemsInView,
   onItemClick,
@@ -600,6 +632,8 @@ export const VirtualItemsTable = <T extends Item>({
       renderLoadSampleDataBanner={renderLoadSampleDataBanner}
       tableContainerRef={tableContainerRef}
       table={table}
+      columns={columnsWithActions}
+      rowComponent={rowComponent}
       rowItems={rowItems}
     ></ItemsTableInner>
   );
@@ -620,6 +654,7 @@ export const ItemsTable = <T extends Item>({
   namespace,
   itemType,
   columns,
+  rowComponent,
   items,
   onItemsInView,
   onItemClick,
@@ -664,6 +699,8 @@ export const ItemsTable = <T extends Item>({
       isRefreshing={isRefreshing}
       renderLoadSampleDataBanner={renderLoadSampleDataBanner}
       table={table}
+      columns={columnsWithActions}
+      rowComponent={rowComponent}
       rowItems={rowItems}
     ></ItemsTableInner>
   );

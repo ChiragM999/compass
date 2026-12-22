@@ -17,7 +17,11 @@ import {
   compactBytes,
   compactNumber,
 } from '@mongodb-js/compass-components';
-import { ItemsTable, VirtualItemsTable } from './items-table';
+import {
+  createMemoizedItemRow,
+  ItemsTable,
+  VirtualItemsTable,
+} from './items-table';
 
 const databaseNameWrapStyles = css({
   display: 'flex',
@@ -199,6 +203,8 @@ function databaseColumns({
   ];
 }
 
+const DatabaseRow = createMemoizedItemRow<DatabaseProps>();
+
 const DatabasesList: React.FunctionComponent<{
   databases: DatabaseProps[];
   onDatabaseClick: (id: string) => void;
@@ -234,6 +240,7 @@ const DatabasesList: React.FunctionComponent<{
       virtual={virtual}
       data-testid="databases-list"
       columns={columns}
+      rowComponent={DatabaseRow}
       items={databases}
       itemType="database"
       onItemClick={onDatabaseClick}

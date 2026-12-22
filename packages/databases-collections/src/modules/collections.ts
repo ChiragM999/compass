@@ -5,6 +5,7 @@ import type { Action, AnyAction, Reducer } from 'redux';
 import type { ThunkAction } from 'redux-thunk';
 import toNS from '@mongodb-js/mongodb-ns';
 import type { CollectionsThunkExtraArg } from '../stores/collections-store';
+import { reuseUnchangedItems } from './reuse-unchanged-items';
 
 function isAction<A extends Action>(
   action: Action,
@@ -85,7 +86,7 @@ const reducer: Reducer<CollectionsState, Action> = (
   if (isAction<CollectionsChangedAction>(action, COLLECTIONS_CHANGED)) {
     return {
       ...state,
-      collections: action.collections,
+      collections: reuseUnchangedItems(state.collections, action.collections),
       collectionsLoadingStatus:
         action.status === state.collectionsLoadingStatus.status
           ? state.collectionsLoadingStatus

@@ -19,7 +19,11 @@ import {
 } from '@mongodb-js/compass-components';
 import type { CollectionProps } from '@mongodb-js/mongodb-collection-model';
 import { usePreference } from '@mongodb-js/compass-preferences-model/provider';
-import { ItemsTable, VirtualItemsTable } from './items-table';
+import {
+  createMemoizedItemRow,
+  ItemsTable,
+  VirtualItemsTable,
+} from './items-table';
 
 type BadgeProp = {
   id: string;
@@ -477,6 +481,8 @@ function collectionColumns({
   ];
 }
 
+const CollectionRow = createMemoizedItemRow<CollectionProps>();
+
 const CollectionsList: React.FunctionComponent<{
   namespace: string;
   collections: CollectionProps[];
@@ -514,6 +520,7 @@ const CollectionsList: React.FunctionComponent<{
       data-testid="collections-list"
       namespace={namespace}
       columns={columns}
+      rowComponent={CollectionRow}
       items={collections}
       onItemsInView={onItemsInView}
       itemType="collection"
