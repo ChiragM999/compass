@@ -86,6 +86,23 @@ describe('Collections [Plugin]', function () {
     release.forEach((resolve) => resolve());
   });
 
+  it('asks again once for statistics that failed before the tab opened', async function () {
+    const database = mongodbInstance.databases.get('foo');
+    if (!database) throw new Error('No test database');
+    const collection = database.collections.add({
+      _id: 'foo.orders',
+      name: 'orders',
+      status: 'error',
+    });
+    const fetch = Sinon.stub(collection, 'fetch').resolves();
+    const stats = createStatsLoader(database, dataService);
+    stats.show(['foo.orders']);
+    await Promise.resolve();
+    stats.show([]);
+    stats.show(['foo.orders']);
+    expect(fetch).to.have.been.calledOnce;
+  });
+
   describe('with loaded collections', function () {
     before(() => {
       process.env.COMPASS_DISABLE_VIRTUAL_TABLE_RENDERING = 'true';

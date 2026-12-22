@@ -339,7 +339,8 @@ export const CompassSchemaPlugin = {
 function modal<P extends object>(
   useRegistry: () => AppRegistry,
   events: string[],
-  load: () => Promise<React.ComponentType<P>>
+  load: () => Promise<React.ComponentType<P>>,
+  pluginName?: string
 ) {
   const Modal = deferredComponent(async () => {
     const Plugin = await load();
@@ -367,7 +368,10 @@ function modal<P extends object>(
     useLayoutEffect(() => {
       const listeners = events.map((event) => {
         function open(...args: unknown[]) {
-          queue.current.push({ event, args });
+          // Kept by the registry of an unmounted tab, it still listens itself
+          if (!pluginName || !registry.getPlugin(`${pluginName}.Plugin`)) {
+            queue.current.push({ event, args });
+          }
           setRequested(true);
         }
         registry.on(event, open);
@@ -425,7 +429,8 @@ export const ExportToLanguageCollectionTabModal =
   modal<CollectionTabPluginMetadata>(
     useLocalAppRegistry,
     ['open-query-export-to-language', 'open-aggregation-export-to-language'],
-    loadExportToLanguagePlugin
+    loadExportToLanguagePlugin,
+    'ExportToLanguage'
   );
 
 function preloadOnFeatureIntent({ target }: Event) {
@@ -451,7 +456,8 @@ export const ExplainPlanCollectionTabModal = modal<CollectionTabPluginMetadata>(
   useLocalAppRegistry,
   ['open-explain-plan-modal'],
   async () =>
-    (await import('@mongodb-js/compass-explain-plan')).ExplainPlanModalPlugin
+    (await import('@mongodb-js/compass-explain-plan')).ExplainPlanModalPlugin,
+  'ExplainPlanModal'
 );
 
 const loadNamespaces = () =>

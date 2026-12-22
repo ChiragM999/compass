@@ -1,6 +1,12 @@
 import React, { useCallback, useEffect } from 'react';
 import { connect } from 'react-redux';
-import { css, ErrorBoundary, TabNavBar } from '@mongodb-js/compass-components';
+import {
+  Banner,
+  Button,
+  css,
+  ErrorBoundary,
+  TabNavBar,
+} from '@mongodb-js/compass-components';
 import toNS from '@mongodb-js/mongodb-ns';
 import { useLogger } from '@mongodb-js/compass-logging/provider';
 import type { CollectionMetadata } from '@mongodb-js/mongodb-collection-model';
@@ -11,7 +17,10 @@ import {
   useConnectionInfoRef,
   useConnectionSupports,
 } from '@mongodb-js/compass-connections/provider';
-import { usePreference } from '@mongodb-js/compass-preferences-model/provider';
+import {
+  ReadOnlyWorkspaceContext,
+  usePreference,
+} from '@mongodb-js/compass-preferences-model/provider';
 import { useApplicationMenu } from '@mongodb-js/compass-electron-menu';
 import {
   useGlobalAppRegistry,
@@ -20,7 +29,11 @@ import {
 import { useIsActiveWorkspaceTab } from '@mongodb-js/compass-workspaces/provider';
 import { useSyncAssistantGlobalState } from '@mongodb-js/compass-assistant';
 import type { CollectionTabOptions } from '../stores/collection-tab';
-import { type CollectionState, selectTab } from '../modules/collection-tab';
+import {
+  type CollectionState,
+  collectionMetadataActivationKey,
+  selectTab,
+} from '../modules/collection-tab';
 import { isMockDataGeneratorEligible as isMockDataGeneratorEligiblePredicate } from '../mock-data-generator-eligibility';
 import {
   useCollectionQueryBar,
@@ -28,6 +41,7 @@ import {
   useCollectionSubTabs,
 } from './collection-tab-provider';
 import CollectionHeader from './collection-header';
+import { KeptSubtab, useOnSubtabFailed } from './kept-subtab';
 
 type CollectionSubtabTrackingId =
   Lowercase<CollectionSubtab> extends infer U
@@ -35,6 +49,9 @@ type CollectionSubtabTrackingId =
       ? ReplaceSpacesWithUnderscores<U>
       : never
     : never;
+
+// Switching between these two is common, and rebuilding them is slow
+const KEPT_SUBTABS: readonly CollectionSubtab[] = ['Documents', 'Aggregations'];
 
 type ReplaceSpacesWithUnderscores<S extends string> =
   S extends `${infer Head} ${infer Tail}`
@@ -89,6 +106,7 @@ const collectionModalContainerStyles = css({
 // Props from redux
 type ConnectionTabConnectedProps = {
   collectionMetadata: CollectionMetadata;
+  pendingMetadata?: CollectionMetadata;
   onTabClick: (tab: CollectionSubtab) => void;
 };
 
@@ -99,6 +117,10 @@ type ConnectionTabExpectedProps = {
    * Initial query to be set in the query bar
    */
   initialQuery?: unknown;
+  /**
+   * Run the initial query for the first page, instead of only filling it in
+   */
+  applyInitialQuery?: boolean;
   /**
    * Initial saved sggregation (stored on disk) to apply to the agg builder
    */
@@ -132,6 +154,7 @@ function WithErrorBoundary({
   type: 'content' | 'header' | 'drawer';
 }) {
   const { log, mongoLogId } = useLogger('COMPASS-COLLECTION-TAB-UI');
+  const onSubtabFailed = useOnSubtabFailed();
   return (
     <ErrorBoundary
       key={name}
@@ -142,6 +165,7 @@ function WithErrorBoundary({
           'Rendering collection tab failed',
           { name, type, error: error.stack, errorInfo }
         );
+        onSubtabFailed();
       }}
     >
       {children}
@@ -149,7 +173,12 @@ function WithErrorBoundary({
   );
 }
 
-function useCollectionTabs(props: CollectionMetadata) {
+const globalWritesFieldsStyles = css({ display: 'contents' });
+
+function useCollectionTabs(
+  props: CollectionMetadata,
+  isPendingReadonly: boolean
+) {
   const pluginTabs = useCollectionSubTabs();
   const connectionInfo = useConnectionInfo();
   const isGlobalWritesEnabled = usePreference('enableGlobalWrites');
@@ -178,15 +207,29 @@ function useCollectionTabs(props: CollectionMetadata) {
         // `pluginTabs` never change in runtime so it's safe to call the hook here
         // eslint-disable-next-line react-hooks/rules-of-hooks
         Provider.useActivate?.(props);
+        const keepMounted = KEPT_SUBTABS.includes(name);
+        const pluginContent = (
+          <WithErrorBoundary name={name} type="content">
+            <Provider {...props}>
+              <Content {...props} />
+            </Provider>
+          </WithErrorBoundary>
+        );
+        const content =
+          name === 'GlobalWrites' ? (
+            <fieldset
+              className={globalWritesFieldsStyles}
+              disabled={isPendingReadonly}
+            >
+              {pluginContent}
+            </fieldset>
+          ) : (
+            pluginContent
+          );
         return {
           name,
-          content: (
-            <WithErrorBoundary name={name} type="content">
-              <Provider {...props}>
-                <Content {...props} />
-              </Provider>
-            </WithErrorBoundary>
-          ),
+          keepMounted,
+          content: keepMounted ? <KeptSubtab>{content}</KeptSubtab> : content,
           title: (
             <Provider {...props}>
               <Header />
@@ -212,8 +255,10 @@ const CollectionTabWithMetadata: React.FunctionComponent<
   initialPipeline,
   initialPipelineText,
   initialQuery,
+  applyInitialQuery,
   editViewName,
   collectionMetadata,
+  pendingMetadata,
   subTab: currentTab,
   onTabClick,
 }) => {
@@ -235,6 +280,10 @@ const CollectionTabWithMetadata: React.FunctionComponent<
     }
   }, [currentTab, track, connectionInfoRef]);
   const pluginModals = useCollectionScopedModals();
+  const localAppRegistry = useLocalAppRegistry();
+  const markInteracted = useCallback(() => {
+    localAppRegistry.emit('collection-tab-interacted');
+  }, [localAppRegistry]);
 
   const compact = usePreference('compactDocuments');
   const isMockDataGeneratorEligible =
@@ -247,20 +296,49 @@ const CollectionTabWithMetadata: React.FunctionComponent<
     pipeline: initialPipeline,
     pipelineText: initialPipelineText,
     query: initialQuery,
+    applyQuery: applyInitialQuery,
     editViewName: editViewName,
     subTab: currentTab,
     isMockDataGeneratorEligible,
   };
 
-  const tabs = useCollectionTabs(pluginProps);
+  const tabs = useCollectionTabs(
+    pluginProps,
+    pendingMetadata?.isReadonly === true
+  );
   const activeTabIndex = tabs.findIndex((tab) => tab.name === currentTab);
 
   useSyncAssistantGlobalState('activeCollectionMetadata', collectionMetadata);
   useSyncAssistantGlobalState('activeCollectionSubTab', currentTab);
 
   return (
-    <div className={collectionStyles} data-testid="collection">
+    // Capture before an editor handles the event or a pending metadata reply
+    // can rebuild its store.
+    // eslint-disable-next-line jsx-a11y/no-static-element-interactions
+    <div
+      className={collectionStyles}
+      data-testid="collection"
+      onClickCapture={markInteracted}
+      onInputCapture={markInteracted}
+      onKeyDownCapture={markInteracted}
+      onPointerDownCapture={markInteracted}
+    >
       <div className={collectionContainerStyles}>
+        {pendingMetadata && (
+          <Banner variant="warning">
+            {pendingMetadata.isReadonly
+              ? 'This collection is now read-only.'
+              : 'The collection type changed.'}{' '}
+            <Button
+              size="small"
+              onClick={() =>
+                localAppRegistry.emit('reload-changed-collection-tab')
+              }
+            >
+              Reload tab
+            </Button>
+          </Banner>
+        )}
         <CollectionHeader
           compact={compact}
           editViewName={editViewName}
@@ -390,19 +468,27 @@ const CollectionTab = ({
     pipeline: props.initialPipeline,
     pipelineText: props.initialPipelineText,
     query: props.initialQuery,
+    applyQuery: props.applyInitialQuery,
     editViewName: props.editViewName,
   };
 
   return (
     // This component is not created in render, just accessed from context
     // eslint-disable-next-line react-hooks/static-components
-    <QueryBarPlugin {...pluginProps}>
-      <CollectionTabApplicationMenu collectionMetadata={collectionMetadata} />
-      <CollectionTabWithMetadata
-        collectionMetadata={collectionMetadata}
-        {...props}
-      ></CollectionTabWithMetadata>
-    </QueryBarPlugin>
+    <ReadOnlyWorkspaceContext.Provider
+      value={props.pendingMetadata?.isReadonly === true}
+    >
+      <QueryBarPlugin
+        key={collectionMetadataActivationKey(collectionMetadata)}
+        {...pluginProps}
+      >
+        <CollectionTabApplicationMenu collectionMetadata={collectionMetadata} />
+        <CollectionTabWithMetadata
+          collectionMetadata={collectionMetadata}
+          {...props}
+        ></CollectionTabWithMetadata>
+      </QueryBarPlugin>
+    </ReadOnlyWorkspaceContext.Provider>
   );
 };
 
@@ -411,6 +497,7 @@ const ConnectedCollectionTab = connect(
     return {
       namespace: state.namespace,
       collectionMetadata: state.metadata,
+      pendingMetadata: state.pendingMetadata,
     };
   },
   {

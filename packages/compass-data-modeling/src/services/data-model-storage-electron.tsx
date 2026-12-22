@@ -1,6 +1,11 @@
 import React from 'react';
 import { FileUserData } from '@mongodb-js/compass-user-data';
+import {
+  CollectionLinkProvider,
+  CollectionLinkService,
+} from '@mongodb-js/compass-components';
 import { DataModelStorageServiceProvider } from '../provider';
+import type { createCollectionLinkFileStorage } from './collection-link-storage';
 import type {
   DataModelStorage,
   MongoDBDataModelDescription,
@@ -31,10 +36,16 @@ class DataModelStorageElectron implements DataModelStorage {
   }
 
   async save(description: MongoDBDataModelDescription) {
-    return (await this.getUserData()).write(description.id, description);
+    const saved = await (
+      await this.getUserData()
+    ).write(description.id, description);
+    if (saved) refreshLinks();
+    return saved;
   }
   async delete(id: MongoDBDataModelDescription['id']) {
-    return (await this.getUserData()).delete(id);
+    const deleted = await (await this.getUserData()).delete(id);
+    if (deleted) refreshLinks();
+    return deleted;
   }
   async loadAll(): Promise<MongoDBDataModelDescription[]> {
     try {
@@ -55,13 +66,45 @@ class DataModelStorageElectron implements DataModelStorage {
 }
 
 const storage = new DataModelStorageElectron();
+// Loaded with the first document: it needs zod, which would slow the start
+const loadLinkStorage = async () => {
+  const { createCollectionLinkFileStorage, getDiagramCollectionLinks } =
+    await import('./collection-link-storage.js');
+  linkFiles ??= createCollectionLinkFileStorage();
+  return { files: linkFiles, getDiagramCollectionLinks };
+};
+let linkFiles: ReturnType<typeof createCollectionLinkFileStorage> | undefined;
+let linksRead = false;
+const links = new CollectionLinkService(
+  async () => {
+    linksRead = true;
+    const { files, getDiagramCollectionLinks } = await loadLinkStorage();
+    const [remembered, fileLinks, diagrams] = await Promise.all([
+      files.readChoices(),
+      files.readFiles(),
+      storage.loadAll().then(getDiagramCollectionLinks),
+    ]);
+    return { remembered, files: fileLinks, diagrams };
+  },
+  async (choices) => (await loadLinkStorage()).files.writeChoices(choices)
+);
+
+// A diagram is saved after every edit
+let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+function refreshLinks() {
+  if (!linksRead) return;
+  clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(() => {
+    void links.reload().catch(() => undefined);
+  }, 1000);
+}
 
 export const DataModelStorageServiceProviderElectron: React.FunctionComponent<{
   children?: React.ReactNode;
 }> = ({ children }) => {
   return (
     <DataModelStorageServiceProvider storage={storage}>
-      {children}
+      <CollectionLinkProvider value={links}>{children}</CollectionLinkProvider>
     </DataModelStorageServiceProvider>
   );
 };

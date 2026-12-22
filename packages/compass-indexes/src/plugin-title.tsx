@@ -1,26 +1,19 @@
 import React, { useMemo } from 'react';
 import { connect } from 'react-redux';
 import {
-  Badge,
   css,
+  CollectionStatsBadge,
   spacing,
-  Tooltip,
   compactBytes,
   compactNumber,
 } from '@mongodb-js/compass-components';
+import { useIsVisibleWorkspaceTab } from '@mongodb-js/compass-workspaces/provider';
 import { usePreference } from '@mongodb-js/compass-preferences-model/provider';
 import type { RootState } from './modules';
 
 const containerStyles = css({
   display: 'flex',
   gap: spacing[200],
-});
-
-const tooltipContentStyles = css({
-  listStyleType: 'none',
-  padding: 0,
-  margin: 0,
-  textAlign: 'left',
 });
 
 const INVALID = 'N/A';
@@ -32,11 +25,11 @@ const avg = (size: number, count: number) => {
   return size / count;
 };
 
-const isNumber = (val: any): val is number => {
+const isNumber = (val: unknown): val is number => {
   return typeof val === 'number' && !isNaN(val);
 };
 
-const format = (value: any, formatType: 'number' | 'bytes' = 'number') => {
+const format = (value: unknown, formatType: 'number' | 'bytes' = 'number') => {
   if (!isNumber(value)) {
     return INVALID;
   }
@@ -44,45 +37,6 @@ const format = (value: any, formatType: 'number' | 'bytes' = 'number') => {
   return formatType === 'bytes'
     ? compactBytes(value, true, decimals)
     : compactNumber(value);
-};
-
-type CollectionStatsProps = {
-  text: string;
-  details: string[];
-};
-const CollectionStats: React.FunctionComponent<CollectionStatsProps> = ({
-  text,
-  details,
-}) => {
-  return (
-    <div data-testid="collection-stats">
-      <Tooltip
-        data-testid="collection-stats-tooltip"
-        align="bottom"
-        justify="middle"
-        trigger={
-          // eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions
-          <span
-            onClick={() => {
-              // We use these stats in the Collection Tab, and LG does not
-              // bubble up the click event to the parent component, so we
-              // add noop onClick and let it bubble up.
-            }}
-          >
-            <Badge>{text}</Badge>
-          </span>
-        }
-      >
-        <ol className={tooltipContentStyles}>
-          {details.map((detail, i) => (
-            <li data-testid={`tooltip-detail-${i}`} key={`tooltip-detail-${i}`}>
-              {detail}
-            </li>
-          ))}
-        </ol>
-      </Tooltip>
-    </div>
-  );
 };
 
 const TabTitle = ({
@@ -100,6 +54,12 @@ const TabTitle = ({
   }, [collectionStats]);
 
   const enableDbAndCollStats = usePreference('enableDbAndCollStats');
+  const isVisible = useIsVisibleWorkspaceTab();
+  const status = collectionStats?.status;
+  const loading =
+    isVisible &&
+    indexCount === INVALID &&
+    (status === 'fetching' || status === 'refreshing');
 
   const details = [
     `Indexes: ${indexCount}`,
@@ -111,7 +71,12 @@ const TabTitle = ({
     <div data-testid="indexes-tab-title" className={containerStyles}>
       Indexes
       {enableDbAndCollStats && (
-        <CollectionStats text={indexCount} details={details} />
+        <CollectionStatsBadge
+          text={indexCount}
+          details={details}
+          loading={loading}
+          loadingLabel="Loading index statistics"
+        />
       )}
     </div>
   );

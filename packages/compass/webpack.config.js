@@ -1139,6 +1139,11 @@ export { cachedMurmur2 as default };`,
           },
           {
             include: path.resolve(__dirname, '../compass-data-modeling/src'),
+            // Loaded at startup, which must not load the diagram library
+            exclude: path.resolve(
+              __dirname,
+              '../compass-data-modeling/src/services/data-model-storage-electron.tsx'
+            ),
             resolve: {
               alias: {
                 '@mongodb-js/compass-components$': path.resolve(

@@ -2,6 +2,7 @@ import React, { useLayoutEffect, useRef } from 'react';
 import { css, cx } from '@leafygreen-ui/emotion';
 import { spacing } from '@leafygreen-ui/tokens';
 import { Body, Modal as LeafyGreenModal } from '../leafygreen';
+import { useIsHiddenContent } from '../../hooks/use-hidden-content';
 import { withStackedComponentStyles } from '../../hooks/use-stacked-component';
 
 const styles = css({
@@ -33,6 +34,7 @@ function UnwrappedModal({
   className,
   children,
   fullScreen = false,
+  open = false,
   ...props
 }: Omit<
   React.ComponentPropsWithoutRef<typeof LeafyGreenModal>,
@@ -40,6 +42,8 @@ function UnwrappedModal({
 > & {
   fullScreen?: boolean;
 }): React.ReactElement {
+  const isHidden = useIsHiddenContent();
+  const isOpen = open && !isHidden;
   const dialogRef = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
     const dialog = dialogRef.current;
@@ -59,17 +63,16 @@ function UnwrappedModal({
     }
 
     const restoreIfClosed = () => {
-      queueMicrotask(() => {
-        if (!dialog.open && suspendedCaret) {
-          restoreCaret();
-        }
-      });
+      if (!dialog.open && suspendedCaret) {
+        restoreCaret();
+      }
     };
     const onBeforeToggle = (event: ToggleEvent) => {
       if (event.newState === 'closed') {
-        restoreIfClosed();
+        queueMicrotask(restoreIfClosed);
         return;
       }
+      restoreIfClosed();
       if (
         event.defaultPrevented ||
         suspendedCaret ||
@@ -99,12 +102,14 @@ function UnwrappedModal({
       // Preserve an incidental, collapsed position while the dialog has focus.
       suspendedCaret = range;
       selection.removeAllRanges();
-      restoreIfClosed();
+      queueMicrotask(restoreIfClosed);
     };
 
     dialog.addEventListener('beforetoggle', onBeforeToggle);
+    dialog.addEventListener('close', restoreIfClosed);
     return () => {
       dialog.removeEventListener('beforetoggle', onBeforeToggle);
+      dialog.removeEventListener('close', restoreIfClosed);
       if (suspendedCaret) {
         queueMicrotask(restoreCaret);
       }
@@ -117,13 +122,14 @@ function UnwrappedModal({
       className={cx(
         styles,
         {
-          [fullScreenStyles]: fullScreen && props.open,
+          [fullScreenStyles]: fullScreen && isOpen,
         },
         className
       )}
       /* For now, we're defaulting to not auto-focus the first focusable element */
       initialFocus={null}
       {...props}
+      open={isOpen}
     >
       <Body as="div">{children}</Body>
     </LeafyGreenModal>

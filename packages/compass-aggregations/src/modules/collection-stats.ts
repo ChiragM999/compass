@@ -5,28 +5,31 @@ import { isAction } from '../utils/is-action';
 export type CollectionStats = {
   document_count?: number;
   pipeline?: unknown[];
+  status?: Collection['status'];
 };
 
 export const INITIAL_STATE: CollectionStats = {
   document_count: undefined,
   pipeline: undefined,
+  status: undefined,
 };
 
 export function pickCollectionStats(collection: Collection): CollectionStats {
-  const { document_count, pipeline } = collection.toJSON();
+  const { document_count, pipeline, status } = collection.toJSON();
   return {
     document_count,
     pipeline,
+    status,
   };
 }
 
 const CollectionStatsActions = {
-  CollectionStatsFetched:
-    'compass-aggregations/collection-stats/CollectionStatsFetched',
+  CollectionStatsChanged:
+    'compass-aggregations/collection-stats/CollectionStatsChanged',
 } as const;
 
-interface CollectionStatsFetchedAction {
-  type: typeof CollectionStatsActions.CollectionStatsFetched;
+interface CollectionStatsChangedAction {
+  type: typeof CollectionStatsActions.CollectionStatsChanged;
   collection: Collection;
 }
 
@@ -35,9 +38,9 @@ const reducer: Reducer<CollectionStats, Action> = (
   action
 ) => {
   if (
-    isAction<CollectionStatsFetchedAction>(
+    isAction<CollectionStatsChangedAction>(
       action,
-      CollectionStatsActions.CollectionStatsFetched
+      CollectionStatsActions.CollectionStatsChanged
     )
   ) {
     return {
@@ -47,10 +50,10 @@ const reducer: Reducer<CollectionStats, Action> = (
   return state;
 };
 
-export const collectionStatsFetched = (
+export const collectionStatsChanged = (
   collection: Collection
-): CollectionStatsFetchedAction => {
-  return { type: CollectionStatsActions.CollectionStatsFetched, collection };
+): CollectionStatsChangedAction => {
+  return { type: CollectionStatsActions.CollectionStatsChanged, collection };
 };
 
 export default reducer;

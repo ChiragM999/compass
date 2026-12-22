@@ -1,6 +1,8 @@
 import React from 'react';
 import { render, screen } from '@mongodb-js/testing-library-compass';
 import { expect } from 'chai';
+import sinon from 'sinon';
+import { HiddenContentContext } from '../../hooks/use-hidden-content';
 
 import { Modal } from './modal';
 
@@ -74,6 +76,78 @@ describe('Modal Component', function () {
 
     expect(selection.anchorNode).to.equal(text);
     expect(selection.anchorOffset).to.equal(2);
+  });
+
+  it('restores the caret once when hidden and suspends it again on return', async () => {
+    function TestModal({ hidden, open }: { hidden: boolean; open: boolean }) {
+      return (
+        <>
+          <p>Outside text</p>
+          <button type="button">Open dialog</button>
+          <HiddenContentContext.Provider value={hidden}>
+            <Modal data-testid="modal" open={open}>
+              Dialog contents
+            </Modal>
+          </HiddenContentContext.Provider>
+        </>
+      );
+    }
+
+    const { rerender } = render(<TestModal hidden={false} open={false} />);
+    const opener = screen.getByRole('button', { name: 'Open dialog' });
+    opener.focus();
+    const text = screen.getByText('Outside text').firstChild;
+    const selection = window.getSelection();
+    const dialog = screen.getByTestId('modal');
+    if (!text || !selection || !(dialog instanceof HTMLDialogElement)) {
+      throw new Error('Expected a selection, text node and dialog');
+    }
+    selection.collapse(text, 2);
+
+    const beforeToggle = (newState: 'open' | 'closed') =>
+      dialog.dispatchEvent(
+        Object.assign(new Event('beforetoggle'), { newState })
+      );
+    const showModal = dialog.showModal.bind(dialog);
+    const close = dialog.close.bind(dialog);
+    const sandbox = sinon.createSandbox();
+    const restore = sandbox.spy(selection, 'addRange');
+    sandbox.stub(dialog, 'showModal').callsFake(() => {
+      beforeToggle('open');
+      showModal();
+    });
+    sandbox.stub(dialog, 'close').callsFake(() => {
+      beforeToggle('closed');
+      close();
+    });
+
+    try {
+      rerender(<TestModal hidden={false} open />);
+      expect(dialog).to.be.open;
+      expect(selection.rangeCount).to.equal(0);
+
+      rerender(<TestModal hidden open />);
+      expect(dialog).to.be.closed;
+      await Promise.resolve();
+      dialog.dispatchEvent(new Event('close'));
+      expect(restore).to.have.been.calledOnce;
+      expect(selection.anchorNode).to.equal(text);
+      expect(selection.anchorOffset).to.equal(2);
+
+      opener.focus();
+      rerender(<TestModal hidden={false} open />);
+      expect(dialog).to.be.open;
+      expect(selection.rangeCount).to.equal(0);
+      // The browser can run the beforetoggle microtask before updating open.
+      beforeToggle('closed');
+      await Promise.resolve();
+      expect(selection.rangeCount).to.equal(0);
+      close();
+      dialog.dispatchEvent(new Event('close'));
+      expect(restore).to.have.been.calledTwice;
+    } finally {
+      sandbox.restore();
+    }
   });
 
   it('preserves a text range and a caret in an editor', () => {

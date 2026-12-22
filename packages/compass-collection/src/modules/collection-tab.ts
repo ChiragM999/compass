@@ -125,6 +125,7 @@ export type CollectionState = {
   workspaceTabId: string;
   namespace: string;
   metadata: CollectionMetadata | null;
+  pendingMetadata?: CollectionMetadata;
   editViewName?: string;
   schemaAnalysis: SchemaAnalysisState;
   mockDataGenerator: {
@@ -163,6 +164,7 @@ export const CollectionActions = {
 interface CollectionMetadataFetchedAction {
   type: typeof CollectionActions.CollectionMetadataFetched;
   metadata: CollectionMetadata;
+  deferred: boolean;
 }
 
 interface SchemaAnalysisResetAction {
@@ -258,10 +260,9 @@ const reducer: Reducer<CollectionState, Action> = (
       CollectionActions.CollectionMetadataFetched
     )
   ) {
-    return {
-      ...state,
-      metadata: action.metadata,
-    };
+    return action.deferred
+      ? { ...state, pendingMetadata: action.metadata }
+      : { ...state, metadata: action.metadata, pendingMetadata: undefined };
   }
 
   if (
@@ -533,10 +534,25 @@ const reducer: Reducer<CollectionState, Action> = (
   return state;
 };
 
+export function collectionMetadataActivationKey(metadata: CollectionMetadata) {
+  return JSON.stringify([
+    metadata.isReadonly,
+    metadata.isTimeSeries,
+    metadata.isClustered,
+    metadata.isFLE,
+    metadata.sourceName,
+  ]);
+}
+
 export const collectionMetadataFetched = (
-  metadata: CollectionMetadata
+  metadata: CollectionMetadata,
+  deferred = false
 ): CollectionMetadataFetchedAction => {
-  return { type: CollectionActions.CollectionMetadataFetched, metadata };
+  return {
+    type: CollectionActions.CollectionMetadataFetched,
+    metadata,
+    deferred,
+  };
 };
 
 export const mockDataGeneratorModalOpened =
@@ -1026,6 +1042,10 @@ export type CollectionTabPluginMetadata = CollectionMetadata & {
    * Initial query for the query bar
    */
   query?: unknown;
+  /**
+   * Run the initial query for the first page, instead of only filling it in
+   */
+  applyQuery?: boolean;
   /**
    * Stored pipeline metadata. Can be provided to preload stored pipeline
    * right when the plugin is initialized

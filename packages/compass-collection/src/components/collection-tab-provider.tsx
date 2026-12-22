@@ -17,13 +17,15 @@ export interface CollectionTabPlugin {
 type CollectionTabComponentsProviderValue = {
   tabs: CollectionTabPlugin[];
   modals: CollectionTabPlugin['content'][];
-  queryBar: CollectionTabPlugin['content'];
+  queryBar: React.FunctionComponent<
+    React.PropsWithChildren<CollectionTabPluginMetadata>
+  >;
 };
 
 const defaultComponents: CollectionTabComponentsProviderValue = {
   tabs: [],
   modals: [],
-  queryBar: (() => null) as any,
+  queryBar: () => null,
 };
 
 const CollectionTabComponentsContext =

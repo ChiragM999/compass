@@ -26,7 +26,12 @@ export function createStatsLoader(
   const running = new Set<string>();
   let visible: string[] = [];
   let pending: string[] = [];
-  const stale = new Set<string>();
+  // Failed statistics are asked again once for each time the tab opens
+  const stale = new Set(
+    database.collections
+      .filter(({ status }) => status === 'error')
+      .map(({ _id }) => _id)
+  );
   function drain() {
     while (pending.length && running.size < 4) {
       const id = pending.pop();

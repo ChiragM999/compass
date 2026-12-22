@@ -104,10 +104,14 @@ interface Collection extends CollectionProps {
   }): Promise<void>;
   fetchMetadata(opts: {
     dataService: CollectionDataService;
+    onCachedMetadata?: (metadata: CollectionMetadata) => void;
   }): Promise<CollectionMetadata>;
-  on(evt: string, fn: (...args: any) => void);
-  off(evt: string, fn: (...args: any) => void);
-  removeListener(evt: string, fn: (...args: any) => void);
+  on<Args extends unknown[]>(evt: string, fn: (...args: Args) => void): this;
+  off<Args extends unknown[]>(evt: string, fn: (...args: Args) => void): this;
+  removeListener<Args extends unknown[]>(
+    evt: string,
+    fn: (...args: Args) => void
+  ): this;
   toJSON(opts?: { derived: boolean }): CollectionProps;
   previousAttributes(): CollectionProps;
   set(val: Partial<CollectionProps>): this;

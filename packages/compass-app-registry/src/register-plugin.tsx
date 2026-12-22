@@ -1,6 +1,6 @@
 import React, { useContext, useRef, useState } from 'react';
 import type { Store as RefluxStore } from 'reflux';
-import { Provider as ReduxStoreProvider } from 'react-redux';
+import { Provider as ReduxStoreProvider, shallowEqual } from 'react-redux';
 import type { Plugin, RefluxActions } from './app-registry';
 import { AppRegistry, isReduxStore } from './app-registry';
 import {
@@ -108,14 +108,20 @@ function LegacyRefluxProvider({
   children: React.ReactElement;
 }) {
   const storeRef = useRef(store);
-  const [state, setState] = useState(() => {
-    return store.state;
-  });
+  const [state, setState] = useState<Record<string, unknown>>(() => ({
+    ...store.state,
+  }));
 
   React.useEffect(() => {
     const unsubscribe = storeRef.current.listen?.(
-      (updatedState: Readonly<any>) => setState({ ...updatedState }),
+      (updatedState: Readonly<Record<string, unknown>>) =>
+        setState({ ...updatedState }),
       null
+    );
+    // The initial render may have missed an update before we subscribed.
+    const latestState = { ...storeRef.current.state };
+    setState((previous) =>
+      shallowEqual(previous, latestState) ? previous : latestState
     );
     return () => unsubscribe?.();
   }, []);

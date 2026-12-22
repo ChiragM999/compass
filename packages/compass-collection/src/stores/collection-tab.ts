@@ -4,11 +4,20 @@ import type {
   connectionInfoRefLocator,
 } from '@mongodb-js/compass-connections/provider';
 import { createStore, applyMiddleware } from 'redux';
+import { shallowEqual } from 'react-redux';
+import {
+  closeToast,
+  openToast,
+  showConfirmation,
+} from '@mongodb-js/compass-components';
 
 import thunk from 'redux-thunk';
 
 import type { Collection } from '@mongodb-js/compass-app-stores/provider';
-import type { ActivateHelpers } from '@mongodb-js/compass-app-registry';
+import type {
+  ActivateHelpers,
+  CompassPlugin,
+} from '@mongodb-js/compass-app-registry';
 import type { workspacesServiceLocator } from '@mongodb-js/compass-workspaces/provider';
 import type {
   ExperimentationServices,
@@ -23,6 +32,7 @@ import { DEFAULT_DOCUMENT_COUNT } from '../components/mock-data-generator-modal/
 import { MockDataGeneratorSteps } from '../components/mock-data-generator-modal/types';
 import reducer, {
   selectTab,
+  collectionMetadataActivationKey,
   collectionMetadataFetched,
   cancelSchemaAnalysis,
   openMockDataGeneratorModal,
@@ -103,7 +113,7 @@ export type CollectionTabServices = {
 export function activatePlugin(
   { namespace, editViewName, tabId }: CollectionTabOptions,
   services: CollectionTabServices & { globalAppRegistry: AppRegistry },
-  { on, cleanup, addCleanup }: ActivateHelpers
+  { on, cleanup, addCleanup, signal }: ActivateHelpers
 ): {
   store: ReturnType<typeof createStore>;
   deactivate: () => void;
@@ -221,13 +231,123 @@ export function activatePlugin(
     }
   }
 
+  let hasInteracted = false;
+  const metadataToastId = `collection-type-changed-${tabId}`;
+  const markInteracted = () => {
+    hasInteracted = true;
+  };
+  localAppRegistry.once('collection-tab-interacted', markInteracted);
+  const stopTrackingInteraction = () => {
+    localAppRegistry.removeListener(
+      'collection-tab-interacted',
+      markInteracted
+    );
+  };
+  addCleanup(stopTrackingInteraction);
+
+  on(
+    localAppRegistry,
+    'get-collection-write-blocked',
+    (respond: (blocked: boolean) => void) => {
+      const { metadata, pendingMetadata } = store.getState();
+      respond(!!(metadata?.isReadonly || pendingMetadata?.isReadonly));
+    }
+  );
+
+  let pluginsBeforeOpen: Set<CompassPlugin> | undefined;
   void collectionModel
-    .fetchMetadata({ dataService })
+    .fetchMetadata({
+      dataService,
+      onCachedMetadata: editViewName
+        ? undefined
+        : (metadata) => {
+            pluginsBeforeOpen = new Set(
+              Object.values(localAppRegistry.plugins)
+            );
+            store.dispatch(collectionMetadataFetched(metadata));
+          },
+    })
     .then((metadata) => {
+      stopTrackingInteraction();
       if (!isActive) return;
+      const previous = store.getState().metadata;
+      if (shallowEqual(previous, metadata)) return;
+
+      if (
+        pluginsBeforeOpen &&
+        previous &&
+        collectionMetadataActivationKey(previous) !==
+          collectionMetadataActivationKey(metadata)
+      ) {
+        const existingPlugins = pluginsBeforeOpen;
+        const reload = () => {
+          // The child stores capture these flags at activation.
+          for (const [name, plugin] of Object.entries(
+            localAppRegistry.plugins
+          )) {
+            if (plugin.store === store || existingPlugins.has(plugin)) {
+              continue;
+            }
+            plugin.deactivate?.();
+            localAppRegistry.deregisterPlugin(name);
+          }
+          store.dispatch(collectionMetadataFetched(metadata));
+        };
+        if (hasInteracted) {
+          store.dispatch(collectionMetadataFetched(metadata, true));
+          let confirming = false;
+          on(localAppRegistry, 'reload-changed-collection-tab', () => {
+            if (confirming || store.getState().pendingMetadata !== metadata)
+              return;
+            confirming = true;
+            void showConfirmation({
+              title: 'Reload this collection tab?',
+              description: 'Unsaved changes in this tab will be lost.',
+              buttonText: 'Reload tab',
+              variant: 'danger',
+              signal,
+            })
+              .then((confirmed) => {
+                if (
+                  confirmed &&
+                  isActive &&
+                  store.getState().pendingMetadata === metadata
+                ) {
+                  closeToast(metadataToastId);
+                  reload();
+                }
+              })
+              .catch((error) => {
+                if (isActive) {
+                  logger.debug('Failed to reload collection tab', {
+                    namespace,
+                    error,
+                  });
+                }
+              })
+              .finally(() => {
+                confirming = false;
+              });
+          });
+          openToast(metadataToastId, {
+            title: 'Collection changed',
+            variant: 'warning',
+            description: 'Reload the tab to use the updated collection type.',
+          });
+          return;
+        }
+        reload();
+        openToast(metadataToastId, {
+          title: 'Collection changed. This tab was reset.',
+          variant: 'warning',
+          timeout: 5_000,
+        });
+        return;
+      }
       store.dispatch(collectionMetadataFetched(metadata));
     })
     .catch((error) => {
+      stopTrackingInteraction();
       logger.debug('Failed to fetch collection metadata', { namespace, error });
     });
 
@@ -252,6 +372,7 @@ export function activatePlugin(
 
   addCleanup(() => {
     isActive = false;
+    closeToast(metadataToastId);
     store.dispatch(cancelSchemaAnalysis());
     store.dispatch(mockDataGeneratorModalClosed());
   });

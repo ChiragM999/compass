@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import React, { StrictMode, createContext, useContext } from 'react';
-import { render, waitFor } from '@mongodb-js/testing-library-compass';
+import { render, screen, waitFor } from '@mongodb-js/testing-library-compass';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import { createStore } from 'redux';
@@ -63,6 +63,63 @@ describe('registerCompassPlugin', function () {
       foo: 'bar',
     });
   });
+
+  for (const updateBeforeSubscription of [true, false]) {
+    it(
+      updateBeforeSubscription
+        ? 'reads a Reflux update published before subscribing'
+        : 'does not render twice when the Reflux state is unchanged',
+      function () {
+        type State = { status: string };
+        const listeners = new Set<(state: State) => void>();
+        const store = {
+          state: { status: 'fetching' },
+          listen(listener: (state: State) => void) {
+            listeners.add(listener);
+            return () => listeners.delete(listener);
+          },
+        };
+        const renderStatus = sinon.spy();
+        const Plugin = registerCompassPlugin({
+          name: 'RefluxStatus',
+          component({ status }: Partial<State>) {
+            renderStatus(status);
+            return <p>{status}</p>;
+          },
+          activate: () => ({ store, deactivate() {} }),
+        });
+        function UpdateBeforeSubscription() {
+          React.useLayoutEffect(() => {
+            // Reflux stores can mutate the same state object.
+            store.state.status = 'ready';
+            for (const listener of listeners) {
+              listener(store.state);
+            }
+          }, []);
+          return null;
+        }
+
+        const { unmount } = render(
+          <AppRegistryProvider>
+            <Plugin />
+            {updateBeforeSubscription && <UpdateBeforeSubscription />}
+          </AppRegistryProvider>
+        );
+
+        if (updateBeforeSubscription) {
+          expect(screen.getByText('ready')).to.exist;
+          expect(
+            renderStatus.getCalls().map((call) => call.args[0])
+          ).to.deep.equal(['fetching', 'ready']);
+        } else {
+          expect(screen.getByText('fetching')).to.exist;
+          expect(renderStatus).to.have.been.calledOnce;
+        }
+        unmount();
+        expect(listeners.size).to.equal(0);
+      }
+    );
+  }
 
   it('allows registering plugins with a redux store', async function () {
     const connector = connect(({ counter }) => ({ counter }));

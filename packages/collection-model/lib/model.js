@@ -292,8 +292,8 @@ const CollectionModel = AmpersandModel.extend(debounceActions(['fetch']), {
               .collectionInfo(this.database, this.name)
               .catch((err) => {
                 // The stats are still useful without the privilege to list
-                // collections
-                if (err.code === 13) {
+                // collections, which Atlas refuses with its own error
+                if (err.code === 13 || err.codeName === 'AtlasError') {
                   return null;
                 }
                 throw err;
@@ -327,9 +327,24 @@ const CollectionModel = AmpersandModel.extend(debounceActions(['fetch']), {
    * that events like open-in-new-tab, select-namespace, edit-view require
    * @param {{
    *    dataService: import('@mongodb-js/mongodb-data-service').DataService,
+   *    onCachedMetadata?: (metadata: import('../index').CollectionMetadata) => void,
    * }} options
    */
-  async fetchMetadata({ dataService }) {
+  async fetchMetadata({ dataService, onCachedMetadata }) {
+    const instance = getParentByType(this, 'Instance');
+
+    if (
+      onCachedMetadata &&
+      this.type === 'collection' &&
+      this.inferred_from_privileges === false &&
+      typeof this.readonly === 'boolean' &&
+      typeof this.clustered === 'boolean' &&
+      typeof this.fle2 === 'boolean' &&
+      !this.sourceName
+    ) {
+      onCachedMetadata(this.getMetadata(instance));
+    }
+
     try {
       await this.fetch({ dataService });
     } catch (e) {
@@ -338,8 +353,6 @@ const CollectionModel = AmpersandModel.extend(debounceActions(['fetch']), {
       }
       // We don't care if it fails to get stats from server for any reason
     }
-
-    const instance = getParentByType(this, 'Instance');
 
     /**
      * The support for search indexes is a feature of a server not a collection.
@@ -355,6 +368,10 @@ const CollectionModel = AmpersandModel.extend(debounceActions(['fetch']), {
         .getIsSearchSupported({ dataService, ns: this.ns })
         .catch(() => {});
     }
+    return this.getMetadata(instance);
+  },
+
+  getMetadata(instance) {
     const isSearchIndexesSupported =
       !this.isView && !!instance.isSearchIndexesSupported;
 
