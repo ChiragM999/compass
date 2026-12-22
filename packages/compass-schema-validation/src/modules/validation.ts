@@ -564,8 +564,7 @@ export const saveValidation = (
       }
       const current = collInfo.validation;
       if (
-        (toJSString(current?.validator, 2) ?? '{}') !==
-          prevValidation.validator ||
+        toJSString(current?.validator ?? {}, 2) !== prevValidation.validator ||
         (current?.validationAction ?? DEFAULT_VALIDATION.validationAction) !==
           prevValidation.validationAction ||
         (current?.validationLevel ?? DEFAULT_VALIDATION.validationLevel) !==

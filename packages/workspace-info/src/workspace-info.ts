@@ -70,6 +70,7 @@ const CollectionWorkspaceSchema = z.object({
   type: z.literal('Collection'),
   subTab: CollectionSubtabSchema,
   initialQuery: z.record(z.string(), z.any()).optional(),
+  applyInitialQuery: z.boolean().optional(),
   initialPipeline: z.array(z.unknown()).optional(),
   initialPipelineText: z.string().optional(),
   initialAggregation: z.unknown().optional(),

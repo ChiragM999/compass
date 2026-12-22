@@ -19,11 +19,15 @@ import {
   useContextMenuGroups,
   Tooltip,
   WorkspaceContainer,
+  showConfirmation,
 } from '@mongodb-js/compass-components';
 import type { MenuAction, Signal } from '@mongodb-js/compass-components';
 import { usePreference } from '@mongodb-js/compass-preferences-model/provider';
 import { useLocalAppRegistry } from '@mongodb-js/compass-app-registry';
-import type { DocumentCommands } from '@mongodb-js/compass-workspaces/provider';
+import {
+  type DocumentCommands,
+  useIsVisibleWorkspaceTab,
+} from '@mongodb-js/compass-workspaces/provider';
 import { QueryBar } from '@mongodb-js/compass-query-bar';
 import { useConnectionInfoRef } from '@mongodb-js/compass-connections/provider';
 import { type DocumentView } from '../stores/crud-store';
@@ -179,6 +183,7 @@ export type CrudToolbarProps = {
   readonly: boolean;
   canRunBulk?: boolean;
   refreshDocuments: (onApply?: boolean, refreshStats?: boolean) => void;
+  hasUnsavedEdits?: () => boolean;
   resultId: string;
   start: number;
   viewSwitchHandler: (view: DocumentView) => void;
@@ -188,6 +193,32 @@ export type CrudToolbarProps = {
   docsPerPage: number;
   updateMaxDocumentsPerPage: (docsPerPage: number) => void;
 };
+
+/**
+ * A component of its own, so that showing and hiding the tab doesn't render the
+ * whole toolbar
+ */
+function DocumentCommandsHandler({
+  collect,
+}: {
+  collect: (accept: (commands: DocumentCommands) => void) => void;
+}) {
+  const registry = useLocalAppRegistry();
+  // Documents stay mounted behind other sub-tabs, where commands must not reach
+  // them. Being shown again counts as ready, the same as the first mount
+  const isVisible = useIsVisibleWorkspaceTab();
+  useLayoutEffect(() => {
+    if (!isVisible) {
+      return;
+    }
+    registry.on('get-document-commands', collect);
+    registry.emit('document-commands-ready');
+    return () => {
+      registry.removeListener('get-document-commands', collect);
+    };
+  }, [isVisible, registry, collect]);
+  return null;
+}
 
 const CrudToolbar: React.FunctionComponent<CrudToolbarProps> = ({
   activeDocumentView,
@@ -217,6 +248,7 @@ const CrudToolbar: React.FunctionComponent<CrudToolbarProps> = ({
   readonly,
   canRunBulk = true,
   refreshDocuments,
+  hasUnsavedEdits,
   resultId,
   start,
   viewSwitchHandler,
@@ -230,11 +262,6 @@ const CrudToolbar: React.FunctionComponent<CrudToolbarProps> = ({
   const connectionInfoRef = useConnectionInfoRef();
   const compact = usePreference('compactDocuments');
   const isImportExportEnabled = usePreference('enableImportExport');
-
-  const onClickRefreshDocuments = useCallback(() => {
-    track('Query Results Refreshed', {}, connectionInfoRef.current);
-    refreshDocuments(false, true);
-  }, [refreshDocuments, track, connectionInfoRef]);
 
   const remaining =
     typeof count === 'number'
@@ -250,10 +277,51 @@ const CrudToolbar: React.FunctionComponent<CrudToolbarProps> = ({
     [count, page, docsPerPage]
   );
 
-  const registry = useLocalAppRegistry();
   const queryCommands = useRef<DocumentCommands>(null);
-  useLayoutEffect(() => {
-    function collect(accept: (commands: DocumentCommands) => void) {
+  const discardRequest = useRef<AbortController>();
+  useLayoutEffect(() => () => discardRequest.current?.abort(), []);
+  const runWithDiscardConfirmation = useCallback(
+    (run: () => void) => {
+      if (discardRequest.current) return;
+      if (!hasUnsavedEdits?.()) {
+        run();
+        return;
+      }
+
+      const focused = document.activeElement;
+      const request = new AbortController();
+      discardRequest.current = request;
+      void showConfirmation({
+        title: 'Discard unsaved changes?',
+        description: 'Loading the documents again drops your edits.',
+        buttonText: 'Discard',
+        variant: 'danger',
+        signal: request.signal,
+      }).then(
+        (confirmed) => {
+          discardRequest.current = undefined;
+          if (request.signal.aborted) return;
+          if (confirmed) {
+            run();
+          } else if (focused instanceof HTMLElement) {
+            requestAnimationFrame(() => focused.focus({ preventScroll: true }));
+          }
+        },
+        () => {
+          discardRequest.current = undefined;
+        }
+      );
+    },
+    [hasUnsavedEdits]
+  );
+  const onClickRefreshDocuments = useCallback(() => {
+    runWithDiscardConfirmation(() => {
+      track('Query Results Refreshed', {}, connectionInfoRef.current);
+      refreshDocuments(false, true);
+    });
+  }, [runWithDiscardConfirmation, refreshDocuments, track, connectionInfoRef]);
+  const collectCommands = useCallback(
+    (accept: (commands: DocumentCommands) => void) => {
       accept({
         ...queryCommands.current,
         list: () => viewSwitchHandler('List'),
@@ -265,20 +333,15 @@ const CrudToolbar: React.FunctionComponent<CrudToolbarProps> = ({
             ? () => insertDataHandler('insert-document')
             : undefined,
       });
-    }
-    registry.on('get-document-commands', collect);
-    registry.emit('document-commands-ready');
-    return () => {
-      registry.removeListener('get-document-commands', collect);
-    };
-  }, [
-    registry,
-    viewSwitchHandler,
-    onClickRefreshDocuments,
-    readonly,
-    isWritable,
-    insertDataHandler,
-  ]);
+    },
+    [
+      viewSwitchHandler,
+      onClickRefreshDocuments,
+      readonly,
+      isWritable,
+      insertDataHandler,
+    ]
+  );
 
   const enableExplainPlan = usePreference('enableExplainPlan');
   const shouldDisableBulkOp = useMemo(
@@ -389,8 +452,11 @@ const CrudToolbar: React.FunctionComponent<CrudToolbarProps> = ({
           buttonLabel="Find"
           onApply={onApplyClicked}
           onReset={onResetClicked}
+          guard={runWithDiscardConfirmation}
           showExplainButton={enableExplainPlan}
         />
+        {/* After the query bar, which provides some of the commands */}
+        <DocumentCommandsHandler collect={collectCommands} />
       </div>
 
       <div className={cx(crudBarStyles, compact && compactCrudBarStyles)}>
@@ -456,7 +522,9 @@ const CrudToolbar: React.FunctionComponent<CrudToolbarProps> = ({
             aria-label="Update number of documents per page"
             value={`${docsPerPage}`}
             onChange={(value: string) =>
-              updateMaxDocumentsPerPage(parseInt(value))
+              runWithDiscardConfirmation(() =>
+                updateMaxDocumentsPerPage(parseInt(value))
+              )
             }
           >
             {['25', '50', '75', '100'].map((value) => (
@@ -524,7 +592,9 @@ const CrudToolbar: React.FunctionComponent<CrudToolbarProps> = ({
               data-testid="docs-toolbar-prev-page-btn"
               aria-label="Previous Page"
               title="Previous Page"
-              onClick={() => getPage(page - 1)}
+              onClick={() =>
+                runWithDiscardConfirmation(() => getPage(page - 1))
+              }
               disabled={prevButtonDisabled}
             >
               <Icon glyph="ChevronLeft" />
@@ -533,7 +603,9 @@ const CrudToolbar: React.FunctionComponent<CrudToolbarProps> = ({
               data-testid="docs-toolbar-next-page-btn"
               aria-label="Next Page"
               title="Next Page"
-              onClick={() => getPage(page + 1)}
+              onClick={() =>
+                runWithDiscardConfirmation(() => getPage(page + 1))
+              }
               disabled={nextButtonDisabled}
             >
               <Icon glyph="ChevronRight" />

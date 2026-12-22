@@ -9,6 +9,7 @@ import HadronDocument, {
   DocumentEvents,
   Element,
   type DocumentEventsType,
+  getEditorByType,
 } from '@mongodb-js/hadron-document';
 import { MongoDBInstance } from '@mongodb-js/mongodb-instance-model';
 import { connect } from '@mongodb-js/mongodb-data-service/connect';
@@ -189,6 +190,7 @@ const defaultMetadata = {
 };
 const mockCollection = {
   _id: defaultMetadata.namespace,
+  status: 'ready',
   avg_document_size: 1,
   document_count: 10,
   free_storage_size: 10,
@@ -395,6 +397,7 @@ describe('store', function () {
         version: '6.0.0',
         view: 'List',
         collectionStats: {
+          status: 'ready',
           avg_document_size: 1,
           document_count: 10,
           free_storage_size: 10,
@@ -485,6 +488,20 @@ describe('store', function () {
       void store.toggleInsertDocumentView('json');
 
       await listener;
+    });
+
+    it('reports an insert dialog opened by a command as tab interaction', async function () {
+      const interacted = sinon.spy();
+      store.localAppRegistry.on('collection-tab-interacted', interacted);
+
+      await store.openInsertDocumentDialog({ foo: 1 });
+      store.localAppRegistry.removeListener(
+        'collection-tab-interacted',
+        interacted
+      );
+
+      expect(interacted).to.have.been.calledOnce;
+      expect(store.state.insert.isOpen).to.equal(true);
     });
 
     it('converts the editor text between JSON and shell syntax', async function () {
@@ -783,6 +800,67 @@ describe('store', function () {
         }
       );
     }
+
+    it('saves typed text with its type when the field never lost the focus', async function () {
+      const doc = new HadronDocument({ _id: 1, n: Long.ONE, s: 'a' });
+      const n = doc.get('n');
+      if (!n) throw new Error('No such field');
+      const Editor = getEditorByType(n.currentType);
+      new Editor(n, n.currentType).edit('42');
+      doc.get('s')?.edit('43');
+      const update = sinon.stub(dataService, 'findOneAndUpdate').resolves(null);
+      await store.updateDocument(doc);
+      expect(update.firstCall.args[2]).to.deep.equal({
+        $set: { n: Long.fromNumber(42), s: '43' },
+      });
+    });
+
+    it('explains a replace that cannot be compared because of the key order', async function () {
+      const original = { _id: 1, map: { b: 1, 2: 1 } };
+      const doc = new HadronDocument(original);
+      sinon.stub(dataService, 'findOneAndReplace').resolves(null);
+      doc.startJSONEditing();
+      await store.replaceDocument(doc, {
+        replacement: { ...original, a: 1 },
+        force: false,
+      });
+      expect(doc.updateBlockedReason).to.equal('guard-unavailable');
+    });
+
+    it('keeps unsaved edits when something else asks for a reload', function () {
+      const doc = new HadronDocument({ _id: 1, a: 'x' });
+      store.state.docs = [doc];
+      const refresh = sinon.stub(store, 'refreshDocuments').resolves();
+      doc.get('a')?.edit('y');
+      globalAppRegistry.emit('refresh-data');
+      localAppRegistry.emit('refresh-data');
+      store.refreshUnlessEditing();
+      expect(refresh).not.to.have.been.called;
+      doc.cancel();
+      store.refreshUnlessEditing();
+      expect(refresh).to.have.been.calledOnce;
+    });
+
+    it('asks before a tab with unsaved edits is closed or replaced', function () {
+      const onTabClose = sinon.stub().returns(() => {});
+      const onTabReplace = sinon.stub().returns(() => {});
+      const plugin = activatePlugin(
+        {},
+        { workspaces: { onTabClose, onTabReplace } }
+      );
+      const doc = new HadronDocument({ _id: 1, a: 'x' });
+      plugin.store.state.docs = [doc];
+      doc.startEditing();
+      expect(onTabClose.firstCall.args[0]()).to.be.true;
+      doc.get('a')?.edit('y');
+      expect(onTabClose.firstCall.args[0]()).to.be.false;
+      expect(onTabReplace.firstCall.args[0]()).to.be.false;
+      plugin.store.state.status = 'error';
+      expect(onTabClose.firstCall.args[0]()).to.be.true;
+      plugin.store.state.insert.isOpen = true;
+      expect(onTabClose.firstCall.args[0]()).to.be.false;
+      plugin.deactivate();
+    });
 
     it('rejects an invalid field before either write', async function () {
       const doc = new HadronDocument({ _id: 1, n: Long.ONE });
@@ -3250,12 +3328,51 @@ describe('store', function () {
       });
     });
 
+    for (const type of ['update', 'replace'] as const) {
+      it(`reports a conflict when the ${type} fallback matches nothing`, async function () {
+        const err = Object.assign(new Error('failed'), { code: 6371402 });
+        findOneAndUpdateFake.rejects(err);
+        findOneAndReplaceFake.rejects(err);
+        const result = { acknowledged: true, matchedCount: 0 };
+        updateOneFake.resolves(result);
+        replaceOneFake.resolves(result);
+        findFake.resolves([updatedDocument]);
+        expect(
+          await findAndModifyWithFLEFallback(
+            dataServiceStub,
+            'compass-crud.test',
+            { _id: 1234 },
+            { name: 'mine' },
+            type
+          )
+        ).to.deep.equal([undefined, undefined]);
+        expect(findFake).not.to.have.been.called;
+      });
+    }
+
+    it('does not call an unconfirmed fallback saved', async function () {
+      findOneAndUpdateFake.rejects(
+        Object.assign(new Error('failed'), { code: 6371402 })
+      );
+      updateOneFake.resolves({ acknowledged: false, matchedCount: 0 });
+      const [error, d] = await findAndModifyWithFLEFallback(
+        dataServiceStub,
+        'compass-crud.test',
+        { _id: 1234 },
+        { name: 'mine' },
+        'update'
+      );
+      expect(error?.message).to.match(/did not confirm/);
+      expect(d).to.equal(undefined);
+      expect(findFake).not.to.have.been.called;
+    });
+
     it('does updateOne with FLE returnDocument: "after"', async function () {
       const err = Object.assign(new Error('failed'), { code: 6371402 });
       findFake.callsFake(() => Promise.resolve([updatedDocument]));
       findOneAndReplaceFake.resolves({});
       findOneAndUpdateFake.onCall(0).rejects(err);
-      updateOneFake.onCall(0).resolves({});
+      updateOneFake.onCall(0).resolves({ acknowledged: true, matchedCount: 1 });
       const [error, d] = await findAndModifyWithFLEFallback(
         dataServiceStub,
         'compass-crud.test',
@@ -3302,7 +3419,7 @@ describe('store', function () {
       findFake.yields(new Error('find failed'));
       findOneAndReplaceFake.resolves({});
       findOneAndUpdateFake.onCall(0).rejects(err);
-      updateOneFake.onCall(0).resolves({});
+      updateOneFake.onCall(0).resolves({ acknowledged: true, matchedCount: 1 });
       const [error, d] = await findAndModifyWithFLEFallback(
         dataServiceStub,
         'compass-crud.test',
@@ -3325,7 +3442,7 @@ describe('store', function () {
       findFake.callsFake(() => Promise.resolve([updatedDocument]));
       findOneAndReplaceFake.resolves({});
       findOneAndUpdateFake.rejects(err);
-      updateOneFake.resolves(updatedDocument);
+      updateOneFake.resolves({ acknowledged: true, matchedCount: 1 });
       const [error, d] = await findAndModifyWithFLEFallback(
         dataServiceStub,
         'compass-crud.test',
@@ -3352,7 +3469,7 @@ describe('store', function () {
       findFake.callsFake(() => Promise.resolve([updatedDocument]));
       findOneAndReplaceFake.rejects(err);
       findOneAndUpdateFake.resolves({});
-      replaceOneFake.resolves(updatedDocument);
+      replaceOneFake.resolves({ acknowledged: true, matchedCount: 1 });
       const [error, d] = await findAndModifyWithFLEFallback(
         dataServiceStub,
         'compass-crud.test',

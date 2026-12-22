@@ -19,7 +19,7 @@ export function openBulkDeleteSuccessToast({
   let text;
   switch (affectedDocuments) {
     case undefined:
-      text = 'The delete operation finished successfully.';
+      text = 'The delete was sent, but the server did not confirm the result.';
       break;
     case 1:
       text = `${affectedDocuments} document has been deleted.`;
@@ -144,7 +144,7 @@ export function openBulkUpdateSuccessToast({
   let text;
   switch (affectedDocuments) {
     case undefined:
-      text = 'The update operation finished successfully.';
+      text = 'The update was sent, but the server did not confirm the result.';
       break;
     case 1:
       text = `${affectedDocuments} document has been updated.`;

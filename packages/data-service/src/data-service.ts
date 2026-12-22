@@ -652,7 +652,7 @@ export interface DataService {
     filter: Filter<Document>,
     update: Document,
     options?: UpdateOptions
-  ): Promise<void>;
+  ): Promise<UpdateResult>;
 
   /**
    * Replace one document.
@@ -667,7 +667,7 @@ export interface DataService {
     filter: Filter<Document>,
     replacement: Document,
     options?: UpdateOptions
-  ): Promise<void>;
+  ): Promise<UpdateResult>;
 
   /**
    * Count the number of documents in the collection for the provided filter

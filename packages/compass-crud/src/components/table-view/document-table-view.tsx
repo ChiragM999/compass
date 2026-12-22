@@ -1,5 +1,6 @@
 import React, {
   useCallback,
+  useContext,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -25,6 +26,10 @@ import mongodbns from '@mongodb-js/mongodb-ns';
 import {
   cx,
   codePalette,
+  collectionLinkValueStyles,
+  CollectionLinkFieldsContext,
+  createContextMenuRef,
+  type CollectionLinkFields,
   css,
   formatBSONCellText,
   spacing,
@@ -57,6 +62,7 @@ import {
   type Viewport,
 } from './table-contract';
 import './document-table-view.less';
+import { CollectionLinkMenuContext } from '../collection-link-actions';
 
 export type DocumentTableViewProps = {
   addColumn: GridActions['addColumn'];
@@ -330,6 +336,7 @@ type CellContext = {
   entry: Extract<Entry, { kind: 'document' }>;
   commands: DocumentTableCommands;
   editing: boolean;
+  linkFields?: CollectionLinkFields;
   editorRevision?: number;
   cells: CellMap;
   colors: string;
@@ -374,6 +381,7 @@ const BodyCell = React.memo(function BodyCell({
   entry,
   commands,
   editing,
+  linkFields,
   editorRevision,
   cells,
   cellEvents,
@@ -397,6 +405,8 @@ const BodyCell = React.memo(function BodyCell({
   const number = field.kind === 'number';
   const actions = field.kind === 'actions';
   const value = number || actions ? undefined : commands.value(address);
+  const collectionLink =
+    value && !isActive && !editing ? linkFields?.value(value) : undefined;
   const plain =
     value &&
     !isActive &&
@@ -419,7 +429,9 @@ const BodyCell = React.memo(function BodyCell({
       role="gridcell"
       aria-colindex={index + 1}
       data-field={fieldKey(field)}
+      data-collection-link={collectionLink}
       className={cx(
+        collectionLink && collectionLinkValueStyles,
         'table-view-body-cell',
         isActive && 'table-view-active',
         number && 'table-view-cell-row-number',
@@ -470,6 +482,7 @@ const BodyRow = React.memo(function BodyRow({
   editorRevision,
   focusedColumn,
   editing,
+  linkFields,
   cells,
   cellEvents,
   colors,
@@ -517,6 +530,7 @@ const BodyRow = React.memo(function BodyRow({
           cellEvents={cellEvents}
           isActive={active === column.field.id}
           editing={editing}
+          linkFields={linkFields}
           editorRevision={
             active === column.field.id ? editorRevision : undefined
           }
@@ -593,6 +607,8 @@ function DocumentTableView(props: DocumentTableViewProps) {
     path,
   });
   const box = useRef<HTMLDivElement>(null);
+  const linkFields = useContext(CollectionLinkFieldsContext);
+  const linkMenu = useContext(CollectionLinkMenuContext);
   const { width, height, observeElementOffset, onScroll, direction } =
     useGridViewport(box);
   const rowHeight = props.compactDocuments ? 26 : 28;
@@ -700,6 +716,34 @@ function DocumentTableView(props: DocumentTableViewProps) {
       [...left, ...center, ...right].flatMap((col) => byId.get(col.id) ?? []),
     [left, center, right, byId]
   );
+  useLayoutEffect(() => {
+    const grid = box.current;
+    if (!grid || !linkMenu) return;
+    const ref = createContextMenuRef((event) => {
+      if (!(event.target instanceof HTMLElement)) return [];
+      const cell = event.target.closest('[role="gridcell"]');
+      const row = event.target.closest('[role="row"]');
+      const entry =
+        rows[Number(row?.getAttribute('aria-rowindex')) - 2]?.original;
+      if (entry?.kind !== 'document') return [];
+      const column =
+        visualFields[Number(cell?.getAttribute('aria-colindex')) - 1];
+      const element =
+        column &&
+        active?.uuid !== entry.doc.uuid &&
+        !entry.doc.editing &&
+        commands.value({ uuid: entry.doc.uuid, columnId: column.id });
+      const items = [
+        ...(element ? linkMenu.fieldItems(element) : []),
+        ...linkMenu.documentItems(entry.doc),
+      ];
+      return items.length
+        ? [{ telemetryLabel: 'Collection links', items }]
+        : [];
+    });
+    ref(grid);
+    return () => ref(null);
+  }, [active, commands, linkMenu, rows, visualFields]);
   const moveField = useCallback(
     (source: Field, target: Field) => {
       if (
@@ -1103,6 +1147,7 @@ function DocumentTableView(props: DocumentTableViewProps) {
                     documentIndex={rowInfo.documents[item.index]}
                     columns={mounted}
                     commands={commands}
+                    linkFields={linkFields}
                     cells={cells}
                     active={
                       active?.uuid === entry.doc.uuid

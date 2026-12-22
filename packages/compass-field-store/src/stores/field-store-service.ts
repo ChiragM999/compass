@@ -31,6 +31,20 @@ function createFieldStoreService(
   connectionInfoRef: ConnectionInfoRef,
   connectionSignal: AbortSignal
 ): FieldStoreService {
+  // The store forgets namespaces when many others are opened. A tab keeps its
+  // service for as long as it is open, so the types it has seen stay here
+  const seenFields = new Map<string, SchemaFields>();
+  const getFields = (ns: string): SchemaFields | undefined => {
+    const seen = seenFields.get(ns);
+    const current = getState()[connectionInfoRef.current.id]?.[ns]?.fields;
+    return seen && current ? { ...seen, ...current } : (current ?? seen);
+  };
+  const keepFields = (ns: string) => {
+    const fields = getFields(ns);
+    if (fields) {
+      seenFields.set(ns, fields);
+    }
+  };
   return {
     async updateFieldsFromDocuments(
       ns: string,
@@ -42,15 +56,19 @@ function createFieldStoreService(
       await dispatch(
         documentsUpdated(connectionInfoRef.current.id, ns, documents)
       );
+      if (!connectionSignal.aborted) {
+        keepFields(ns);
+      }
     },
     updateFieldsFromSchema(ns: string, schema: Schema) {
       if (!connectionSignal.aborted) {
         dispatch(schemaUpdated(connectionInfoRef.current.id, ns, schema));
+        keepFields(ns);
       }
     },
     getSchemaFieldsForNamespace(ns: string): SchemaFields | undefined {
       if (!connectionSignal.aborted) {
-        return getState()[connectionInfoRef.current.id]?.[ns]?.fields;
+        return getFields(ns);
       }
     },
   };

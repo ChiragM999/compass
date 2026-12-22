@@ -238,6 +238,24 @@ describe('CompassFavoriteQueryStorage', function () {
     await fs.rm(tmpDir, { recursive: true });
   });
 
+  it('rejects when the query could not be written', async function () {
+    const id = new UUID().toString();
+    // A folder in place of the file makes the write fail
+    await fs.mkdir(path.join(tmpDir, 'FavoriteQueries', `${id}.json`), {
+      recursive: true,
+    });
+    const error = await queryFavoriteStorage
+      .saveQuery(
+        { _ns: 'shop.orders', _name: 'open orders', filter: { open: true } },
+        id
+      )
+      .then(
+        () => null,
+        (err: Error) => err
+      );
+    expect(error?.message).to.equal('Could not save the query');
+  });
+
   it('should retrieve saved queries', async function () {
     await queryFavoriteStorage.saveQuery({
       _ns: 'test.test',

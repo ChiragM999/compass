@@ -23,6 +23,7 @@ import type {
 } from '@mongodb-js/connection-storage/provider';
 import { useInitialValue } from '@mongodb-js/compass-components';
 import {
+  addUnexpectedCloseHandler,
   cancelEditConnection,
   connect as connectionsConnect,
   connectInNewWindow,
@@ -108,6 +109,17 @@ function addBeforeDisconnectHandler(handler: BeforeDisconnectHandler) {
   };
 }
 
+/** Asks about running work and unsaved changes, if there are any */
+async function canDisconnect(connectionId: ConnectionId): Promise<boolean> {
+  for (const handler of beforeDisconnectHandlers) {
+    const result = handler(connectionId);
+    if (typeof result === 'boolean' ? !result : !(await result)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function getConnectionsActions(dispatch: ConnectionsStore['dispatch']) {
   return {
     connect: (connectionInfo: ConnectionInfo) => {
@@ -125,13 +137,10 @@ function getConnectionsActions(dispatch: ConnectionsStore['dispatch']) {
           (_dispatch, getState) => getState().connections.byId[connectionId]
         );
       const connection = getConnection();
-      for (const handler of beforeDisconnectHandlers) {
-        const result = handler(connectionId);
-        if (typeof result === 'boolean' ? !result : !(await result)) {
-          return;
-        }
-      }
-      if (getConnection() === connection) {
+      if (
+        (await canDisconnect(connectionId)) &&
+        getConnection() === connection
+      ) {
         dispatch(disconnect(connectionId));
       }
     },
@@ -158,8 +167,10 @@ function getConnectionsActions(dispatch: ConnectionsStore['dispatch']) {
     toggleFavoritedConnectionStatus: (connectionId: ConnectionId) => {
       return dispatch(toggleConnectionFavoritedStatus(connectionId));
     },
-    removeConnection: (connectionId: ConnectionId) => {
-      return dispatch(removeConnection(connectionId));
+    removeConnection: async (connectionId: ConnectionId) => {
+      if (await canDisconnect(connectionId)) {
+        await dispatch(removeConnection(connectionId));
+      }
     },
     removeAllRecentConnections: () => {
       return dispatch(removeAllRecentConnections());
@@ -283,6 +294,7 @@ function createConnectionsService(
     getConnectionById: connectionsListRef.getConnectionById,
     getDataServiceForConnection,
     addBeforeDisconnectHandler,
+    addUnexpectedCloseHandler,
     on: connectionsEventEmitter.on,
     off: connectionsEventEmitter.off,
     removeListener: connectionsEventEmitter.removeListener,

@@ -43,7 +43,8 @@ describe('Bulk Action Toasts', function () {
         {
           modal: openBulkDeleteSuccessToast,
           affected: undefined,
-          expected: 'The delete operation finished successfully.',
+          expected:
+            'The delete was sent, but the server did not confirm the result.',
         },
         {
           modal: openBulkDeleteSuccessToast,
@@ -163,7 +164,8 @@ describe('Bulk Action Toasts', function () {
         {
           modal: openBulkUpdateSuccessToast,
           affected: undefined,
-          expected: 'The update operation finished successfully.',
+          expected:
+            'The update was sent, but the server did not confirm the result.',
         },
         {
           modal: openBulkUpdateSuccessToast,

@@ -149,6 +149,8 @@ const ConfirmationModalStateHandler: React.FunctionComponent<{
   useEffect(() => {
     const unregister = confirmationModalState.registerHandler(
       ({ props, resolve, reject, confirmationId }) => {
+        // There is only one dialog, so a replaced request counts as cancelled
+        callbackRef.current?.(false);
         setConfirmationProps({ open: true, confirmationId, ...props });
         const onAbort = () => {
           setConfirmationProps((state) => {

@@ -111,6 +111,8 @@ export class BaseCompassFavoriteQueryStorage
       _lastExecuted: new Date(),
       _dateSaved: new Date(),
     };
-    await this.userData.write(_id, favoriteQuery);
+    if (!(await this.userData.write(_id, favoriteQuery))) {
+      throw new Error('Could not save the query');
+    }
   }
 }

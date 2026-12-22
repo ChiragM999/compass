@@ -74,6 +74,7 @@ export const WorkspacesActions = {
   CollectionRemoved: 'compass-workspaces/CollectionRemoved',
   DatabaseRemoved: 'compass-workspaces/DatabaseRemoved',
   ConnectionDisconnected: 'compass-workspaces/ConnectionDisconnected',
+  ConnectionTargetChanged: 'compass-workspaces/ConnectionTargetChanged',
   FetchCollectionTabInfo: 'compass-workspaces/FetchCollectionTabInfo',
   FetchDatabaseTabInfo: 'compass-workspaces/FetchDatabaseTabInfo',
   CollectionSubtabSelected: 'compass-workspaces/CollectionSubtabSelected',
@@ -266,9 +267,9 @@ export const getInitialTabState = (
 
     const isAggregationsSubtab = Boolean(
       rest.initialAggregation ||
-        rest.initialPipeline ||
-        rest.initialPipelineText ||
-        rest.editViewName
+      rest.initialPipeline ||
+      rest.initialPipelineText ||
+      rest.editViewName
     );
 
     const subTab =
@@ -485,17 +486,28 @@ const tabsReducer = (
           ? 'right'
           : 'left'
         : 'right';
-      const existingTab = state.tabs.find((tab) => {
-        return tab !== currentActiveTab && isWorkspaceEqual(tab, newTab);
-      });
+      const existingTab = action.newTab
+        ? undefined
+        : state.tabs.find((tab) => {
+            return tab !== currentActiveTab && isWorkspaceEqual(tab, newTab);
+          });
       if (existingTab) {
         return showTabOnSide(state, existingTab.id, side, currentActiveTab.id);
       }
+      const tabs = insertTabAfter(state.tabs, getActiveTabIndex(state), newTab);
+      if (action.newTab && side === 'left') {
+        // Following a link always goes from left to right, so the current tab
+        // moves over
+        const source = showTabOnSide(
+          { ...state, tabs },
+          currentActiveTab.id,
+          'left',
+          newTab.id
+        );
+        return showTabOnSide(source, newTab.id, 'right', currentActiveTab.id);
+      }
       return showTabOnSide(
-        {
-          ...state,
-          tabs: insertTabAfter(state.tabs, getActiveTabIndex(state), newTab),
-        },
+        { ...state, tabs },
         newTab.id,
         side,
         currentActiveTab.id
@@ -625,8 +637,8 @@ const tabsReducer = (
       ...(collection
         ? { type: 'Collection' as const, namespace }
         : database
-        ? { type: 'Collections' as const, namespace }
-        : { type: 'Databases' as const }),
+          ? { type: 'Collections' as const, namespace }
+          : { type: 'Databases' as const }),
       connectionId: action.toReplace.connectionId,
     };
     const newTab = getInitialTabState(
@@ -705,9 +717,10 @@ const tabsReducer = (
             split.emptyGroup === undefined
               ? split
               : { ...split, emptyGroup: split.emptyGroup === 0 ? 1 : 0 },
-          tabs: state.tabs.map(
-            (tab): GroupTab => ({ ...tab, group: tab.group === 0 ? 1 : 0 })
-          ),
+          tabs: state.tabs.map((tab): GroupTab => ({
+            ...tab,
+            group: tab.group === 0 ? 1 : 0,
+          })),
           activeTabIdByGroup: [
             state.activeTabIdByGroup[1],
             state.activeTabIdByGroup[0],
@@ -822,6 +835,21 @@ const tabsReducer = (
       tabs: newTabs,
       activeTabId: newTab.id,
       closedTabs: state.closedTabs.filter((item) => item !== closedTab),
+    };
+  }
+
+  if (
+    isAction<ConnectionTargetChangedAction>(
+      action,
+      WorkspacesActions.ConnectionTargetChanged
+    )
+  ) {
+    return {
+      ...state,
+      closedTabs: state.closedTabs.filter(
+        ({ tab }) =>
+          !('connectionId' in tab) || tab.connectionId !== action.connectionId
+      ),
     };
   }
 
@@ -1050,6 +1078,7 @@ export type OpenWorkspaceOptions =
         Pick<
           Workspace<'Collection'>,
           | 'initialQuery'
+          | 'applyInitialQuery'
           | 'initialAggregation'
           | 'initialPipeline'
           | 'initialPipelineText'
@@ -1303,8 +1332,8 @@ export const splitTab = (
         ? (getSplitPartner(state) ?? tab).id
         : activeTabId
       : side === split.activeSide
-      ? split.otherTabId
-      : activeTabId;
+        ? split.otherTabId
+        : activeTabId;
     if (isPerformancePair(tabs, tab.id, partnerId)) {
       showPerformancePairToast();
       return;
@@ -1323,8 +1352,8 @@ export const duplicateTabToSide = (
     const partnerId = !split
       ? tabs[atIndex]?.id
       : side === split.activeSide
-      ? split.otherTabId
-      : activeTabId;
+        ? split.otherTabId
+        : activeTabId;
     if (isPerformancePair(tabs, tabs[atIndex]?.id, partnerId)) {
       showPerformancePairToast();
       return;
@@ -1636,6 +1665,46 @@ export const connectionDisconnected = (
       connectionId,
     });
     cleanupRemovedTabs(oldTabs, getState().tabs);
+  };
+};
+
+type ConnectionTargetChangedAction = {
+  type: typeof WorkspacesActions.ConnectionTargetChanged;
+  connectionId: ConnectionInfo['id'];
+};
+
+/**
+ * The closed tabs and their queries belong to the previous server
+ */
+export const connectionTargetChanged = (
+  connectionId: ConnectionInfo['id']
+): ConnectionTargetChangedAction => ({
+  type: WorkspacesActions.ConnectionTargetChanged,
+  connectionId,
+});
+
+/**
+ * Closes the tabs of a connection that can't lose anything. Returns true if
+ * tabs with unsaved work are left.
+ */
+export const closeTabsWithoutUnsavedWork = (
+  connectionId: ConnectionInfo['id']
+): WorkspacesThunkAction<boolean, CloseTabsAction> => {
+  return (dispatch, getState) => {
+    const { tabs } = getState();
+    const connectionTabs = tabs.filter(
+      (tab) => 'connectionId' in tab && tab.connectionId === connectionId
+    );
+    const tabsToClose = connectionTabs.filter((tab) => canCloseTab(tab));
+    if (tabsToClose.length === connectionTabs.length) {
+      return false;
+    }
+    dispatch({
+      type: WorkspacesActions.CloseTabs,
+      tabIds: tabsToClose.map((tab) => tab.id),
+    });
+    cleanupRemovedTabs(tabs, getState().tabs);
+    return true;
   };
 };
 

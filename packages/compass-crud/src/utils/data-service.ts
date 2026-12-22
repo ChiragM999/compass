@@ -2,6 +2,7 @@ import type { DataService as OriginalDataService } from '@mongodb-js/mongodb-dat
 
 export type RequiredDataServiceProps =
   | 'find'
+  | 'indexes'
   | 'aggregate'
   | 'isCancelError'
   | 'previewUpdate'

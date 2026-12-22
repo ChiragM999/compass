@@ -3,6 +3,7 @@ import type { ActivateHelpers } from '@mongodb-js/compass-app-registry';
 import { registerCompassPlugin } from '@mongodb-js/compass-app-registry';
 import { applyMiddleware, createStore } from 'redux';
 import thunk from 'redux-thunk';
+import { isEqual, pick } from 'lodash';
 import {
   type MongoDBInstance,
   type MongoDBInstancesManager,
@@ -32,7 +33,9 @@ import workspacesReducer, {
   databaseRemoved,
   getInitialTabState,
   cleanupLocalAppRegistries,
+  closeTabsWithoutUnsavedWork,
   connectionDisconnected,
+  connectionTargetChanged,
   updateDatabaseInfo,
   updateCollectionInfo,
   loadSavedWorkspaces,
@@ -179,6 +182,29 @@ export function activateWorkspacePlugin(
     }
   );
 
+  const connectionTargets = new Map<
+    ConnectionInfo['id'],
+    Partial<ConnectionInfo['connectionOptions']>
+  >();
+  on(
+    connections,
+    'connected',
+    (
+      connectionId: ConnectionInfo['id'],
+      { connectionOptions }: ConnectionInfo
+    ) => {
+      const target = pick(connectionOptions, [
+        'connectionString',
+        'sshTunnel',
+        'useApplicationLevelProxy',
+      ]);
+      if (!isEqual(connectionTargets.get(connectionId), target)) {
+        store.dispatch(connectionTargetChanged(connectionId));
+      }
+      connectionTargets.set(connectionId, target);
+    }
+  );
+
   on(
     connections,
     'disconnected',
@@ -191,6 +217,12 @@ export function activateWorkspacePlugin(
   addCleanup(
     connections.addBeforeDisconnectHandler?.((connectionId) => {
       return store.dispatch(confirmDisconnecting(connectionId));
+    })
+  );
+
+  addCleanup(
+    connections.addUnexpectedCloseHandler?.((connectionId) => {
+      return store.dispatch(closeTabsWithoutUnsavedWork(connectionId));
     })
   );
 

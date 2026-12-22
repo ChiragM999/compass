@@ -20,6 +20,7 @@ const validUserDataTypes = [
   'FavoriteQueries',
   'SavedPipelines',
   'DataModelDescriptions',
+  'CollectionLinks',
   'WorkspacesState',
   'AppPreferences',
   'Users',
@@ -66,6 +67,8 @@ type AuthenticatedFetch = (
 
 export type FileUserDataOptions<Input> = {
   basePath?: string;
+  includeFile?: (filename: string) => boolean;
+  onReadError?: (filename: string) => void;
   serialize?: SerializeContent<Input>;
   deserialize?: DeserializeContent;
 };
@@ -131,15 +134,25 @@ export abstract class IUserData<
 
 export class FileUserData<T extends z.ZodType> extends IUserData<T> {
   private readonly basePath?: string;
+  private readonly includeFile?: (filename: string) => boolean;
+  private readonly onReadError?: (filename: string) => void;
   protected readonly semaphore = new Semaphore(100);
 
   constructor(
     validator: T,
     dataType: UserDataType,
-    { basePath, serialize, deserialize }: FileUserDataOptions<z.input<T>>
+    {
+      basePath,
+      includeFile,
+      onReadError,
+      serialize,
+      deserialize,
+    }: FileUserDataOptions<z.input<T>>
   ) {
     super(validator, dataType, { serialize, deserialize });
     this.basePath = basePath;
+    this.includeFile = includeFile;
+    this.onReadError = onReadError;
   }
 
   private getFileName(id: string) {
@@ -147,7 +160,7 @@ export class FileUserData<T extends z.ZodType> extends IUserData<T> {
   }
 
   private isRecordFileName(fileName: string): boolean {
-    return fileName.endsWith('.json');
+    return fileName.endsWith('.json') && (this.includeFile?.(fileName) ?? true);
   }
 
   private async getEnsuredBasePath(): Promise<string> {
@@ -251,7 +264,9 @@ export class FileUserData<T extends z.ZodType> extends IUserData<T> {
     } catch (error) {
       if (options.ignoreErrors) {
         // A missing record isn't worth logging; it's the normal state for one never written.
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        if (this.onReadError) {
+          this.onReadError(path.basename(absolutePath));
+        } else if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
           log.warn(
             mongoLogId(1_001_000_462),
             'Filesystem',
@@ -275,6 +290,10 @@ export class FileUserData<T extends z.ZodType> extends IUserData<T> {
       return this.validator.parse(content);
     } catch (error) {
       if (options.ignoreErrors) {
+        if (this.onReadError) {
+          this.onReadError(path.basename(absolutePath));
+          return undefined;
+        }
         log.warn(
           mongoLogId(1_001_000_463),
           'Filesystem',

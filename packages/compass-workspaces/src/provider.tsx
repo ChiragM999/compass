@@ -320,7 +320,7 @@ function StoreWorkspacesServiceProvider({
         const { activeTabId, split, activeTabIdByGroup } = store.getState();
         return split
           ? [...activeTabIdByGroup].sort().join()
-          : activeTabId ?? undefined;
+          : (activeTabId ?? undefined);
       },
     }),
     [store, service]
@@ -435,6 +435,8 @@ export const workspacesServiceLocator: () => WorkspacesService =
   createServiceLocator(useWorkspacesService, 'workspacesServiceLocator');
 
 export {
+  IsActiveWorkspaceTabContext,
+  IsVisibleWorkspaceTabContext,
   useIsActiveWorkspaceTab,
   useIsVisibleWorkspaceTab,
 } from './components/active-tab-context';

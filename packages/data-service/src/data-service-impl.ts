@@ -767,7 +767,7 @@ class DataServiceImpl
       if (
         !allowUnauthorizedFallback ||
         !(err instanceof MongoServerError) ||
-        err.code !== 13
+        !isNotAuthorized(err)
       ) {
         throw err;
       }
@@ -891,7 +891,7 @@ class DataServiceImpl
         if (
           !fetchNamespacesFromPrivileges ||
           !(err instanceof MongoServerError) ||
-          err.code !== 13
+          !isNotAuthorized(err)
         ) {
           throw err;
         }
@@ -1476,9 +1476,9 @@ class DataServiceImpl
     filter: Filter<Document>,
     update: Document,
     options?: UpdateOptions
-  ): Promise<void> {
+  ): Promise<UpdateResult> {
     const coll = this._collection(ns, 'CRUD');
-    await coll.updateOne(filter, update, options);
+    return await coll.updateOne(filter, update, options);
   }
 
   @op(mongoLogId(1_001_000_191))
@@ -1487,9 +1487,9 @@ class DataServiceImpl
     filter: Filter<Document>,
     replacement: Document,
     options?: ReplaceOptions
-  ): Promise<void> {
+  ): Promise<UpdateResult> {
     const coll = this._collection(ns, 'CRUD');
-    await coll.replaceOne(filter, replacement, options);
+    return await coll.replaceOne(filter, replacement, options);
   }
 
   @op(mongoLogId(1_001_000_046), ([ns, , , executionOptions]) => {

@@ -50,6 +50,12 @@ export async function listCSVFields({
       delimiter,
       newline,
       step: function (results: Papa.ParseStepResult<string[]>, parser) {
+        // The analysis and the import skip blank lines too
+        const [first, ...others] = results.data;
+        if (lines === 0 && first === '' && others.length === 0) {
+          return;
+        }
+
         ++lines;
         debug('listCSVFields:step', lines, results);
 

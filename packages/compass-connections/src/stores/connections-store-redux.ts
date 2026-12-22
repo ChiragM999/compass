@@ -494,6 +494,25 @@ export function getDataServiceForConnection(connectionId: ConnectionId) {
 }
 
 /**
+ * Closes the tabs that have nothing to lose, returns true if others are left
+ */
+type UnexpectedCloseHandler = (connectionId: ConnectionId) => boolean;
+const unexpectedCloseHandlers = new Set<UnexpectedCloseHandler>();
+
+export function addUnexpectedCloseHandler(handler: UnexpectedCloseHandler) {
+  unexpectedCloseHandlers.add(handler);
+  return () => {
+    unexpectedCloseHandlers.delete(handler);
+  };
+}
+
+function hasUnsavedWorkAfterClose(connectionId: ConnectionId): boolean {
+  return Array.from(unexpectedCloseHandlers, (handler) =>
+    handler(connectionId)
+  ).includes(true);
+}
+
+/**
  * Connection secrets are stored in-memory even after disconnecting (even if
  * storing secrets to persistent store is disabled). That was when re-connecting
  * to connections with secrets inside the same session, we make it a bit easier
@@ -1915,6 +1934,16 @@ const performConnection = (
       dataService.on('close', () => {
         serviceClosed = true;
         if (DataServiceForConnection.get(connectionInfo.id) === dataService) {
+          if (hasUnsavedWorkAfterClose(connectionInfo.id)) {
+            // Tabs only render while their connection counts as connected
+            openToast(`transport-closed-${connectionInfo.id}`, {
+              title: 'Connection closed unexpectedly',
+              description:
+                'Tabs with unsaved work stay open so that you can copy it, the other tabs were closed. Then disconnect and connect again from the sidebar.',
+              variant: 'warning',
+            });
+            return;
+          }
           dispatch(cleanupConnection(connectionInfo.id));
           dispatch({
             type: ActionTypes.Disconnect,

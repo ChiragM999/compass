@@ -85,7 +85,10 @@ export default class DateEditor extends StandardEditor {
    */
   value(): string {
     const value = this.element.currentValue;
-    if (!this.editing && this.element.isCurrentTypeValid()) {
+    if (
+      this.element.isCurrentTypeValid() &&
+      (!this.editing || typeof value !== 'string')
+    ) {
       return this._formattedValue();
     }
     return String(value);

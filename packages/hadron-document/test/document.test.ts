@@ -1,8 +1,8 @@
 import { expect } from 'chai';
-import { ObjectId, Long, Int32, Double, Decimal128 } from 'bson';
+import { ObjectId, Long, Int32, Double, Decimal128, UUID } from 'bson';
 import Sinon from 'sinon';
-import Document, { DocumentEvents } from '../src/';
-import type { BSONValue } from '../src/';
+import Document, { DocumentEvents, getEditorByType } from '../src/';
+import type { BSONValue, Element } from '../src/';
 import SharedExamples from './shared-examples';
 
 function updateDocOf(doc: Document) {
@@ -131,6 +131,67 @@ describe('Document', function () {
           { c: 'inner mixed' },
         ]);
       });
+    });
+  });
+
+  describe('#completeEdits', function () {
+    function type(element: Element | undefined, text: string) {
+      if (!element) throw new Error('No such field');
+      const Editor = getEditorByType(element.currentType);
+      const editor = new Editor(element, element.currentType);
+      editor.start();
+      editor.edit(text);
+      expect(element.currentValue).to.equal(text);
+    }
+
+    it('casts text that an editor has not completed', function () {
+      const id = new ObjectId();
+      const uuid = new UUID();
+      const doc = new Document({
+        nested: { long: Long.fromNumber(1) },
+        list: [new Double(1.5)],
+        decimal: Decimal128.fromString('1'),
+        date: new Date(0),
+        id: new ObjectId(),
+        uuid: new UUID(),
+        text: 'a',
+      });
+      type(doc.getChild(['nested', 'long']), '42');
+      type(doc.getChild(['list', 0]), '2.5');
+      type(doc.get('decimal'), '3.1');
+      type(doc.get('date'), '2026-01-01');
+      type(doc.get('id'), id.toHexString());
+      type(doc.get('uuid'), uuid.toHexString());
+      type(doc.get('text'), '42');
+      doc.completeEdits();
+      expect(doc.generateObject()).to.deep.equal({
+        nested: { long: Long.fromNumber(42) },
+        list: [new Double(2.5)],
+        decimal: Decimal128.fromString('3.1'),
+        date: new Date('2026-01-01'),
+        id,
+        uuid: uuid.toBinary(),
+        text: '42',
+      });
+    });
+
+    it('shows a completed date as ISO text in an editor that is still open', function () {
+      const element = new Document({ date: new Date(0) }).get('date');
+      if (!element) throw new Error('No such field');
+      const Editor = getEditorByType(element.currentType);
+      const editor = new Editor(element, element.currentType);
+      editor.start();
+      element.edit(new Date(0));
+      expect(editor.value()).to.equal('1970-01-01T00:00:00.000+00:00');
+    });
+
+    it('leaves invalid text and untouched values alone', function () {
+      const doc = new Document({ n: Long.fromNumber(1), d: new Date(0) });
+      doc.get('n')?.setInvalid('abc', 'Int64', 'Invalid');
+      doc.completeEdits();
+      expect(doc.get('n')?.currentValue).to.equal('abc');
+      expect(doc.getInvalidElements().size).to.equal(1);
+      expect(doc.get('d')?.isModified()).to.equal(false);
     });
   });
 

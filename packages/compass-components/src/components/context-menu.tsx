@@ -106,6 +106,8 @@ export function ContextMenu({
         open={menu.isOpen}
         setOpen={menu.close}
         justify="start"
+        // The default of 344 hides the last items of a document's menu
+        maxHeight={640}
         className={cx(menuStyles, contextMenuClassName)}
       >
         {itemGroups.map(
@@ -228,3 +230,5 @@ export function useContextMenuGroups(
     [contextMenu, readGroups]
   );
 }
+
+export { createContextMenuRef } from '@mongodb-js/compass-context-menu';

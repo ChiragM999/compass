@@ -12,6 +12,23 @@ type Registry = ReturnType<typeof getLocalAppRegistryForTab>;
 
 const isMac = navigator.userAgent.includes('Mac');
 const viewKeys = ['L', 'J', 'T'];
+const directKeys = new Map([
+  ['Enter', { code: 'Enter', label: 'Enter', mod: true }],
+  ['F', { code: 'KeyL', label: 'L', mod: true }],
+  ['E', { code: 'KeyE', label: 'E', mod: true }],
+  ['H', { code: 'F5', label: 'F5', mod: false }],
+]);
+
+export function getDirectKey(event: KeyboardEvent, mod: boolean) {
+  if (event.shiftKey || event.getModifierState('AltGraph')) return;
+  const code = event.code === 'NumpadEnter' ? 'Enter' : event.code;
+  const unmodified = !event.ctrlKey && !event.metaKey && !event.altKey;
+  for (const [key, binding] of directKeys) {
+    if (code === binding.code && (binding.mod ? mod : unmodified)) {
+      return key;
+    }
+  }
+}
 
 export function getViewKey(event: KeyboardEvent) {
   // Option alone types symbols on macOS. Leave AltGr combinations alone too.
@@ -69,6 +86,14 @@ function getDocumentCommands(registry: Registry) {
   return handlers;
 }
 
+export function isCollectionWriteBlocked(registry: Registry) {
+  let blocked = false;
+  registry.emit('get-collection-write-blocked', (value: boolean) => {
+    blocked = value;
+  });
+  return blocked;
+}
+
 function runDocumentCommand(
   store: Store,
   tabId: string,
@@ -77,6 +102,7 @@ function runDocumentCommand(
   const tab = getActiveTab(store.getState());
   if (tab?.type !== 'Collection' || tab.id !== tabId) return;
   const registry = getLocalAppRegistryForTab(tabId);
+  if (name === 'insert' && isCollectionWriteBlocked(registry)) return;
   if (tab.subTab === 'Documents') {
     getDocumentCommands(registry)?.[name]?.();
     return;
@@ -117,24 +143,30 @@ export function getCollectionCommands(store: Store): CollectionCommand[] {
     preferences.getPreferences();
   const { connectionId, namespace, id } = tab;
   const info = state.collectionInfo[`${connectionId}.${namespace}`];
-  const writable = !readOnly && info && !info.isReadonly;
+  const registry = getLocalAppRegistryForTab(id);
+  const writable =
+    !readOnly &&
+    info &&
+    !info.isReadonly &&
+    !isCollectionWriteBlocked(registry);
   const commands: CollectionCommand[] = [];
   const prefix = isMac ? 'Cmd' : 'Ctrl';
   function add(group: string, label: string, key: string, run: Command['run']) {
     const digit = viewKeys.indexOf(key) + 1;
-    const direct = digit ? `${isMac ? 'Cmd+Option' : 'Alt'}+${digit} / ` : '';
+    const binding = directKeys.get(key);
+    const direct = digit
+      ? `${isMac ? 'Cmd+Option' : 'Alt'}+${digit}`
+      : binding && `${binding.mod ? prefix + '+' : ''}${binding.label}`;
     commands.push({
       group,
       label,
       key,
       run,
-      shortcut: `${direct}${prefix}+Shift+Y ${key}`,
+      shortcut: [direct, `${prefix}+K ${key}`].filter(Boolean).join(' / '),
     });
   }
   const handlers =
-    tab.subTab === 'Documents'
-      ? getDocumentCommands(getLocalAppRegistryForTab(id))
-      : undefined;
+    tab.subTab === 'Documents' ? getDocumentCommands(registry) : undefined;
   for (const [name, label, key] of documents) {
     if (
       (handlers && !handlers[name]) ||
@@ -152,14 +184,15 @@ export function getCollectionCommands(store: Store): CollectionCommand[] {
   }
   if (enableImportExport) {
     if (writable && (!handlers || handlers.insert)) {
-      add('Collection', 'Import data', 'I', () =>
+      add('Collection', 'Import data', 'I', () => {
+        if (isCollectionWriteBlocked(registry)) return;
         globalAppRegistry.emit(
           'open-import',
           { namespace, origin: 'menu' },
           { connectionId },
           {}
-        )
-      );
+        );
+      });
     }
     add('Collection', 'Export collection', 'U', () =>
       globalAppRegistry.emit(

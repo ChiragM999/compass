@@ -3,10 +3,12 @@ import { Link } from '@mongodb-js/compass-components';
 
 export const runPipelineConfirmationDescription = ({
   typeOfWrite,
+  mayReplaceCollection,
   stage,
   ns,
 }: {
   typeOfWrite: string;
+  mayReplaceCollection: boolean;
   stage: { name: string; link: string };
   ns: string | null;
 }) => {
@@ -24,7 +26,10 @@ export const runPipelineConfirmationDescription = ({
       ) : (
         <>that may alter or overwrite a collection</>
       )}
-      . Do you wish to proceed?
+      .
+      {mayReplaceCollection &&
+        ' An existing collection with this name would be replaced.'}{' '}
+      Do you wish to proceed?
     </div>
   );
 };

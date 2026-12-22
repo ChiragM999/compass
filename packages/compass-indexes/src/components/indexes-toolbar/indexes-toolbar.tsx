@@ -111,10 +111,12 @@ export const IndexesToolbar: React.FunctionComponent<IndexesToolbarProps> = ({
   isViewPipelineSearchQueryable = true,
 }) => {
   const {
+    readOnly,
     readWrite: preferencesReadWrite,
     enableAtlasSearchIndexes,
     enableIndexesManagement,
   } = usePreferences([
+    'readOnly',
     'readWrite',
     'enableAtlasSearchIndexes',
     'enableIndexesManagement',
@@ -130,7 +132,7 @@ export const IndexesToolbar: React.FunctionComponent<IndexesToolbarProps> = ({
       VIEW_PIPELINE_UTILS.isVersionSearchCompatibleForViewsCompass(
         serverVersion
       )) &&
-    (!preferencesReadWrite || enableIndexesManagement) &&
+    ((!readOnly && !preferencesReadWrite) || enableIndexesManagement) &&
     !errorMessage;
   const refreshButtonIcon = isRefreshing ? (
     <div className={spinnerStyles}>

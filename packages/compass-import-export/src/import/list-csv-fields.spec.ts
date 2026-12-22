@@ -105,6 +105,16 @@ describe('listCSVFields', function () {
     ).to.be.rejectedWith(TypeError, /The encoded data was not valid/);
   });
 
+  it('skips blank lines before the header', async function () {
+    const result = await listCSVFields({
+      input: Readable.from('\nid,name\n1,lamp\n'),
+      delimiter: ',',
+      newline: '\n',
+    });
+    expect(result.headerFields).to.deep.equal(['id', 'name']);
+    expect(result.preview).to.deep.equal([['1', 'lamp']]);
+  });
+
   it('strips the BOM character', async function () {
     const text = await fs.promises.readFile(fixtures.csv.good_commas, 'utf8');
     const input = Readable.from('\uFEFF' + text);

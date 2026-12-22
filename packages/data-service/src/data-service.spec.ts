@@ -2875,6 +2875,33 @@ describe('DataService', function () {
         ]);
       });
 
+      it('uses the privileges when Atlas refuses to list collections', async function () {
+        const dataService = createDataServiceWithMockedClient({
+          commands: {
+            connectionStatus: {
+              authInfo: {
+                authenticatedUserPrivileges: [
+                  {
+                    resource: { db: 'foo', collection: 'bar' },
+                    actions: ['find'],
+                  },
+                ],
+              },
+            },
+          },
+          collections: {
+            foo: new MongoServerError({
+              code: 8000,
+              codeName: 'AtlasError',
+              message:
+                'user is not allowed to do action [listCollections] on [foo.]',
+            }),
+          },
+        });
+        const colls = await dataService.listCollections('foo');
+        expect(colls.map(({ name }) => name)).to.deep.eq(['bar']);
+      });
+
       it('propagates a non-authorization listCollections error', async function () {
         const error = new Error('Listing failed');
         const dataService = createDataServiceWithMockedClient({

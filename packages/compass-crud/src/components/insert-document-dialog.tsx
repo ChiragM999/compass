@@ -129,6 +129,7 @@ export type InsertDocumentDialogProps = InsertCSFLEWarningBannerProps & {
   insertDocument: () => void;
   insertMany: () => void;
   isOpen: boolean;
+  writesBlocked?: boolean;
   inProgress?: boolean;
   error: WriteError;
   mode: 'modifying' | 'error';
@@ -214,6 +215,7 @@ const DocumentOrJsonView: React.FC<{
  */
 const InsertDocumentDialog: React.FC<InsertDocumentDialogProps> = ({
   isOpen,
+  writesBlocked = false,
   inProgress: insertInProgress = false,
   insertView,
   editorText: editorTextFromStore,
@@ -486,6 +488,7 @@ const InsertDocumentDialog: React.FC<InsertDocumentDialogProps> = ({
       onCancel={closeInsertDocumentDialog}
       submitButtonText="Insert"
       submitDisabled={Boolean(
+        writesBlocked ||
         insertInProgress ||
         documentWriteError?.retryDisabled ||
         isTextParsePending ||

@@ -71,6 +71,24 @@ describe('ExportToLanguagePlugin', function () {
       ).to.eq(allTypesPrettyStr);
     });
 
+    it('warns when Go leaves out the collation of a delete', async function () {
+      const { localAppRegistry } = render(<Plugin namespace="shop.orders" />);
+      localAppRegistry.emit(
+        'open-query-export-to-language',
+        { filter: '{ name: "a" }', collation: '{ locale: "en" }' },
+        'Delete Query'
+      );
+      await screen.findByTestId('export-to-language-output');
+      const warning = 'This export omits the query’s collation setting.';
+      expect(screen.queryByText(warning)).to.not.exist;
+      const outputField = within(
+        screen.getByTestId('export-to-language-output-field')
+      );
+      userEvent.click(outputField.getByRole('button', { name: /Python/ }));
+      userEvent.click(await screen.findByRole('option', { name: 'Go' }));
+      expect(await screen.findByText(warning)).to.exist;
+    });
+
     it('should show other query options in the export', async function () {
       const { localAppRegistry } = render(
         <Plugin namespace="db.coll"></Plugin>

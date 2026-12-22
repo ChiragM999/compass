@@ -18,6 +18,7 @@ import {
 import { fieldStoreServiceLocator } from '@mongodb-js/compass-field-store';
 import { queryBarServiceLocator } from '@mongodb-js/compass-query-bar';
 import { telemetryLocator } from '@mongodb-js/compass-telemetry/provider';
+import { workspacesServiceLocator } from '@mongodb-js/compass-workspaces/provider';
 import type {
   OptionalDataServiceProps,
   RequiredDataServiceProps,
@@ -65,6 +66,7 @@ const CompassDocumentsPluginProvider = registerCompassPlugin(
       connectionScopedAppRegistryLocator<EmittedAppRegistryEvents>,
     queryBar: queryBarServiceLocator,
     collection: collectionModelLocator,
+    workspaces: workspacesServiceLocator,
   }
 );
 
@@ -72,7 +74,7 @@ export const CompassDocumentsPlugin = {
   name: 'Documents' as const,
   provider: CompassDocumentsPluginProvider,
   content: DocumentList as any, // as any because of reflux store
-  header: CrudTabTitle as any, // as any because of reflux store
+  header: CrudTabTitle,
 };
 
 export default DocumentList;

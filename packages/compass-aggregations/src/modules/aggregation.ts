@@ -2,10 +2,10 @@ import HadronDocument from '@mongodb-js/hadron-document';
 import type { Action, Reducer } from 'redux';
 import type { AggregateOptions, Document, MongoServerError } from 'mongodb';
 import {
+  openToast,
   showConfirmation,
   ConfirmationModalVariant,
 } from '@mongodb-js/compass-components';
-import type { MongoDBInstance } from '@mongodb-js/mongodb-instance-model';
 import toNS from '@mongodb-js/mongodb-ns';
 import type { PreferencesAccess } from '@mongodb-js/compass-preferences-model';
 import { DEFAULT_MAX_TIME_MS } from '../constants';
@@ -44,6 +44,7 @@ export const WriteOperation = {
   Alter: 'altering',
   Create: 'creating',
   Overwrite: 'overwriting',
+  Unknown: 'writing to',
 } as const;
 
 export const ActionTypes = {
@@ -247,13 +248,29 @@ const reducer: Reducer<State, Action> = (state = INITIAL_STATE, action) => {
   return state;
 };
 
+// The cached list of collections can be older than a change in another window
+const getTypeOfOutWrite = async (
+  dataService: DataService,
+  destinationNamespace: string | null
+) => {
+  if (!destinationNamespace) {
+    return WriteOperation.Overwrite;
+  }
+  const { database, collection } = toNS(destinationNamespace);
+  try {
+    return (await dataService.collectionInfo(database, collection))
+      ? WriteOperation.Overwrite
+      : WriteOperation.Create;
+  } catch {
+    return WriteOperation.Unknown;
+  }
+};
+
 const confirmWriteOperationIfNeeded = async ({
-  instance,
   dataService,
   namespace,
   pipeline,
 }: {
-  instance: MongoDBInstance;
   dataService: DataService;
   namespace: string;
   pipeline: Document[];
@@ -272,34 +289,23 @@ const confirmWriteOperationIfNeeded = async ({
   );
 
   if (lastStageOperator === '$out') {
-    let isOverwritingCollection: boolean;
-
-    if (destinationNamespace) {
-      const { database, collection } = toNS(destinationNamespace);
-      isOverwritingCollection = !!(await instance.getNamespace({
-        dataService,
-        database,
-        collection,
-      }));
-    } else {
-      isOverwritingCollection = true;
-    }
-
-    typeOfWrite = isOverwritingCollection
-      ? WriteOperation.Overwrite
-      : WriteOperation.Create;
+    typeOfWrite = await getTypeOfOutWrite(dataService, destinationNamespace);
   } else {
     typeOfWrite = WriteOperation.Alter;
   }
 
   return await showConfirmation({
     variant:
-      typeOfWrite === WriteOperation.Overwrite
+      typeOfWrite === WriteOperation.Overwrite ||
+      typeOfWrite === WriteOperation.Unknown
         ? ConfirmationModalVariant.Danger
         : ConfirmationModalVariant.Default,
     title: 'A write operation will occur',
     description: runPipelineConfirmationDescription({
       typeOfWrite,
+      mayReplaceCollection:
+        typeOfWrite === WriteOperation.Create ||
+        typeOfWrite === WriteOperation.Unknown,
       stage: {
         name: lastStageOperator,
         link: WRITE_STAGE_LINK[
@@ -317,14 +323,7 @@ export const runAggregation = (): PipelineBuilderThunkAction<Promise<void>> => {
   return async (
     dispatch,
     getState,
-    {
-      pipelineBuilder,
-      instance,
-      dataService,
-      track,
-      connectionInfoRef,
-      preferences,
-    }
+    { pipelineBuilder, dataService, track, connectionInfoRef, preferences }
   ) => {
     const state = getState();
     if (!state.collationString.isParsing && !state.collationString.isValid) {
@@ -334,7 +333,6 @@ export const runAggregation = (): PipelineBuilderThunkAction<Promise<void>> => {
 
     if (
       !(await confirmWriteOperationIfNeeded({
-        instance,
         dataService,
         namespace: getState().namespace,
         pipeline,
@@ -443,6 +441,7 @@ const fetchAggregationData = (
       track,
       connectionInfoRef,
       connectionScopedAppRegistry,
+      pipelineBuilder,
     }
   ) => {
     const {
@@ -451,6 +450,7 @@ const fetchAggregationData = (
       dataService: { dataService },
       aggregation: { limit, abortController: _abortController, pipeline },
       collationString,
+      aggregationWorkspaceId,
     } = getState();
 
     if (!dataService) {
@@ -464,6 +464,13 @@ const fetchAggregationData = (
     const signal = abortController.signal;
     dispatch({ type: ActionTypes.AggregationStarted, abortController });
 
+    const lastStage = pipeline[pipeline.length - 1];
+    const lastStageOperator = getStageOperator(lastStage) ?? '';
+    const isMergeOrOut = ['$merge', '$out'].includes(lastStageOperator);
+    const outputToastId = `output-pipeline-${aggregationWorkspaceId}`;
+    const outputNamespace =
+      getDestinationNamespaceFromStage(namespace, lastStage) ?? namespace;
+
     try {
       const collation = await getCollationForExecution(collationString);
       const options: AggregateOptions = {
@@ -471,12 +478,6 @@ const fetchAggregationData = (
         collation: collation ?? undefined,
         comment: RUN_AGGREGATION_COMMENT,
       };
-
-      const lastStage = pipeline[pipeline.length - 1];
-
-      const isMergeOrOut = ['$merge', '$out'].includes(
-        getStageOperator(lastStage) ?? ''
-      );
 
       const documents = await aggregatePipeline({
         dataService,
@@ -502,6 +503,14 @@ const fetchAggregationData = (
             pipeline[pipeline.length - 1]
           )
         );
+        if (pipelineBuilder.isDisposed) {
+          openToast(outputToastId, {
+            title: `${lastStageOperator} finished`,
+            description: `The results were written to ${outputNamespace}.`,
+            variant: 'success',
+            timeout: 10000,
+          });
+        }
       }
 
       if (documents.length === 0) {
@@ -525,6 +534,14 @@ const fetchAggregationData = (
         return;
       }
       const error = e instanceof Error ? e : new Error(String(e));
+      // The tab that would show the error is closed
+      if (isMergeOrOut && pipelineBuilder.isDisposed) {
+        openToast(outputToastId, {
+          title: `${lastStageOperator} to ${outputNamespace} failed`,
+          description: error.message,
+          variant: 'warning',
+        });
+      }
       dispatch({
         type: ActionTypes.AggregationFailed,
         error: getAggregationError(error),

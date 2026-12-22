@@ -2,6 +2,7 @@ import React from 'react';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import {
+  act,
   screen,
   within,
   userEvent,
@@ -9,8 +10,16 @@ import {
 } from '@mongodb-js/testing-library-compass';
 import type { PreferencesAccess } from '@mongodb-js/compass-preferences-model';
 import { createSandboxFromDefaultPreferences } from '@mongodb-js/compass-preferences-model';
+import AppRegistry, {
+  AppRegistryProvider,
+} from '@mongodb-js/compass-app-registry';
+import {
+  type DocumentCommands,
+  IsVisibleWorkspaceTabContext,
+} from '@mongodb-js/compass-workspaces/provider';
 import { renderWithQueryBar } from '../../test/render-with-query-bar';
 import { CrudToolbar } from './crud-toolbar';
+import { ConfirmationModalArea } from '@mongodb-js/compass-components';
 
 const noop = () => {
   /* noop */
@@ -26,10 +35,10 @@ const bulkActionsText = 'Bulk';
 describe('CrudToolbar Component', function () {
   let preferences: PreferencesAccess;
 
-  function renderCrudToolbar(
+  function getCrudToolbar(
     props?: Partial<React.ComponentProps<typeof CrudToolbar>>
   ) {
-    return renderWithQueryBar(
+    return (
       <CrudToolbar
         activeDocumentView="List"
         count={55}
@@ -62,13 +71,101 @@ describe('CrudToolbar Component', function () {
         queryLimit={0}
         querySkip={0}
         {...props}
-      />,
-      { preferences }
+      />
     );
+  }
+
+  function renderCrudToolbar(
+    props?: Partial<React.ComponentProps<typeof CrudToolbar>>
+  ) {
+    return renderWithQueryBar(getCrudToolbar(props), { preferences });
   }
 
   beforeEach(async function () {
     preferences = await createSandboxFromDefaultPreferences();
+  });
+
+  it('offers its commands only while it is visible', function () {
+    const registry = new AppRegistry();
+    const refreshDocuments = sinon.spy();
+    const onReady = sinon.spy();
+    registry.on('document-commands-ready', onReady);
+    const getToolbar = (isVisible: boolean) => (
+      <AppRegistryProvider localAppRegistry={registry}>
+        <IsVisibleWorkspaceTabContext.Provider value={isVisible}>
+          {getCrudToolbar({ refreshDocuments })}
+        </IsVisibleWorkspaceTabContext.Provider>
+      </AppRegistryProvider>
+    );
+    const getCommands = () => {
+      const collected: DocumentCommands[] = [];
+      registry.emit('get-document-commands', (commands: DocumentCommands) => {
+        collected.push(commands);
+      });
+      return collected;
+    };
+
+    const { rerender } = renderWithQueryBar(getToolbar(true), { preferences });
+    expect(getCommands()).to.have.lengthOf(1);
+    expect(getCommands()[0]).to.include.keys('filter', 'refresh', 'list');
+
+    rerender(getToolbar(false));
+    expect(getCommands()).to.have.lengthOf(0);
+    onReady.resetHistory();
+
+    rerender(getToolbar(true));
+    // A command that switches to the documents waits for this
+    expect(onReady).to.have.been.called;
+    const commands = getCommands();
+    expect(commands).to.have.lengthOf(1);
+    commands[0].refresh?.();
+    expect(refreshDocuments).to.have.been.calledOnce;
+  });
+
+  it('confirms destructive commands once, restores focus on cancel, and runs on discard', async function () {
+    const registry = new AppRegistry();
+    const refreshDocuments = sinon.spy();
+    const onApplyClicked = sinon.spy();
+    renderWithQueryBar(
+      <AppRegistryProvider localAppRegistry={registry}>
+        <ConfirmationModalArea />
+        <IsVisibleWorkspaceTabContext.Provider value>
+          <input aria-label="Document field" />
+          {getCrudToolbar({
+            refreshDocuments,
+            onApplyClicked,
+            hasUnsavedEdits: () => true,
+          })}
+        </IsVisibleWorkspaceTabContext.Provider>
+      </AppRegistryProvider>,
+      { preferences }
+    );
+    let commands: DocumentCommands = {};
+    registry.emit('get-document-commands', (value: DocumentCommands) => {
+      commands = value;
+    });
+    const field = screen.getByRole('textbox', { name: 'Document field' });
+    field.focus();
+    act(() => {
+      commands.refresh?.();
+      commands.find?.();
+    });
+
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog).to.contain.text('Discard unsaved changes?');
+    expect(refreshDocuments).not.to.have.been.called;
+    expect(onApplyClicked).not.to.have.been.called;
+    userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(document.activeElement).to.equal(field));
+
+    act(() => commands.refresh?.());
+    userEvent.click(
+      within(await screen.findByRole('dialog')).getByRole('button', {
+        name: 'Discard',
+      })
+    );
+    await waitFor(() => expect(refreshDocuments).to.have.been.calledOnce);
+    expect(onApplyClicked).not.to.have.been.called;
   });
 
   it('renders the query bar role', function () {

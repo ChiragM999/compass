@@ -3,9 +3,14 @@ import type { RenderConnectionsOptions } from '@mongodb-js/testing-library-compa
 import {
   createDefaultConnectionInfo,
   render,
+  screen,
+  userEvent,
+  wait,
   waitFor,
 } from '@mongodb-js/testing-library-compass';
+import { registerCompassPlugin } from '@mongodb-js/compass-app-registry';
 import { expect } from 'chai';
+import { connectionsLocator } from './provider';
 
 function renderCompassConnections(opts?: RenderConnectionsOptions) {
   return render(
@@ -57,6 +62,38 @@ describe('CompassConnections', function () {
     expect(await connectionStorage.load({ id: 'autoconnect' })).to.eq(
       undefined
     );
+  });
+
+  it('asks before Edit Connection disconnects', async function () {
+    const connection = createDefaultConnectionInfo();
+    let canDisconnect = false;
+    const Guard = registerCompassPlugin(
+      {
+        name: 'Guard',
+        component: () => null,
+        activate(_props, { connections }, { addCleanup, cleanup }) {
+          addCleanup(
+            connections.addBeforeDisconnectHandler(() => canDisconnect)
+          );
+          return { store: { state: {} }, deactivate: cleanup };
+        },
+      },
+      { connections: connectionsLocator }
+    );
+    const { connectionsStore } = render(<Guard />, {
+      connections: [connection],
+    });
+    const getStatus = () =>
+      connectionsStore.getState().connections.byId[connection.id].status;
+    await connectionsStore.actions.connect(connection);
+    connectionsStore.actions.editConnection(connection.id);
+    const button = await screen.findByRole('button', { name: 'Disconnect' });
+    userEvent.click(button);
+    await wait(10);
+    expect(getStatus()).to.equal('connected');
+    canDisconnect = true;
+    userEvent.click(button);
+    await waitFor(() => expect(getStatus()).to.equal('disconnected'));
   });
 
   it('cleans-up connections when unmounted', async function () {

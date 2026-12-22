@@ -1,14 +1,21 @@
 import { expect } from 'chai';
 import { Binary, UUID } from 'bson';
+import toNS from '@mongodb-js/mongodb-ns';
+import sinon from 'sinon';
+import { createDefaultConnectionInfo } from '@mongodb-js/testing-library-compass';
+import { createNoopTrack } from '@mongodb-js/compass-telemetry/provider';
 import { toJSString } from '@mongodb-js/shell-bson-parser';
 import { configureStore } from '../stores/store';
 
+import { enableEditRules } from './edit-mode';
 import reducer, {
   checkValidator,
   validationActionChanged,
   validationLevelChanged,
   validatorChanged,
   validationFetched,
+  fetchValidation,
+  saveValidation,
   validationSaveFailed,
 } from './validation';
 
@@ -30,6 +37,49 @@ describe('validation module', function () {
       const { syntaxError } = await checkValidator('{ $jsonSchema: ');
       expect(syntaxError).to.not.equal(null);
     });
+  });
+
+  describe('#saveValidation', function () {
+    for (const [title, validation] of [
+      ['without validation', undefined],
+      ['with only a level', { validationLevel: 'strict' }],
+    ] as const) {
+      it(`applies the first rules of a collection ${title}`, async function () {
+        const updateCollection = sinon.stub().resolves({});
+        const store = configureStore(
+          { namespace: toNS('shop.orders') },
+          {
+            ...services,
+            track: createNoopTrack(),
+            connectionInfoRef: {
+              current: { ...createDefaultConnectionInfo(), title: 'shop' },
+            },
+            dataService: {
+              aggregate: sinon.stub(),
+              sampleCursor: sinon.stub(),
+              isCancelError: (error): error is Error => error === undefined,
+              collectionInfo: sinon.stub().resolves({ validation }),
+              updateCollection,
+            },
+          }
+        );
+        await store.dispatch(fetchValidation(store.getState().namespace));
+        store.dispatch(enableEditRules());
+        await store.dispatch(
+          saveValidation({
+            validator: '{ total: { $exists: true } }',
+            validationAction: 'error',
+            validationLevel: 'strict',
+          })
+        );
+        expect(store.getState().validation.error).to.equal(null);
+        expect(updateCollection).to.have.been.calledOnceWith('shop.orders', {
+          validator: { total: { $exists: true } },
+          validationAction: 'error',
+          validationLevel: 'strict',
+        });
+      });
+    }
   });
 
   describe('#reducer', function () {

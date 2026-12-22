@@ -180,7 +180,19 @@ class CompassMainConnectionStorage implements ConnectionStorage {
         signal?.throwIfAborted();
         const { secrets, connectionInfo: connectionInfoWithoutSecrets } =
           extractSecrets(connectionInfo);
-        const connectionSecrets = this.encryptSecrets(secrets);
+        let connectionSecrets: string | undefined;
+        let encryptionFailed = false;
+        try {
+          connectionSecrets = this.encryptSecrets(secrets);
+        } catch (err) {
+          encryptionFailed = true;
+          log.error(
+            mongoLogId(1_001_000_202),
+            'Connection Storage',
+            'Failed to encrypt secrets',
+            { error: err instanceof Error ? err.name : undefined }
+          );
+        }
         // Credentials that were typed in again replace the unreadable ones
         if (
           this.unavailableSecrets.has(connectionInfo.id) &&
@@ -190,7 +202,12 @@ class CompassMainConnectionStorage implements ConnectionStorage {
             'Saved credentials are unavailable. Enter them again, or restart the application after restoring access to the system key store.'
           );
         }
-        if (!connectionSecrets && !safeStorage?.isEncryptionAvailable()) {
+        // Without a key store a new connection is saved without its password,
+        // but one that has a saved password must keep it
+        if (
+          !connectionSecrets &&
+          (encryptionFailed || !safeStorage?.isEncryptionAvailable())
+        ) {
           const existing = await this.userData
             .readOne(connectionInfo.id, { ignoreErrors: false })
             .catch((error: unknown) => {

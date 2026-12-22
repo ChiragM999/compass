@@ -76,6 +76,25 @@ describe('Settings [Component]', function () {
         expect(toggleSettingsIsExpandedSpy.calledOnce).to.equal(true);
       });
 
+      it('can empty the number fields and only applies valid numbers', function () {
+        const setSampleSize = sinon.spy();
+        renderSettings({
+          isExpanded: true,
+          setSettingsSampleSize: setSampleSize,
+        });
+        const input = screen.getByRole('spinbutton', {
+          name: 'Number of Preview Documents',
+        });
+        const apply = screen.getByTestId('aggregation-settings-apply');
+        userEvent.clear(input);
+        expect(input).to.have.property('value', '');
+        expect(apply.getAttribute('aria-disabled')).to.equal('true');
+        userEvent.type(input, '5');
+        expect(input).to.have.property('value', '5');
+        expect(apply.getAttribute('aria-disabled')).to.equal('false');
+        expect(setSampleSize.lastCall).to.have.been.calledWith(5);
+      });
+
       it('should update the settings, re-run the pipeline, and Close', function () {
         renderSettings({
           isExpanded: true,

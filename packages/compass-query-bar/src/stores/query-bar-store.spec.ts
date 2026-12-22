@@ -18,22 +18,11 @@ describe('createQueryWithHistoryAutocompleter', function () {
   afterEach(function () {
     sinon.restore();
   });
-  it('initializes query text before validation and fetches saved queries on activation', async function () {
-    const mockService = {
-      getQueryFromUserInput: sinon
-        .stub()
-        .resolves({ content: { query: { filter: '{_id: 1}' } } }),
-    };
-    const mockDataService = {
-      sample: sinon.stub().resolves([{ _id: 42 }]),
-      getConnectionString: sinon.stub().returns({
-        hosts: ['localhost:27017'],
-      }),
-    };
-    const { store } = activatePlugin(
+  function activate(query: Record<string, unknown>) {
+    return activatePlugin(
       {
         namespace: 'test.coll',
-        query: { filter: { _id: 42 } },
+        ...query,
         isReadonly: true,
         serverVersion: '6.0.0',
         isSearchIndexesSupported: true,
@@ -46,7 +35,12 @@ describe('createQueryWithHistoryAutocompleter', function () {
       {
         localAppRegistry: new AppRegistry(),
         globalAppRegistry: new AppRegistry(),
-        dataService: mockDataService,
+        dataService: {
+          sample: sinon.stub().resolves([{ _id: 42 }]),
+          getConnectionString: sinon.stub().returns({
+            hosts: ['localhost:27017'],
+          }),
+        },
         recentQueryStorageAccess: {
           getStorage: () => ({
             loadAll: loadAllStub,
@@ -57,7 +51,7 @@ describe('createQueryWithHistoryAutocompleter', function () {
             loadAll: loadAllStub,
           }),
         },
-        atlasAiService: mockService,
+        atlasAiService: {},
         preferences,
         logger: createNoopLogger(),
         track: createNoopTrack(),
@@ -68,9 +62,29 @@ describe('createQueryWithHistoryAutocompleter', function () {
         cleanup: () => {},
       } as any
     );
+  }
+
+  it('applies the query of a saved update, even without applyQuery', function () {
+    const { store } = activate({
+      query: { filter: { _id: 42 }, update: { $set: { a: 1 } } },
+    });
+    expect(
+      store.getState().queryBar.lastAppliedQuery.query.crud?.filter
+    ).to.deep.equal({ _id: 42 });
+  });
+
+  it('initializes query text before validation and fetches saved queries on activation', async function () {
+    const { store } = activate({
+      query: { filter: { _id: 42 } },
+      applyQuery: true,
+    });
     expect(store.getState().queryBar.fields.filter.string).to.equal(
       '{ _id: 42 }'
     );
+    // Applied before validation, for the first page of documents
+    expect(
+      store.getState().queryBar.lastAppliedQuery.query.crud?.filter
+    ).to.deep.equal({ _id: 42 });
     await waitFor(() => {
       expect(loadAllStub).to.have.been.calledTwice;
       expect(store.getState().queryBar.fields.filter.value).to.deep.equal({

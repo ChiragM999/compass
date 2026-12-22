@@ -294,6 +294,7 @@ const EditActionsFooter: React.FunctionComponent<{
   modified?: boolean;
   validationError?: Error | null;
   isReplacement?: boolean;
+  writesBlocked?: boolean;
   renderStatusMessage?(message: string): React.ReactNode;
   onUpdate(force: boolean): void;
   onDelete(): void;
@@ -305,6 +306,7 @@ const EditActionsFooter: React.FunctionComponent<{
   modified = false,
   validationError: initialError = null,
   isReplacement = false,
+  writesBlocked = false,
   renderStatusMessage = renderPlainStatusMessage,
   onUpdate,
   onDelete,
@@ -385,7 +387,7 @@ const EditActionsFooter: React.FunctionComponent<{
             className={button}
             data-testid={isDeleting(status) ? 'delete-button' : 'update-button'}
             onClick={() => {
-              if (doc.writePending) return;
+              if (doc.writePending || writesBlocked) return;
               if (isDeleting(status)) {
                 onDelete();
               } else if (doc.getInvalidElements().size) {
@@ -394,7 +396,11 @@ const EditActionsFooter: React.FunctionComponent<{
                 onUpdate(status === 'UpdateBlocked');
               }
             }}
-            disabled={doc.writePending || isPrimaryActionDisabled(status)}
+            disabled={
+              doc.writePending ||
+              writesBlocked ||
+              isPrimaryActionDisabled(status)
+            }
           >
             {isDeleting(status)
               ? 'Delete'

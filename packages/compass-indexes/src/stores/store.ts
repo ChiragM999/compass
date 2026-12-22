@@ -35,7 +35,7 @@ import {
   stopPollingSearchIndexes,
 } from '../modules/search-indexes';
 import {
-  collectionStatsFetched,
+  collectionStatsChanged,
   extractCollectionStats,
 } from '../modules/collection-stats';
 import { RollingIndexesService } from '../modules/rolling-indexes-service';
@@ -207,7 +207,9 @@ export function activateIndexesPlugin(
     localAppRegistry,
     'open-create-search-index-drawer-view',
     (indexType: SearchIndexType) => {
-      void store.dispatch(openCreateSearchIndexDrawerView(indexType));
+      void ensureLoaded().then(() =>
+        store.dispatch(openCreateSearchIndexDrawerView(indexType))
+      );
     }
   );
 
@@ -232,10 +234,8 @@ export function activateIndexesPlugin(
     store.dispatch(getDescription(instance.description));
   });
 
-  on(collectionModel, 'change:status', (model: Collection, status: string) => {
-    if (status === 'ready') {
-      store.dispatch(collectionStatsFetched(model));
-    }
+  on(collectionModel, 'change:status', (model: Collection) => {
+    store.dispatch(collectionStatsChanged(model));
   });
 
   addCleanup(() => {

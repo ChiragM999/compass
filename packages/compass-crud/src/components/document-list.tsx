@@ -46,6 +46,7 @@ import type { BulkUpdateModalProps } from './bulk-update-modal';
 import BulkUpdateModal from './bulk-update-modal';
 import type { DocumentListViewProps } from './document-list-view';
 import VirtualizedDocumentListView from './virtualized-document-list-view';
+import { DocumentCollectionLinks } from './collection-links';
 import type { DocumentJsonViewProps } from './document-json-view';
 import VirtualizedDocumentJsonView from './virtualized-document-json-view';
 import { RetainedView, useViewRetention } from './table-view/retained-view';
@@ -172,11 +173,13 @@ const DocumentViewComponent: React.FunctionComponent<
     initialScrollTop?: number;
     scrollTriggerRef?: React.Ref<HTMLDivElement>;
     scrollableContainerRef?: React.Ref<HTMLDivElement>;
+    linkRoot: React.RefObject<HTMLDivElement>;
   }
 > = ({
   initialScrollTop,
   scrollTriggerRef,
   scrollableContainerRef,
+  linkRoot,
   columnWidths,
   onColumnWidthChange,
   ...props
@@ -191,7 +194,12 @@ const DocumentViewComponent: React.FunctionComponent<
 
   if (props.view === 'List' || props.view === 'Table') {
     return (
-      <>
+      <DocumentCollectionLinks
+        root={linkRoot}
+        namespace={props.ns}
+        docs={props.docs}
+        store={props.store}
+      >
         <RetainedView visible={props.view === 'List'} retain={retain}>
           <VirtualizedDocumentListView
             {...props}
@@ -211,17 +219,24 @@ const DocumentViewComponent: React.FunctionComponent<
             onColumnWidthChange={onColumnWidthChange}
           />
         </RetainedView>
-      </>
+      </DocumentCollectionLinks>
     );
   }
 
   return (
-    <VirtualizedDocumentJsonView
-      {...props}
-      initialScrollTop={initialScrollTop}
-      scrollTriggerRef={scrollTriggerRef}
-      scrollableContainerRef={scrollableContainerRef}
-    />
+    <DocumentCollectionLinks
+      root={linkRoot}
+      namespace={props.ns}
+      docs={props.docs}
+      store={props.store}
+    >
+      <VirtualizedDocumentJsonView
+        {...props}
+        initialScrollTop={initialScrollTop}
+        scrollTriggerRef={scrollTriggerRef}
+        scrollableContainerRef={scrollableContainerRef}
+      />
+    </DocumentCollectionLinks>
   );
 };
 
@@ -379,6 +394,8 @@ const DocumentList: React.FunctionComponent<DocumentListProps> = (props) => {
     [openImportFileDialog, openInsertDocumentDialog]
   );
 
+  const hasUnsavedEdits = useCallback(() => store.hasUnsavedEdits(), [store]);
+
   const onApplyClicked = useCallback(() => {
     void store.refreshDocuments(true);
   }, [store]);
@@ -501,6 +518,7 @@ const DocumentList: React.FunctionComponent<DocumentListProps> = (props) => {
     [setColumnWidths]
   );
 
+  const linkRoot = useRef<HTMLDivElement>(null);
   const renderPage = useCallback(
     (
       viewProps: DocumentListProps,
@@ -565,6 +583,7 @@ const DocumentList: React.FunctionComponent<DocumentListProps> = (props) => {
               query={query}
               initialScrollTop={currentViewInitialScrollTop}
               scrollableContainerRef={scrollRef}
+              linkRoot={linkRoot}
               scrollTriggerRef={scrollTriggerRef}
               pinnedColumns={pinnedColumns}
               onPinnedColumnsChange={onPinnedColumnsChange}
@@ -621,7 +640,11 @@ const DocumentList: React.FunctionComponent<DocumentListProps> = (props) => {
   const { tellMoreAboutInsight } = useAssistantActions();
 
   return (
-    <div className={documentsContainerStyles} data-testid="compass-crud">
+    <div
+      className={documentsContainerStyles}
+      data-testid="compass-crud"
+      ref={linkRoot}
+    >
       {incompleteResult && (
         <Banner
           variant={BannerVariant.Warning}
@@ -670,6 +693,7 @@ const DocumentList: React.FunctionComponent<DocumentListProps> = (props) => {
             isWritable={isWritable}
             instanceDescription={instanceDescription}
             refreshDocuments={refreshDocuments}
+            hasUnsavedEdits={hasUnsavedEdits}
             resultId={resultId}
             querySkip={query.skip}
             queryLimit={query.limit}
@@ -677,7 +701,7 @@ const DocumentList: React.FunctionComponent<DocumentListProps> = (props) => {
               query: JSON.stringify(query.filter ?? {}),
               isCollectionScan: Boolean(isCollectionScan),
               isSearchIndexesSupported,
-              canCreateIndexes: !preferencesReadWrite,
+              canCreateIndexes: !preferencesReadOnly && !preferencesReadWrite,
               onCreateIndex: store.openCreateIndexModal.bind(store),
               onCreateSearchIndex: store.openCreateSearchIndexModal.bind(store),
               onAssistantButtonClick: tellMoreAboutInsight
@@ -696,43 +720,48 @@ const DocumentList: React.FunctionComponent<DocumentListProps> = (props) => {
         {renderContent}
       </WorkspaceContainer>
 
+      {/* An open dialog keeps its text when the collection turns read-only */}
+      {(isEditable || insert.isOpen) && (
+        <InsertDocumentDialog
+          closeInsertDocumentDialog={closeInsertDocumentDialog}
+          insertDocument={insertDocument}
+          insertMany={insertMany}
+          updateInsertDocText={updateInsertDocText}
+          toggleInsertDocumentView={toggleInsertDocumentView}
+          version={version}
+          ns={ns}
+          updateComment={updateComment}
+          {...insert}
+          writesBlocked={!isEditable}
+        />
+      )}
+      {(isEditable || bulkUpdate.isOpen) && (
+        <BulkUpdateModal
+          ns={ns}
+          filter={bulkUpdate.query?.filter ?? {}}
+          collation={bulkUpdate.query?.collation}
+          count={bulkUpdate.affected}
+          enablePreview={isUpdatePreviewSupported}
+          {...bulkUpdate}
+          writesBlocked={!isEditable}
+          closeBulkUpdateModal={closeBulkUpdateModal}
+          updateBulkUpdatePreview={updateBulkUpdatePreview}
+          runBulkUpdate={runBulkUpdate}
+          saveUpdateQuery={onSaveUpdateQuery}
+        />
+      )}
       {isEditable && (
-        <>
-          <InsertDocumentDialog
-            closeInsertDocumentDialog={closeInsertDocumentDialog}
-            insertDocument={insertDocument}
-            insertMany={insertMany}
-            updateInsertDocText={updateInsertDocText}
-            toggleInsertDocumentView={toggleInsertDocumentView}
-            version={version}
-            ns={ns}
-            updateComment={updateComment}
-            {...insert}
-          />
-          <BulkUpdateModal
-            ns={ns}
-            filter={bulkUpdate.query?.filter ?? {}}
-            collation={bulkUpdate.query?.collation}
-            count={bulkUpdate.affected}
-            enablePreview={isUpdatePreviewSupported}
-            {...bulkUpdate}
-            closeBulkUpdateModal={closeBulkUpdateModal}
-            updateBulkUpdatePreview={updateBulkUpdatePreview}
-            runBulkUpdate={runBulkUpdate}
-            saveUpdateQuery={onSaveUpdateQuery}
-          />
-          <BulkDeleteModal
-            open={bulkDelete.status === 'open'}
-            namespace={ns}
-            documentCount={bulkDelete.affected}
-            filter={bulkDelete.query?.filter ?? {}}
-            collation={bulkDelete.query?.collation}
-            onCancel={onCancelBulkDeleteDialog}
-            onConfirmDeletion={onConfirmBulkDeleteDialog}
-            sampleDocuments={bulkDelete.previews}
-            onExportToLanguage={onExportToLanguageDeleteQuery}
-          />
-        </>
+        <BulkDeleteModal
+          open={bulkDelete.status === 'open'}
+          namespace={ns}
+          documentCount={bulkDelete.affected}
+          filter={bulkDelete.query?.filter ?? {}}
+          collation={bulkDelete.query?.collation}
+          onCancel={onCancelBulkDeleteDialog}
+          onConfirmDeletion={onConfirmBulkDeleteDialog}
+          sampleDocuments={bulkDelete.previews}
+          onExportToLanguage={onExportToLanguageDeleteQuery}
+        />
       )}
     </div>
   );

@@ -142,6 +142,41 @@ describe('<DocumentTableView />', function () {
     );
   }
 
+  for (const { name, value, draft, expected } of [
+    { name: 'string', value: 'before', draft: 'typed', expected: 'typed' },
+    {
+      name: 'date',
+      value: new Date(0),
+      draft: '2020-01-02T00:00:00.000Z',
+      expected: '2020-01-02T00:00:00.000Z',
+    },
+  ]) {
+    it(`keeps a ${name} cell draft when the table unmounts`, function () {
+      const doc = new HadronDocument({ _id: 1, field: value });
+      const { props } = tableProps([doc]);
+      const { result, unmount } = renderHook(() => useDocumentTable(props));
+      const field = result.current.snapshot.fields.find(
+        (column) => column.key === 'field'
+      );
+      if (!field) throw new Error('Missing column for field');
+      const address = { uuid: doc.uuid, columnId: field.id };
+      act(() => result.current.commands.begin(address));
+      act(() => result.current.commands.change(address, draft, false));
+      unmount();
+
+      const current: unknown = doc.get('field')?.currentValue;
+      expect(
+        current instanceof Date ? current.toISOString() : current
+      ).to.equal(expected);
+      const remounted = renderHook(() => useDocumentTable(props));
+      expect(
+        remounted.result.current.snapshot.entries.some(
+          (entry) => entry.kind === 'footer'
+        )
+      ).to.equal(true);
+    });
+  }
+
   describe('virtual scrolling', function () {
     it('uses row overscan across scripted scrollend events and settles after scrolling stops', function () {
       renderTable(documents(100));

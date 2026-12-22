@@ -1,3 +1,7 @@
+import {
+  collectionLinkValueStyles,
+  type CollectionLinkFields,
+} from '../../collection-links';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 
 import type {
@@ -504,6 +508,7 @@ type FieldProps = {
   value: HadronElementType;
   editable: boolean;
   editingEnabled: boolean;
+  linkFields?: CollectionLinkFields;
   onEditStart?: (id: string, field: 'key' | 'value' | 'type') => void;
   lineNumberSize: number;
   onAddElement(el: HadronElementType): void;
@@ -614,6 +619,7 @@ export function useCompactFields(
   const { legacyUUIDDisplayEncoding } = useBSONDisplayOptions();
   const {
     editingEnabled,
+    linkFields,
     editable,
     extraGutterWidth,
     onEditStart,
@@ -656,6 +662,7 @@ export function useCompactFields(
       darkMode,
       editable,
       onEditStart,
+      collectionLink: linkFields?.value(element),
       valueNode: renderBSONCellValue(type, element.currentValue),
       ref: createContextMenuRef(() => fieldMenu(element, query, onUpdateQuery)),
       gutterStyle: {
@@ -683,6 +690,7 @@ function renderFieldRow({
   editable,
   onEditStart,
   valueNode,
+  collectionLink,
   ref,
   gutterStyle,
   toggleExpanded,
@@ -704,6 +712,7 @@ function renderFieldRow({
   modified: boolean;
   darkMode: boolean | undefined;
   valueNode: React.ReactNode;
+  collectionLink?: string;
   ref: React.RefCallback<HTMLElement>;
   gutterStyle?: React.CSSProperties;
   toggleExpanded?: () => void;
@@ -786,8 +795,13 @@ function renderFieldRow({
           </span>
         )}
         <span
-          className={elementValue}
+          className={
+            collectionLink
+              ? cx(elementValue, collectionLinkValueStyles)
+              : elementValue
+          }
           data-testid="hadron-document-element-value"
+          data-collection-link={collectionLink}
         >
           {editingEnabled && valueEditable ? (
             valueNode
@@ -816,6 +830,7 @@ export const HadronElement: React.FunctionComponent<FieldProps> = ({
   value: element,
   editable,
   editingEnabled,
+  linkFields,
   onEditStart,
   lineNumberSize,
   onAddElement,
@@ -856,6 +871,7 @@ export const HadronElement: React.FunctionComponent<FieldProps> = ({
     {
       editable,
       editingEnabled,
+      linkFields,
       onEditStart,
       lineNumberSize,
       onAddElement,
@@ -1073,6 +1089,10 @@ export const HadronElement: React.FunctionComponent<FieldProps> = ({
               }}
             ></KeyEditor>
           ) : undefined,
+        collectionLink:
+          editingEnabled || removed || !value.valid
+            ? undefined
+            : linkFields?.value(element),
         valueNode:
           editingEnabled && value.editable ? (
             <ValueEditor

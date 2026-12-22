@@ -83,11 +83,15 @@ const ResizableSidebar = ({
     () => getStoredWidth(storageKey) ?? initialWidth
   );
   useEffect(() => {
-    if (!storageKey || width === initialWidth) {
+    if (!storageKey) {
       return;
     }
     const timeout = setTimeout(() => {
-      localStorage.setItem(storageKey, String(Math.round(width)));
+      if (width === initialWidth) {
+        localStorage.removeItem(storageKey);
+      } else {
+        localStorage.setItem(storageKey, String(Math.round(width)));
+      }
     }, 300);
     return () => clearTimeout(timeout);
   }, [storageKey, width, initialWidth]);

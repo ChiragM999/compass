@@ -32,6 +32,7 @@ import type { UpdatePreview } from '@mongodb-js/mongodb-data-service';
 import type { TypeCastMap } from '@mongodb-js/hadron-type-checker';
 import type AppRegistry from '@mongodb-js/compass-app-registry';
 import type { ActivateHelpers } from '@mongodb-js/compass-app-registry';
+import type { WorkspacesService } from '@mongodb-js/compass-workspaces/provider';
 import { openToast, showConfirmation } from '@mongodb-js/compass-components';
 import type {
   Collection,
@@ -316,11 +317,16 @@ export async function fetchDocuments(
 
 type CollectionStats = Pick<
   Collection,
-  'document_count' | 'storage_size' | 'free_storage_size' | 'avg_document_size'
+  | 'status'
+  | 'document_count'
+  | 'storage_size'
+  | 'free_storage_size'
+  | 'avg_document_size'
 >;
 const extractCollectionStats = (collection: Collection): CollectionStats => {
   const coll = collection.toJSON();
   return {
+    status: coll.status,
     document_count: coll.document_count,
     storage_size: coll.storage_size,
     free_storage_size: coll.free_storage_size,
@@ -891,6 +897,7 @@ class CrudStoreImpl
    */
   async updateDocument(doc: Document) {
     if (doc.writePending || doc.isJSONEditing || doc.markedForDeletion) return;
+    doc.completeEdits();
     if (doc.getInvalidElements().size) {
       doc.onUpdateError(new Error('The document contains invalid fields.'));
       return;
@@ -981,6 +988,7 @@ class CrudStoreImpl
       (doc.isJSONEditing && !options)
     )
       return;
+    doc.completeEdits();
     if (doc.getInvalidElements().size) {
       doc.onUpdateError(new Error('The document contains invalid fields.'));
       return;
@@ -1123,7 +1131,11 @@ class CrudStoreImpl
           this.setState({ docs });
         }
       } else {
-        doc.onUpdateBlocked();
+        doc.onUpdateBlocked(
+          guarded && hasReorderedKeys(original)
+            ? 'guard-unavailable'
+            : 'conflict'
+        );
       }
     } catch (error) {
       doc.onUpdateError(
@@ -1363,6 +1375,7 @@ class CrudStoreImpl
    * @param {Boolean} clone - Whether this is a clone operation.
    */
   async openInsertDocumentDialog(doc: BSONObject, clone = false) {
+    this.localAppRegistry.emit('collection-tab-interacted');
     const requestId = ++this.insertDialogRequestId;
     const hadronDoc = new HadronDocument(doc);
 
@@ -1857,13 +1870,14 @@ class CrudStoreImpl
 
     let docs: BSONObject[] = [];
     let inserted = 0;
-    let refresh = multiple;
+    let refresh = false;
     let writeStarted = false;
     try {
       if (insertView === 'list') {
         if (!doc) {
           throw new Error('The provided definition is not a valid document.');
         }
+        doc.completeEdits();
         docs = [doc.generateObject()];
       } else {
         const text = editorText ?? '';
@@ -1899,13 +1913,21 @@ class CrudStoreImpl
         return;
       }
       writeStarted = true;
-      if (multiple) {
-        await this.dataService.insertMany(ns, docs);
-      } else {
-        await this.dataService.insertOne(ns, docs[0]);
-      }
-      inserted = docs.length;
+      refresh = multiple;
+      const { acknowledged } = multiple
+        ? await this.dataService.insertMany(ns, docs)
+        : await this.dataService.insertOne(ns, docs[0]);
       refresh = true;
+      if (acknowledged) {
+        inserted = docs.length;
+      } else {
+        openToast('insert-document-unconfirmed', {
+          title: 'Insert was sent',
+          description: 'The server did not confirm the result.',
+          variant: 'note',
+          dismissible: true,
+        });
+      }
       this.track(
         'Document Inserted',
         { mode: insertMode, multiple: docs.length > 1 },
@@ -1952,7 +1974,6 @@ class CrudStoreImpl
         writeError.message = `${inserted} of ${docs.length} documents were inserted. ${writeError.message}`;
       } else if (
         writeStarted &&
-        multiple &&
         !canResume &&
         [
           'MongoBulkWriteError',
@@ -1961,7 +1982,11 @@ class CrudStoreImpl
           'MongoWriteConcernError',
         ].includes(error.name)
       ) {
-        writeError.message = `The number of inserted documents could not be confirmed. ${writeError.message}`;
+        writeError.message = `${
+          multiple
+            ? 'The number of inserted documents'
+            : 'Whether the document was inserted'
+        } could not be confirmed. ${writeError.message}`;
         writeError.retryDisabled = true;
       }
 
@@ -2004,8 +2029,34 @@ class CrudStoreImpl
       });
     }
     if (refresh) {
-      void this.refreshDocuments();
+      this.refreshUnlessEditing();
     }
+  }
+
+  /** Whether loading the documents again would drop something */
+  hasUnsavedEdits(includeUnchanged = true): boolean {
+    // An error hides the documents, so nothing can be saved or cancelled
+    if (this.state.status === DOCUMENTS_STATUS_ERROR) return false;
+    return !!this.state.docs?.some(
+      (doc) =>
+        (includeUnchanged && doc.editing) ||
+        doc.isModified() ||
+        doc.modifiedEJSONString !== null
+    );
+  }
+
+  /** For reloads that the user did not ask for in this tab */
+  refreshUnlessEditing(refreshStats = false) {
+    if (!this.hasUnsavedEdits()) {
+      void this.refreshDocuments(false, refreshStats);
+      return;
+    }
+    openToast(`documents-not-reloaded-${this.state.ns}`, {
+      title: 'Documents were not reloaded',
+      description: `You have unsaved edits in ${this.state.ns}. Save or cancel them, then refresh.`,
+      variant: 'note',
+      dismissible: true,
+    });
   }
 
   /**
@@ -2097,7 +2148,7 @@ class CrudStoreImpl
     );
   }
 
-  collectionStatsFetched(model: Collection) {
+  collectionStatsChanged(model: Collection) {
     this.setState({
       collectionStats: extractCollectionStats(model),
     });
@@ -2627,14 +2678,24 @@ class CrudStoreImpl
       return;
     }
 
-    await this.favoriteQueriesStorage?.saveQuery({
-      _name: name,
-      _ns: this.state.ns,
-      filter,
-      ...(collation && { collation }),
-      ...(hint && { hint }),
-      update,
-    });
+    try {
+      await this.favoriteQueriesStorage?.saveQuery({
+        _name: name,
+        _ns: this.state.ns,
+        filter,
+        ...(collation && { collation }),
+        ...(hint && { hint }),
+        update,
+      });
+    } catch {
+      openToast('saved-favorite-update-query', {
+        title: 'Could not save the query',
+        variant: 'warning',
+        dismissible: true,
+        description: `${name} was not added to "My Queries".`,
+      });
+      return;
+    }
     openToast('saved-favorite-update-query', {
       title: '',
       variant: 'success',
@@ -2661,6 +2722,7 @@ export type DocumentsPluginServices = {
   connectionScopedAppRegistry: ConnectionScopedAppRegistry<EmittedAppRegistryEvents>;
   queryBar: QueryBarService;
   collection: Collection;
+  workspaces?: Pick<WorkspacesService, 'onTabClose' | 'onTabReplace'>;
 };
 
 export function activateDocumentsPlugin(
@@ -2680,8 +2742,9 @@ export function activateDocumentsPlugin(
     connectionScopedAppRegistry,
     queryBar,
     collection,
+    workspaces,
   }: DocumentsPluginServices,
-  { on, cleanup }: ActivateHelpers
+  { on, addCleanup, cleanup }: ActivateHelpers
 ) {
   const actions = configureActions();
   const store = Reflux.createStore(
@@ -2709,6 +2772,10 @@ export function activateDocumentsPlugin(
     localAppRegistry,
     'favorites-open-bulk-update-favorite',
     (query: { update: BSONObject }) => {
+      if (store.hasUnsavedEdits()) {
+        store.refreshUnlessEditing();
+        return;
+      }
       const refresh = store.refreshDocuments();
       const controller = store.refreshController;
       void refresh.then(() => {
@@ -2720,6 +2787,13 @@ export function activateDocumentsPlugin(
       });
     }
   );
+
+  const canDestroyTab = () =>
+    !store.hasUnsavedEdits(false) &&
+    !store.state.insert.isOpen &&
+    !store.state.bulkUpdate.isOpen;
+  addCleanup(workspaces?.onTabClose?.(canDestroyTab));
+  addCleanup(workspaces?.onTabReplace?.(canDestroyTab));
 
   // these can change later
   on(instance, 'change:isSearchIndexesSupported', () => {
@@ -2739,7 +2813,7 @@ export function activateDocumentsPlugin(
   });
 
   on(globalAppRegistry, 'refresh-data', () => {
-    void store.refreshDocuments(false, true);
+    store.refreshUnlessEditing(true);
   });
 
   on(
@@ -2751,15 +2825,13 @@ export function activateDocumentsPlugin(
     ) => {
       const { id: currentConnectionId } = connectionInfoRef.current;
       if (currentConnectionId === connectionId && ns === store.state.ns) {
-        void store.refreshDocuments();
+        store.refreshUnlessEditing();
       }
     }
   );
 
-  on(collection, 'change:status', (model: Collection, status: string) => {
-    if (status === 'ready') {
-      store.collectionStatsFetched(model);
-    }
+  on(collection, 'change:status', (model: Collection) => {
+    store.collectionStatsChanged(model);
   });
 
   const initialUpdate = isPlainDocument(options.query)
@@ -2819,6 +2891,20 @@ function depthOf(value: unknown): number {
     deepest = Math.max(deepest, depthOf(entry));
   }
   return deepest + 1;
+}
+
+/**
+ * JavaScript moves keys that look like array indexes to the front. The order in
+ * the database is lost then, and comparing with it finds a difference.
+ */
+function hasReorderedKeys(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(hasReorderedKeys);
+  if (!isPlainDocument(value)) return false;
+  const keys = Object.keys(value);
+  return (
+    (keys.length > 1 && keys.some((key) => /^(0|[1-9]\d{0,9})$/.test(key))) ||
+    Object.values(value).some(hasReorderedKeys)
+  );
 }
 
 function unchangedDocument(original: BSONObject): BSONObject {
@@ -2893,7 +2979,7 @@ function refreshToastAction(store: CrudStoreImpl) {
   return () => {
     const current = storeRef.deref();
     if (current && !current.disposed) {
-      void current.refreshDocuments(false, true);
+      current.refreshUnlessEditing(true);
     }
   };
 }
@@ -2907,7 +2993,7 @@ type ErrorOrResult =
       error: { message: string; code?: number; codeName?: string },
       result: undefined,
     ]
-  | [error: undefined | null, result: BSONObject];
+  | [error: undefined | null, result: BSONObject | undefined];
 
 export async function findAndModifyWithFLEFallback(
   ds: DataService,
@@ -2938,9 +3024,21 @@ export async function findAndModifyWithFLEFallback(
     +(error?.code ?? 0) === 63714_02 // 6371402 is "'findAndModify with encryption only supports new: false'"
   ) {
     try {
-      await (modificationType === 'update'
+      const result = await (modificationType === 'update'
         ? ds.updateOne(ns, query, object)
         : ds.replaceOne(ns, query, object));
+      if (!result.acknowledged) {
+        return [
+          new Error(
+            'The server did not confirm the update. Refresh to see whether it was saved.'
+          ),
+          undefined,
+        ];
+      }
+      if (result.matchedCount === 0) {
+        // Changed in the background: nothing was written
+        return [undefined, undefined];
+      }
     } catch (e) {
       // Return the modifyOneMethod error here
       // since we already know the original error from findOneAndModifyMethod

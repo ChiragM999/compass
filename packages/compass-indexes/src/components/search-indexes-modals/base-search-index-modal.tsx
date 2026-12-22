@@ -35,7 +35,10 @@ import {
   ATLAS_VECTOR_SEARCH_TEMPLATE,
   type SearchTemplate,
 } from '@mongodb-js/mongodb-constants';
-import { usePreferences } from '@mongodb-js/compass-preferences-model/provider';
+import {
+  ReadOnlyWorkspaceContext,
+  usePreferences,
+} from '@mongodb-js/compass-preferences-model/provider';
 import { useAutocompleteFields } from '@mongodb-js/compass-field-store';
 import {
   useTrackOnChange,
@@ -160,6 +163,7 @@ export const BaseSearchIndexModal: React.FunctionComponent<
   onClose,
   onClearError,
 }) => {
+  const workspaceReadOnly = React.useContext(ReadOnlyWorkspaceContext);
   const initialIndexType =
     _initialIndexType === 'search' || _initialIndexType === 'vectorSearch'
       ? _initialIndexType
@@ -590,7 +594,12 @@ export const BaseSearchIndexModal: React.FunctionComponent<
               data-testid="search-index-submit-button"
               variant="primary"
               onClick={onSubmitIndex}
-              disabled={isBusy || !!parsingError || isIndexDefinitionUnchanged}
+              disabled={
+                workspaceReadOnly ||
+                isBusy ||
+                !!parsingError ||
+                isIndexDefinitionUnchanged
+              }
               isLoading={isBusy}
               loadingIndicator={<SpinLoader />}
             >

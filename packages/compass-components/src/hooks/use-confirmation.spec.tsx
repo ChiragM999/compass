@@ -87,6 +87,20 @@ describe('use-confirmation', function () {
     });
   });
 
+  it('cancels a confirmation that another one replaces', async function () {
+    render(<ConfirmationModalArea></ConfirmationModalArea>);
+    const abort = new AbortController();
+    const first = showConfirmation({ title: 'First', signal: abort.signal });
+    await screen.findByText('First');
+    const second = showConfirmation({ title: 'Second' });
+    await screen.findByText('Second');
+
+    expect(await first).to.eq(false);
+    abort.abort();
+    userEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+    expect(await second).to.eq(true);
+  });
+
   context('when the area is unmounted and mounted again', function () {
     it('shows confirmations requested against the new area', async function () {
       const { unmount } = render(

@@ -10,9 +10,12 @@ import {
   palette,
   useDarkMode,
   Body,
+  CollectionStatsSpinner,
   IconButton,
   Icon,
 } from '@mongodb-js/compass-components';
+import { usePreference } from '@mongodb-js/compass-preferences-model/provider';
+import { useIsVisibleWorkspaceTab } from '@mongodb-js/compass-workspaces/provider';
 import { Document } from '@mongodb-js/compass-crud';
 import { VISIBLE_DOCUMENTS } from './stage-preview';
 
@@ -70,6 +73,7 @@ type InputProps = {
   isExpanded: boolean;
   isLoading: boolean;
   count?: number;
+  statsStatus: CollectionStats['status'];
   toggleInputDocumentsCollapsed: (arg0: boolean) => void;
   refreshInputDocuments: () => void;
 };
@@ -79,10 +83,18 @@ function PipelineBuilderInputDocuments({
   isExpanded,
   isLoading,
   count,
+  statsStatus,
   toggleInputDocumentsCollapsed,
   refreshInputDocuments,
 }: InputProps) {
   const darkMode = useDarkMode();
+  const enableDbAndCollStats = usePreference('enableDbAndCollStats');
+  const isVisible = useIsVisibleWorkspaceTab();
+  const isCountLoading =
+    isVisible &&
+    enableDbAndCollStats &&
+    count === undefined &&
+    (statsStatus === 'fetching' || statsStatus === 'refreshing');
 
   const toggleExpanded = () => {
     toggleInputDocumentsCollapsed(!isExpanded);
@@ -103,11 +115,13 @@ function PipelineBuilderInputDocuments({
             size="small"
           ></Icon>
         </IconButton>
-        <Body className={headerTextStyles}>
-          <b>
-            {count ?? 'N/A'} Document{count === 1 ? '' : 's'}
-          </b>{' '}
-          in the collection
+        <Body as="div" className={headerTextStyles}>
+          {isCountLoading ? (
+            <CollectionStatsSpinner label="Loading document count" />
+          ) : (
+            <b>{count ?? 'N/A'}</b>
+          )}{' '}
+          <b>Document{count === 1 ? '' : 's'}</b> in the collection
         </Body>
         <IconButton
           onClick={refreshInputDocuments}
@@ -164,7 +178,8 @@ export default connect(
       documents: inputDocuments.documents,
       isExpanded: inputDocuments.isExpanded,
       isLoading: inputDocuments.isLoading,
-      count: collectionStats?.document_count,
+      count: collectionStats.document_count,
+      statsStatus: collectionStats.status,
     };
   },
   {

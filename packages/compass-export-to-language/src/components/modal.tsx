@@ -233,13 +233,17 @@ const ExportToLanguageModal: React.FunctionComponent<
   const includesPipelineOptions =
     includeDrivers &&
     (outputLanguage === 'javascript' || outputLanguage === 'python');
-  const omittedOptions =
-    !includesPipelineOptions && 'aggregation' in inputExpression
-      ? [
-          ...(inputExpression.collation ? ['collation'] : []),
-          ...(inputExpression.maxTimeMS ? ['max time'] : []),
-        ].join(' and ')
-      : '';
+  const isPipeline = 'aggregation' in inputExpression;
+  const omittedOptions = (
+    isPipeline ? !includesPipelineOptions : outputLanguage === 'go'
+  )
+    ? [
+        ...(inputExpression.collation ? ['collation'] : []),
+        ...(!isPipeline && inputExpression.skip ? ['skip'] : []),
+        ...(!isPipeline && inputExpression.limit ? ['limit'] : []),
+        ...(inputExpression.maxTimeMS ? ['max time'] : []),
+      ]
+    : [];
 
   return (
     <InfoModal
@@ -249,10 +253,11 @@ const ExportToLanguageModal: React.FunctionComponent<
       title={`Export ${mode} To Language`}
       size="large"
     >
-      {omittedOptions && (
+      {omittedOptions.length > 0 && (
         <Banner variant="warning" className={bannerStyles}>
-          This export omits the aggregation’s {omittedOptions} setting
-          {omittedOptions.includes(' and ') ? 's' : ''}.
+          This export omits the {isPipeline ? 'aggregation' : 'query'}’s{' '}
+          {omittedOptions.join(' and ')} setting
+          {omittedOptions.length > 1 ? 's' : ''}.
         </Banner>
       )}
       {errorMessage && (

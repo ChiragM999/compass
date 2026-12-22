@@ -327,6 +327,7 @@ const BulkUpdatePreview: React.FunctionComponent<BulkUpdatePreviewProps> = ({
 
 export type BulkUpdateModalProps = {
   isOpen: boolean;
+  writesBlocked?: boolean;
   ns: string;
   filter: BSONObject;
   collation?: BSONObject | null;
@@ -345,6 +346,7 @@ export type BulkUpdateModalProps = {
 
 export default function BulkUpdateModal({
   isOpen,
+  writesBlocked = false,
   ns,
   filter,
   collation,
@@ -541,7 +543,7 @@ export default function BulkUpdateModal({
             Cancel
           </Button>
           <Button
-            disabled={disabled}
+            disabled={disabled || writesBlocked}
             variant="primary"
             onClick={runBulkUpdate}
             data-testid="update-button"

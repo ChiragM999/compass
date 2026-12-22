@@ -678,6 +678,8 @@ class Rewriter {
           }
           init = this.declarators(node.init, inner);
         } else if (node.init) init = this.expression(node.init, inner);
+        // Not allowed here without the parentheses, which are gone by now
+        if (/\bin\b/.test(init)) throw new Unsupported();
         const test = node.test ? this.expression(node.test, inner) : '';
         const update = node.update ? this.expression(node.update, inner) : '';
         return `for (${init}; ${test}; ${update}) ${sub(node.body, inner)}`;

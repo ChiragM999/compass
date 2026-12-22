@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import type { RenderConnectionsOptions } from '@mongodb-js/testing-library-compass';
@@ -16,6 +17,7 @@ import {
   InMemoryFolderStorage,
 } from '@mongodb-js/connection-storage/provider';
 import {
+  addUnexpectedCloseHandler,
   getDataServiceForConnection,
   validateFolderName,
 } from './connections-store-redux';
@@ -437,6 +439,34 @@ describe('CompassConnections store', function () {
       expect(didDisconnect).to.be.false;
       expect(didCheckForConnected).to.be.false;
     });
+
+    for (const hasUnsavedWork of [true, false]) {
+      it(`${hasUnsavedWork ? 'stays open' : 'disconnects'} after an unexpected close ${hasUnsavedWork ? 'with' : 'without'} unsaved work`, async function () {
+        const { connectionsStore } = renderCompassConnections({});
+        const { id } = connectionInfoWithAtlasMetadata;
+        await connectionsStore.actions.connect(connectionInfoWithAtlasMetadata);
+        const removeHandler = addUnexpectedCloseHandler(() => hasUnsavedWork);
+        try {
+          const dataService: unknown = getDataServiceForConnection(id);
+          if (!(dataService instanceof EventEmitter)) {
+            throw new Error('Expected a mock that emits events');
+          }
+          dataService.emit('close');
+          expect(
+            connectionsStore.getState().connections.byId[id].status
+          ).to.equal(hasUnsavedWork ? 'connected' : 'disconnected');
+          expect(
+            await screen.findByText(
+              hasUnsavedWork
+                ? /Tabs with unsaved work stay open/
+                : 'Use the sidebar to reconnect.'
+            )
+          ).to.exist;
+        } finally {
+          removeHandler();
+        }
+      });
+    }
 
     it('should listen for non-retryable errors on server heartbeat failed events and disconnect the data service when encountered', async function () {
       const { connectionsStore } = renderCompassConnections({

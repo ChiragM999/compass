@@ -7,10 +7,12 @@ import type {
 } from '@mongodb-js/connection-storage/provider';
 import { usePreference } from '@mongodb-js/compass-preferences-model/provider';
 import { prepareToConnect } from '@mongodb-js/mongodb-data-service';
-import { connect as reduxConnect } from '../stores/store-context';
+import {
+  connect as reduxConnect,
+  useConnectionActions,
+} from '../stores/store-context';
 import {
   connect,
-  disconnect,
   cancelEditConnection,
   saveEditedConnectionInfo,
   saveAndConnect,
@@ -74,7 +76,6 @@ function mapState({
 
 const mapDispatch = {
   connect,
-  disconnect,
   cancelEditConnection,
   saveEditedConnectionInfo,
   saveAndConnect,
@@ -93,7 +94,6 @@ type ConnectionModalProps = {
     connectionInfo: ConnectionInfo,
     folderId?: string | null
   ) => Promise<void>;
-  disconnect: (id: string) => void;
   cancelEditConnection: (id: string) => void;
   saveEditedConnectionInfo: (
     connectionInfo: ConnectionInfo,
@@ -117,13 +117,13 @@ const ConnectionModal: React.FunctionComponent<ConnectionModalProps> = ({
   folders,
   ...props
 }) => {
+  const { disconnect } = useConnectionActions();
   const formPreferences = useConnectionFormPreferences();
   const isFoldersEnabled = usePreference('enableFoldersForConnections');
 
   const {
     disableEditingConnectedConnection,
     connect,
-    disconnect,
     cancelEditConnection,
     saveEditedConnectionInfo,
     saveAndConnect,
@@ -149,7 +149,9 @@ const ConnectionModal: React.FunctionComponent<ConnectionModalProps> = ({
       enableOidc={true}
       folders={folderOptions}
       onPrepareToConnect={prepareToConnect}
-      onDisconnectClicked={() => disconnect(editingConnectionInfoId)}
+      onDisconnectClicked={() => {
+        void disconnect(editingConnectionInfoId);
+      }}
       setOpen={(newOpen) => {
         // This is how leafygreen propagates `X` button click
         if (newOpen === false) {

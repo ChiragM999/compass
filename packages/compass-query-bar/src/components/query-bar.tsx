@@ -151,6 +151,8 @@ type QueryBarProps = {
   buttonLabel?: string;
   onApply: () => Promise<void>;
   onReset: () => void;
+  /** Runs or drops an action that replaces the results */
+  guard?: (run: () => void) => void;
   onOpenExportToLanguage: () => void;
   queryOptionsLayout?: (QueryOption | QueryOption[])[];
   resultId?: string | number;
@@ -204,7 +206,7 @@ type QueryActionsProps = Pick<
 > & {
   focus: (field: FocusField) => void;
   onApply: () => void;
-  onFormSubmit: (evt: React.FormEvent) => Promise<void>;
+  onFormSubmit: (evt: React.FormEvent) => void;
   handleReset: () => void;
   valid: boolean;
   queryChanged: boolean;
@@ -359,7 +361,7 @@ function QueryActions({
         variant="primary"
         size="small"
         type="submit"
-        onClick={(e: React.FormEvent<Element>) => void onFormSubmit(e)}
+        onClick={onFormSubmit}
       >
         {buttonLabel}
       </Button>
@@ -373,12 +375,15 @@ const ConnectedQueryActions = connect(({ queryBar }: RootState) => ({
   valid: isQueryValid(queryBar.fields) && !hasPendingFieldValidation(queryBar),
 }))(QueryActions);
 
+const runNow = (run: () => void) => run();
+
 export const QueryBar: React.FunctionComponent<QueryBarProps> = ({
   commandsRef,
   onToggleOptions,
   buttonLabel = 'Apply',
   onApply,
   onReset,
+  guard = runNow,
   queryOptionsLayout = defaultQueryOptionsLayout,
   resultId,
   applyId,
@@ -401,12 +406,16 @@ export const QueryBar: React.FunctionComponent<QueryBarProps> = ({
   const darkMode = useDarkMode();
   const isAIFeatureEnabled = useIsAIFeatureEnabled();
   const track = useTelemetry();
+  const apply = useCallback(
+    () => guard(() => void onApply()),
+    [guard, onApply]
+  );
   const onFormSubmit = useCallback(
-    async (evt: React.FormEvent) => {
+    (evt: React.FormEvent) => {
       evt.preventDefault();
-      await onApply();
+      apply();
     },
-    [onApply]
+    [apply]
   );
 
   const filterQueryOptionId = 'query-bar-option-input-filter';
@@ -450,9 +459,11 @@ export const QueryBar: React.FunctionComponent<QueryBarProps> = ({
 
   const connectionInfoRef = useConnectionInfoRef();
   const handleReset = useCallback(() => {
-    track('Query Reset Clicked', { source }, connectionInfoRef.current);
-    onReset();
-  }, [connectionInfoRef, onReset, source, track]);
+    guard(() => {
+      track('Query Reset Clicked', { source }, connectionInfoRef.current);
+      onReset();
+    });
+  }, [connectionInfoRef, guard, onReset, source, track]);
 
   const form = useRef<HTMLFormElement>(null);
   const pendingFocus = useRef<FocusField | null>(null);
@@ -478,8 +489,6 @@ export const QueryBar: React.FunctionComponent<QueryBarProps> = ({
       onToggleOptions(true);
     }
   }
-
-  const apply = useCallback(() => void onApply(), [onApply]);
 
   return (
     <form
@@ -583,6 +592,7 @@ export const QueryBar: React.FunctionComponent<QueryBarProps> = ({
 type OwnProps = {
   onApply?(query: unknown): void;
   onReset?(query: unknown): void;
+  guard?(run: () => void): void;
   source: string;
   compact?: boolean;
 };

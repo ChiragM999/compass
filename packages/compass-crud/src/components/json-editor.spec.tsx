@@ -6,6 +6,7 @@ import {
   fireEvent,
   waitFor,
 } from '@mongodb-js/testing-library-compass';
+import { ReadOnlyWorkspaceContext } from '@mongodb-js/compass-preferences-model/provider';
 import HadronDocument from '@mongodb-js/hadron-document';
 import { Double, Int32 } from 'bson';
 import sinon from 'sinon';
@@ -85,6 +86,43 @@ describe('JSONEditor', function () {
       expect(view).not.to.contain.text('changed');
     });
   });
+
+  for (const readOnly of [false, true]) {
+    it(
+      readOnly
+        ? 'locks a JSON draft but can cancel it when the collection turns read-only'
+        : 'can still replace a JSON draft when the query is outdated',
+      async function () {
+        const doc = new HadronDocument({ name: 'stored' });
+        doc.startJSONEditing();
+        const replaceDocument = sinon.spy();
+        const editorFor = (editable: boolean, blocked: boolean) => (
+          <ReadOnlyWorkspaceContext.Provider value={blocked}>
+            <JSONEditor
+              doc={doc}
+              editable={editable}
+              namespace="test.documents"
+              replaceDocument={replaceDocument}
+            />
+          </ReadOnlyWorkspaceContext.Provider>
+        );
+        const { rerender } = render(editorFor(true, false));
+        const editor = screen.getByTestId('json-editor');
+        const draft = '{ "name": "changed" }';
+        await setCodemirrorEditorValue(editor, draft);
+
+        rerender(editorFor(false, readOnly));
+        expect(getCodemirrorEditorValue(editor)).to.equal(draft);
+        expect(doc.modifiedEJSONString).to.equal(draft);
+
+        fireEvent.click(screen.getByTestId('update-button'));
+        expect(replaceDocument.callCount).to.equal(readOnly ? 0 : 1);
+
+        fireEvent.click(screen.getByTestId('cancel-button'));
+        await waitFor(() => expect(doc.isJSONEditing).to.equal(false));
+      }
+    );
+  }
 
   context('shows error messages', function () {
     it('shows error message for invalid JSON', async function () {

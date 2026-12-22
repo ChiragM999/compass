@@ -53,7 +53,7 @@ import type { DataService } from '../modules/data-service';
 import { maxTimeMSChanged } from '../modules/max-time-ms';
 import {
   pickCollectionStats,
-  collectionStatsFetched,
+  collectionStatsChanged,
 } from '../modules/collection-stats';
 
 export type ConfigureStoreOptions = CollectionTabPluginMetadata &
@@ -258,10 +258,8 @@ export function activateAggregationsPlugin(
     }
   );
 
-  on(collectionModel, 'change:status', (model: Collection, status: string) => {
-    if (status === 'ready') {
-      store.dispatch(collectionStatsFetched(model));
-    }
+  on(collectionModel, 'change:status', (model: Collection) => {
+    store.dispatch(collectionStatsChanged(model));
   });
 
   // If stored pipeline was passed through options and we are not editing,

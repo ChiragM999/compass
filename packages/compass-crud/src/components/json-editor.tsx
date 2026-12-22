@@ -26,6 +26,7 @@ import {
   useSafeIntegerLinter,
 } from '@mongodb-js/compass-editor';
 import type { EditorRef, Action, JSONFold } from '@mongodb-js/compass-editor';
+import { usePreference } from '@mongodb-js/compass-preferences-model/provider';
 import { useTelemetry } from '@mongodb-js/compass-telemetry/provider';
 import type { CrudActions } from '../stores/crud-store';
 import { useDocumentAutocompleter } from '../hooks/use-document-autocompleter';
@@ -139,6 +140,9 @@ const JSONEditor: React.FunctionComponent<JSONEditorProps> = ({
   openInsertDocumentDialog,
 }) => {
   const darkMode = useDarkMode();
+  // `editable` is also false when the query bar changed since the last find.
+  // An open draft has to stay usable then.
+  const writesBlocked = usePreference('readOnly');
   const editorRef = useRef<EditorRef>(null);
   const [expanded, setExpanded] = useState<boolean>(doc.expanded);
   const [editing, setEditing] = useState(doc.isJSONEditing);
@@ -440,7 +444,7 @@ const JSONEditor: React.FunctionComponent<JSONEditorProps> = ({
           formattable={false}
           customActions={actions}
           minLines={3}
-          readOnly={!editing || writePending}
+          readOnly={writesBlocked || !editing || writePending}
           showLineNumbers={editing}
           className={cx(editorStyles, darkMode && editorDarkModeStyles)}
           actionsClassName={actionsGroupStyles}
@@ -454,6 +458,7 @@ const JSONEditor: React.FunctionComponent<JSONEditorProps> = ({
       <DocumentList.DocumentEditActionsFooter
         doc={doc}
         isReplacement
+        writesBlocked={writesBlocked}
         editing={!!editing}
         deleting={!!deleting}
         modified={value !== editBaseline}

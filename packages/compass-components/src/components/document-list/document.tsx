@@ -1,4 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, {
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+} from 'react';
 import { css } from '@leafygreen-ui/emotion';
 import type {
   default as HadronDocumentType,
@@ -15,6 +21,7 @@ import { useForceUpdate } from './use-force-update';
 import { calculateShowMoreToggleOffset, useCompactFields } from './element';
 import VisibleFieldsToggle from './visible-field-toggle';
 import { documentTypography } from './typography';
+import { CollectionLinkFieldsContext } from '../../collection-links';
 
 function useHadronDocument(doc: HadronDocumentType) {
   'use no memo';
@@ -120,7 +127,9 @@ const HadronDocument: React.FunctionComponent<{
       type: el.parent?.currentType === 'Array' ? 'value' : 'key',
     });
   }, []);
+  const linkFields = useContext(CollectionLinkFieldsContext);
   const renderField = useCompactFields(document, {
+    linkFields,
     editable,
     editingEnabled: editing,
     onEditStart: editable ? startEdit : undefined,

@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   Body,
   Button,
@@ -11,6 +11,7 @@ import {
   spacing,
   cx,
   useDarkMode,
+  useSyncStateOnPropChange,
 } from '@mongodb-js/compass-components';
 
 import { usePreference } from '@mongodb-js/compass-preferences-model/provider';
@@ -96,6 +97,10 @@ const descriptionStyles = css({
   marginTop: spacing[200],
 });
 
+function isPositiveInteger(text: string) {
+  return Number.isSafeInteger(Number(text)) && Number(text) > 0;
+}
+
 export type SettingsProps = {
   isCommenting: boolean;
   isExpanded: boolean;
@@ -130,16 +135,25 @@ function Settings({
     'enableAggregationBuilderExtraOptions'
   );
   const darkMode = useDarkMode();
+  // The store only takes valid numbers, but a field is empty while typing
+  const [sampleSizeText, setSampleSizeText] = useState<string>();
+  const [limitText, setLimitText] = useState<string>();
+  useSyncStateOnPropChange(() => {
+    setSampleSizeText(undefined);
+    setLimitText(undefined);
+  }, [isExpanded]);
   const onSampleSizeChanged = useCallback(
     (evt: React.ChangeEvent<HTMLInputElement>) => {
-      setSettingsSampleSize(parseInt(evt.currentTarget.value, 10));
+      setSampleSizeText(evt.currentTarget.value);
+      setSettingsSampleSize(Number(evt.currentTarget.value));
     },
     [setSettingsSampleSize]
   );
 
   const onLimitChanged = useCallback(
     (evt: React.ChangeEvent<HTMLInputElement>) => {
-      setSettingsLimit(parseInt(evt.currentTarget.value, 10));
+      setLimitText(evt.currentTarget.value);
+      setSettingsLimit(Number(evt.currentTarget.value));
     },
     [setSettingsLimit]
   );
@@ -169,6 +183,11 @@ function Settings({
     return null;
   }
 
+  const sampleSizeValue = sampleSizeText ?? `${sampleSize}`;
+  const limitValue = limitText ?? `${aggregationLimit}`;
+  const isSampleSizeValid = isPositiveInteger(sampleSizeValue);
+  const isLimitValid = isPositiveInteger(limitValue);
+
   return (
     <div className={cx(containerStyles, darkMode && containerDarkStyles)}>
       <div className={cx(headerStyles, darkMode && headerDarkStyles)}>
@@ -185,6 +204,7 @@ function Settings({
             data-testid="aggregation-settings-apply"
             size="xsmall"
             variant="primary"
+            disabled={!isSampleSizeValid || !isLimitValid}
             onClick={onApplyClicked}
           >
             Apply
@@ -241,7 +261,9 @@ function Settings({
             type="number"
             min="0"
             placeholder={`${DEFAULT_SAMPLE_SIZE}`}
-            value={`${sampleSize}`}
+            value={sampleSizeValue}
+            state={isSampleSizeValid ? 'none' : 'error'}
+            errorMessage="Enter 1 or more"
             onChange={onSampleSizeChanged}
           />
         </div>
@@ -272,7 +294,9 @@ function Settings({
               type="number"
               min="0"
               placeholder={`${DEFAULT_LARGE_LIMIT}`}
-              value={`${aggregationLimit}`}
+              value={limitValue}
+              state={isLimitValid ? 'none' : 'error'}
+              errorMessage="Enter 1 or more"
               onChange={onLimitChanged}
             />
           </div>

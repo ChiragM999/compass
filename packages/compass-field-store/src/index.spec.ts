@@ -75,3 +75,34 @@ describe('useAutocompleteFields', function () {
     ]);
   });
 });
+
+describe('useFieldStoreService', function () {
+  afterEach(cleanup);
+
+  const { renderHookWithActiveConnection } =
+    createPluginTestHelpers(FieldStorePlugin);
+
+  it('keeps the types a tab has seen when many other collections are opened', async function () {
+    const { result } = await renderHookWithActiveConnection(() => ({
+      tab: useFieldStoreService(),
+      others: useFieldStoreService(),
+    }));
+    const { tab, others } = result.current;
+    await tab.updateFieldsFromDocuments('shop.orders', [
+      { counter: 1, name: 'lamp' },
+    ]);
+    for (let i = 0; i < 32; i++) {
+      await others.updateFieldsFromDocuments(`shop.other${i}`, [{ a: 1 }]);
+    }
+    expect(others.getSchemaFieldsForNamespace('shop.orders')).to.equal(
+      undefined
+    );
+    expect(
+      tab.getSchemaFieldsForNamespace('shop.orders')?.counter.type
+    ).to.equal('Number');
+    await tab.updateFieldsFromDocuments('shop.orders', [{ name: 'desk' }]);
+    expect(
+      tab.getSchemaFieldsForNamespace('shop.orders')?.counter.type
+    ).to.equal('Number');
+  });
+});

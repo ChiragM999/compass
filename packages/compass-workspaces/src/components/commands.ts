@@ -1,4 +1,8 @@
-import { getCollectionCommands } from './collection-commands';
+import { openToast } from '@mongodb-js/compass-components';
+import {
+  getCollectionCommands,
+  isCollectionWriteBlocked,
+} from './collection-commands';
 import type { useConnectionActions } from '@mongodb-js/compass-connections/provider';
 import type { useStore } from '../stores/context';
 import {
@@ -48,6 +52,14 @@ export function getCommands(
     preferences.getPreferences();
   const commands: Command[] = [];
   const mod = isMac ? '\u2318' : 'Ctrl+';
+  function save(changes: Parameters<typeof preferences.savePreferences>[0]) {
+    preferences.savePreferences(changes).catch(() => {
+      openToast('failed-to-save-settings', {
+        title: 'Failed to save settings',
+        variant: 'warning',
+      });
+    });
+  }
   function add(
     group: string,
     label: string,
@@ -66,9 +78,17 @@ export function getCommands(
     const { connectionId, namespace } = tab;
     const info = collectionInfo[`${connectionId}.${namespace}`];
     commands.push(...getCollectionCommands(store));
-    if (!readOnly && info && !info.isReadonly) {
+    const registry = getLocalAppRegistryForTab(tab.id);
+    if (
+      !readOnly &&
+      info &&
+      !info.isReadonly &&
+      !isCollectionWriteBlocked(registry)
+    ) {
       add('Collection', 'Create index', () => {
-        getLocalAppRegistryForTab(tab.id).emit('open-create-index-modal');
+        if (!isCollectionWriteBlocked(registry)) {
+          registry.emit('open-create-index-modal');
+        }
       });
     }
   }
@@ -162,11 +182,8 @@ export function getCommands(
     'B'
   );
   add('View', 'Reload data', () => globalAppRegistry.emit('refresh-data'), 'R');
-  add(
-    'View',
-    `Turn compact layout ${compactDocuments ? 'off' : 'on'}`,
-    () =>
-      void preferences.savePreferences({ compactDocuments: !compactDocuments })
+  add('View', `Turn compact layout ${compactDocuments ? 'off' : 'on'}`, () =>
+    save({ compactDocuments: !compactDocuments })
   );
   for (const [value, label] of [
     ['LIGHT', 'Use light theme'],
@@ -174,11 +191,7 @@ export function getCommands(
     ['OS_THEME', 'Use the system theme'],
   ] as const) {
     if (value !== theme) {
-      add(
-        'View',
-        label,
-        () => void preferences.savePreferences({ theme: value })
-      );
+      add('View', label, () => save({ theme: value }));
     }
   }
   add('Open', 'My Queries', () => {

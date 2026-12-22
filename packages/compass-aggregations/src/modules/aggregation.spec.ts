@@ -3,6 +3,12 @@ import { createStore, applyMiddleware } from 'redux';
 import thunk from 'redux-thunk';
 import { expect } from 'chai';
 import { spy } from 'sinon';
+import React from 'react';
+import {
+  screen,
+  userEvent,
+  waitFor,
+} from '@mongodb-js/testing-library-compass';
 
 import type { Document } from 'mongodb';
 import HadronDocument from '@mongodb-js/hadron-document';
@@ -11,7 +17,8 @@ import { EJSON } from 'bson';
 import { defaultPreferencesInstance } from '@mongodb-js/compass-preferences-model';
 import { createNoopLogger } from '@mongodb-js/compass-logging/provider';
 import { createNoopTrack } from '@mongodb-js/compass-telemetry/provider';
-import configureStore from '../../test/configure-store';
+import { mockDataService } from '../../test/mocks/data-service';
+import configureStore, { renderWithStore } from '../../test/configure-store';
 import rootReducer from '../modules';
 import type { AggregationsStore } from '../stores/store';
 import { editPipeline } from './workspace';
@@ -299,6 +306,83 @@ describe('aggregation module', function () {
         loading: false,
       });
     });
+  });
+
+  describe('with an output stage', function () {
+    const pipeline = [{ $out: 'archive' }];
+
+    for (const [title, collectionInfo, type, mayReplace] of [
+      ['exists', () => Promise.resolve({}), 'overwriting', false],
+      ['does not exist', () => Promise.resolve(null), 'creating', true],
+      [
+        'could not be read',
+        () => Promise.reject(new Error('timeout')),
+        'writing to',
+        true,
+      ],
+    ] as const) {
+      it(`asks the server about the $out collection, which ${title}`, async function () {
+        const lookup = spy(collectionInfo);
+        const { plugin } = await renderWithStore(
+          React.createElement('div'),
+          { pipeline, namespace: 'shop.orders' },
+          { ...mockDataService(), collectionInfo: lookup as any }
+        );
+        const run = plugin.store.dispatch(runAggregation());
+        const { textContent } = await screen.findByTestId(
+          'confirmation-description',
+          undefined,
+          { timeout: 10_000 }
+        );
+        expect(lookup).to.have.been.calledOnceWith('shop', 'archive');
+        expect(textContent).to.contain(`${type} "shop.archive".`);
+        expect(
+          textContent?.includes(
+            'An existing collection with this name would be replaced.'
+          )
+        ).to.equal(mayReplace);
+        userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+        await run;
+      });
+    }
+
+    for (const [title, error, message] of [
+      [
+        'a failure',
+        new Error('not enough disk space'),
+        'not enough disk space',
+      ],
+      ['the success', null, 'The results were written to shop.archive.'],
+    ] as const) {
+      it(`shows ${title} after the tab was closed`, async function () {
+        const writes: ((value: Document[] | Promise<Document[]>) => void)[] =
+          [];
+        const { plugin, localAppRegistry } = await renderWithStore(
+          React.createElement('div'),
+          { pipeline, namespace: 'shop.orders' },
+          {
+            ...mockDataService(),
+            aggregate: (_ns, stages) =>
+              stages.some((stage) => '$out' in stage)
+                ? new Promise<Document[]>((resolve) => writes.push(resolve))
+                : Promise.resolve([]),
+          }
+        );
+        const run = plugin.store.dispatch(runAggregation());
+        userEvent.click(
+          await screen.findByRole(
+            'button',
+            { name: 'Yes, run pipeline' },
+            { timeout: 10_000 }
+          )
+        );
+        await waitFor(() => expect(writes).to.have.length(1));
+        localAppRegistry.deactivate();
+        writes[0](error ? Promise.reject(error) : []);
+        await run;
+        expect(await screen.findByText(message)).to.exist;
+      });
+    }
   });
 
   it('should switch results view type', function () {

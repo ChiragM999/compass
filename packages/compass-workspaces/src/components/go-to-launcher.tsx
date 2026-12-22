@@ -7,10 +7,15 @@ import React, {
   useState,
 } from 'react';
 
+import { hasOpenWorkspaceDialog } from '@mongodb-js/compass-components';
 import type GoToComponent from './go-to';
 import { useStore } from '../stores/context';
 import { getActiveTab } from '../stores/workspaces';
-import { getCollectionCommands, getViewKey } from './collection-commands';
+import {
+  getCollectionCommands,
+  getDirectKey,
+  getViewKey,
+} from './collection-commands';
 import { isModKey } from './commands';
 
 const GoTo = lazy<typeof GoToComponent>(
@@ -18,6 +23,13 @@ const GoTo = lazy<typeof GoToComponent>(
     // @ts-expect-error Rspack resolves Compass source imports without a .js extension.
     import('./go-to')
 );
+
+function isTextField(target: EventTarget | null) {
+  return (
+    target instanceof Element &&
+    !!target.closest('input, textarea, [contenteditable="true"], .cm-editor')
+  );
+}
 
 export default function GoToLauncher() {
   const store = useStore();
@@ -48,7 +60,29 @@ export default function GoToLauncher() {
     }
     const showSearch = () => show('search');
     const showCommands = () => show('commands');
-    function onKeyDown(event: KeyboardEvent) {
+    function getCollectionTab() {
+      const tab = getActiveTab(store.getState());
+      if (
+        tab?.type === 'Collection' &&
+        !previousFocus.current &&
+        !hasOpenWorkspaceDialog()
+      ) {
+        return tab;
+      }
+    }
+    function isDocumentsTab() {
+      return getCollectionTab()?.subTab === 'Documents';
+    }
+    function runShortcut(event: KeyboardEvent, key: string) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) {
+        getCollectionCommands(store)
+          .find((command) => command.key === key)
+          ?.run();
+      }
+    }
+    function onKeyDownCapture(event: KeyboardEvent) {
       if (event.isComposing || event.defaultPrevented) {
         cancel();
         return;
@@ -61,27 +95,38 @@ export default function GoToLauncher() {
         }
         return;
       }
-      const prefix = event.code === 'KeyY' && isModKey(event) && event.shiftKey;
+      const mod = isModKey(event) && !event.shiftKey;
+      const prefix =
+        event.code === 'KeyK' && mod && !event.getModifierState('AltGraph');
       const viewKey = getViewKey(event);
-      if (!pending && !prefix && !viewKey) return;
+      // Query fields use Mod+Enter to run the query instead of CodeMirror's
+      // insertBlankLine. Other editors get the key before the direct handler.
+      const queryFind =
+        mod &&
+        (event.code === 'Enter' || event.code === 'NumpadEnter') &&
+        event.target instanceof Element &&
+        !!event.target.closest('[data-testid="query-bar"]') &&
+        isDocumentsTab();
+      // Buttons and the sidebar stop key events, so direct keys can't wait for
+      // them to bubble. Text fields still get the key first.
+      const directKey = getDirectKey(event, isModKey(event));
+      if (directKey && !isTextField(event.target) && isDocumentsTab()) {
+        cancel();
+        runShortcut(event, directKey);
+        return;
+      }
+      if (!pending && !prefix && !viewKey && !queryFind) return;
       if (['Shift', 'Control', 'Meta', 'Alt'].includes(event.key)) return;
-      const tab = getActiveTab(store.getState());
-      if (
-        tab?.type !== 'Collection' ||
-        previousFocus.current ||
-        document.querySelector('dialog[open], [aria-modal="true"]')
-      ) {
+      const tab = getCollectionTab();
+      if (!tab) {
         cancel();
         return;
       }
-      if (viewKey) {
+      if (viewKey || queryFind) {
         cancel();
-        event.preventDefault();
-        event.stopPropagation();
-        if (!event.repeat)
-          getCollectionCommands(store)
-            .find(({ key }) => key === viewKey)
-            ?.run();
+        if (tab.subTab === 'Documents') {
+          runShortcut(event, viewKey ?? 'Enter');
+        }
         return;
       }
       if (prefix) {
@@ -104,25 +149,40 @@ export default function GoToLauncher() {
         event.metaKey
       )
         return;
-      const command = getCollectionCommands(store).find(
-        ({ key }) => event.code === (key === 'Enter' ? key : 'Key' + key)
-      );
       // A disabled command must never type its key into the query editor.
       event.preventDefault();
       event.stopPropagation();
-      command?.run();
+      getCollectionCommands(store)
+        .find(({ key }) => event.code === (key === 'Enter' ? key : 'Key' + key))
+        ?.run();
+    }
+    function onDirectKeyDown(event: KeyboardEvent) {
+      if (event.isComposing || event.defaultPrevented) return;
+      const key = getDirectKey(event, isModKey(event));
+      if (!key || !isDocumentsTab()) return;
+      // A read-only CodeMirror editor can decline insertBlankLine. Keep
+      // Mod+Enter local to that editor even when the binding is a no-op.
+      if (
+        key === 'Enter' &&
+        event.target instanceof Element &&
+        event.target.closest('.cm-content')
+      ) {
+        return;
+      }
+      runShortcut(event, key);
     }
 
     window.addEventListener('blur', cancel);
     window.addEventListener('pointerdown', cancel, true);
-    // Capture before query editors and terminals handle their own shortcuts.
-    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keydown', onKeyDownCapture, true);
+    window.addEventListener('keydown', onDirectKeyDown);
     window.addEventListener('compass:go-to', showSearch);
     window.addEventListener('compass:command-palette', showCommands);
     return () => {
       window.removeEventListener('blur', cancel);
       window.removeEventListener('pointerdown', cancel, true);
-      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keydown', onKeyDownCapture, true);
+      window.removeEventListener('keydown', onDirectKeyDown);
       window.removeEventListener('compass:go-to', showSearch);
       window.removeEventListener('compass:command-palette', showCommands);
     };

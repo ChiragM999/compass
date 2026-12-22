@@ -5,7 +5,8 @@ import { appendContextMenuContent } from './context-menu-content';
 import type { ContextMenuItem, ContextMenuItemGroup } from './types';
 
 type MenuGroups<T extends ContextMenuItem> =
-  ContextMenuItemGroup<T>[] | (() => ContextMenuItemGroup<T>[]);
+  | ContextMenuItemGroup<T>[]
+  | ((event: MouseEvent) => ContextMenuItemGroup<T>[]);
 
 export type ContextMenuMethods<T extends ContextMenuItem> = {
   /**
@@ -26,7 +27,7 @@ export function createContextMenuRef<T extends ContextMenuItem>(
   function listener(event: MouseEvent): void {
     appendContextMenuContent(
       event,
-      ...(typeof groups === 'function' ? groups() : groups)
+      ...(typeof groups === 'function' ? groups(event) : groups)
     );
   }
   return (trigger) => {

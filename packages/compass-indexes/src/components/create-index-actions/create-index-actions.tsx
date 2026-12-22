@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useContext } from 'react';
+import { ReadOnlyWorkspaceContext } from '@mongodb-js/compass-preferences-model/provider';
 import { css, Banner, spacing, Button } from '@mongodb-js/compass-components';
 import { connect } from 'react-redux';
 import { useTelemetry } from '@mongodb-js/compass-telemetry/provider';
@@ -43,9 +44,10 @@ function CreateIndexActions({
   isSubmitting: boolean;
 }) {
   const track = useTelemetry();
+  const workspaceReadOnly = useContext(ReadOnlyWorkspaceContext);
 
   const isCreateIndexButtonDisabled =
-    isSubmitting || !areAllFieldsFilledIn(fields);
+    workspaceReadOnly || isSubmitting || !areAllFieldsFilledIn(fields);
 
   return (
     <div className={containerStyles}>

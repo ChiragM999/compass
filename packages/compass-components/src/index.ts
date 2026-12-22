@@ -24,7 +24,10 @@ import { RadioBoxGroup } from './components/radio-box-group';
 import { ResizeHandle, ResizeDirection } from './components/resize-handle';
 import { Accordion } from './components/accordion';
 import { CollapsibleFieldSet } from './components/collapsible-field-set';
-import { WorkspaceTabs, hasOpenWorkspaceDialog } from './components/workspace-tabs/workspace-tabs';
+import {
+  WorkspaceTabs,
+  hasOpenWorkspaceDialog,
+} from './components/workspace-tabs/workspace-tabs';
 import type { WorkspaceTabSplitAction } from './components/workspace-tabs/split-tabs';
 import ResizableSidebar, {
   defaultSidebarWidth,
@@ -51,6 +54,10 @@ export {
   CancelLoader,
   ProgressLoaderWithCancel,
 } from './components/loader';
+export {
+  CollectionStatsBadge,
+  CollectionStatsSpinner,
+} from './components/collection-stats-badge';
 export {
   Tab as WorkspaceTab,
   type WorkspaceTabCoreProps,
@@ -119,6 +126,7 @@ export { InfoModal } from './components/modals/info-modal';
 
 export {
   useContextMenuGroups,
+  createContextMenuRef,
   type ContextMenuItem,
   type ContextMenuItemGroup,
 } from './components/context-menu';
@@ -272,7 +280,25 @@ export type {
   NodeGlyph,
 } from '@mongodb-js/diagramming';
 export { useInitialValue } from './hooks/use-initial-value';
+export { useIsHiddenContent } from './hooks/use-hidden-content';
 export { useCurrentValueRef } from './hooks/use-current-value-ref';
 export { useSyncStateOnPropChange } from './hooks/use-sync-state-on-prop-change';
 export { useParsedShellValue } from './hooks/use-parsed-shell-value';
 export type { ParsedShellValue } from './hooks/use-parsed-shell-value';
+
+export {
+  collectionLinkValueStyles,
+  CollectionLinkCatalog,
+  CollectionLinkFieldsContext,
+  CollectionLinkProvider,
+  CollectionLinkService,
+  getLinkElementPath,
+  isLinkQueryPath,
+  normalizeLinkPath,
+  useCollectionLinkCatalog,
+  useCollectionLinkService,
+  type CollectionLink,
+  type CollectionLinkChoice,
+  type CollectionLinkFields,
+  type CollectionLinkSource,
+} from './collection-links';

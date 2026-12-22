@@ -3,6 +3,7 @@ import AppRegistry from '@mongodb-js/compass-app-registry';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import { loadIndexes, type IndexesStore } from './store';
+import { waitFor } from '@mongodb-js/testing-library-compass';
 import { setupStore } from '../../test/setup-store';
 
 class FakeInstance extends EventEmitter {
@@ -46,6 +47,33 @@ describe('IndexesStore [Store]', function () {
     await Promise.all([lazy.dispatch(loadIndexes), lazy.dispatch(loadIndexes)]);
     expect(indexes).to.have.been.calledOnce;
     expect(getSearchIndexes).to.have.been.calledOnce;
+  });
+
+  it('knows the existing names when the create drawer opens', async function () {
+    const registry = new AppRegistry();
+    const existing = {
+      id: '1',
+      name: 'default',
+      status: 'READY',
+      queryable: true,
+      latestDefinition: {},
+    };
+    const lazy = setupStore(
+      {},
+      { getSearchIndexes: () => Promise.resolve([existing as any]) },
+      { localAppRegistry: registry },
+      false
+    );
+    const namesOnOpen: string[][] = [];
+    lazy.subscribe(() => {
+      const { indexesDrawer, searchIndexes } = lazy.getState();
+      if (indexesDrawer.currentView === 'create-search-index') {
+        namesOnOpen.push(searchIndexes.indexes.map(({ name }) => name));
+      }
+    });
+    registry.emit('open-create-search-index-drawer-view', 'search');
+    await waitFor(() => expect(namesOnOpen).to.not.be.empty);
+    expect(namesOnOpen[0]).to.deep.equal(['default']);
   });
 
   it('sets the namespace', function () {

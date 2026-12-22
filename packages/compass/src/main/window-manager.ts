@@ -10,6 +10,7 @@ import { ipcMain } from '@mongodb-js/hadron-ipc';
 import type {
   BrowserWindowConstructorOptions,
   FindInPageOptions,
+  Rectangle,
   WebPreferences,
 } from 'electron';
 import {
@@ -149,6 +150,13 @@ async function showWindowWhenReady(
   bw.show();
 }
 
+type WindowSize = Pick<Rectangle, 'width' | 'height'>;
+
+const restoredWindowSizes = new WeakMap<
+  BrowserWindow,
+  { saved: WindowSize; initial: WindowSize }
+>();
+
 /**
  * Save window bounds to preferences
  */
@@ -160,13 +168,19 @@ async function saveWindowBounds(
     const bounds = window.getBounds();
     const isMaximized = window.isMaximized();
     const isFullScreen = window.isFullScreen();
+    const restored = restoredWindowSizes.get(window);
+    const normalBounds = restored ? window.getNormalBounds() : bounds;
+    const size = getWindowSizeToSave(normalBounds, restored);
+    if (restored && size !== restored.saved) {
+      restoredWindowSizes.delete(window);
+    }
 
     await compassApp.preferences.savePreferences({
       windowBounds: {
         x: bounds.x,
         y: bounds.y,
-        width: bounds.width,
-        height: bounds.height,
+        width: size.width,
+        height: size.height,
         isMaximized,
         isFullScreen,
       },
@@ -203,6 +217,20 @@ export function isOnScreen(bounds: {
   });
 }
 
+export function getWindowSizeToSave(
+  current: WindowSize,
+  restored?: { saved: WindowSize; initial: WindowSize }
+): WindowSize {
+  if (
+    restored &&
+    current.width === restored.initial.width &&
+    current.height === restored.initial.height
+  ) {
+    return restored.saved;
+  }
+  return current;
+}
+
 /**
  * Get saved window bounds from preferences
  */
@@ -215,12 +243,46 @@ function getSavedWindowBounds(compassApp: typeof CompassApplication) {
     height: height ?? DEFAULT_HEIGHT,
   };
 
+  const hasSavedSize = width !== undefined || height !== undefined;
+
   // Only restore position if the window would still be visible on a connected display.
   if (x !== undefined && y !== undefined && isOnScreen({ x, y, ...size })) {
-    return { ...rest, ...size, x, y };
+    return { ...rest, ...size, x, y, hasSavedSize };
   }
 
-  return { ...rest, ...size };
+  return { ...rest, ...size, hasSavedSize };
+}
+
+export function fitEarlyWindowBounds(
+  bounds: WindowSize & Partial<Pick<Rectangle, 'x' | 'y'>>,
+  currentBounds: Rectangle,
+  hasSavedSize = false
+) {
+  // Saved coordinates may be unavailable on Wayland even for a secondary
+  // display. Only the default size is limited to the startup display.
+  const displays = hasSavedSize ? electronScreen.getAllDisplays() : [];
+  const fittingDisplay = displays.find(
+    ({ workArea }) =>
+      bounds.width <= workArea.width && bounds.height <= workArea.height
+  );
+  const workArea = hasSavedSize
+    ? (fittingDisplay?.workArea ??
+      displays.reduce(
+        (largest, { workArea }) =>
+          workArea.width * workArea.height > largest.width * largest.height
+            ? workArea
+            : largest,
+        { width: 0, height: 0 }
+      ))
+    : electronScreen.getDisplayMatching(currentBounds).workArea;
+  return {
+    ...bounds,
+    width: Math.max(Number(MIN_WIDTH), Math.min(bounds.width, workArea.width)),
+    height: Math.max(
+      Number(MIN_HEIGHT),
+      Math.min(bounds.height, workArea.height)
+    ),
+  };
 }
 
 /**
@@ -251,7 +313,7 @@ function showConnectWindow(
   > = {}
 ): BrowserWindow {
   // Get saved window bounds
-  const { isMaximized, isFullScreen, ...bounds } =
+  const { isMaximized, isFullScreen, hasSavedSize, ...bounds } =
     getSavedWindowBounds(compassApp);
 
   const webPreferences: WebPreferences = {
@@ -290,7 +352,25 @@ function showConnectWindow(
   if (early) {
     early.window.setMinimumSize(Number(MIN_WIDTH), Number(MIN_HEIGHT));
     early.window.setIcon(COMPASS_ICON);
-    early.window.setBounds(bounds);
+    // setBounds can re-expand the hidden window beyond the work area.
+    const fitted = fitEarlyWindowBounds(
+      bounds,
+      early.window.getBounds(),
+      hasSavedSize
+    );
+    early.window.setBounds(fitted);
+    if (hasSavedSize) {
+      const restored = {
+        saved: bounds,
+        initial: early.window.getNormalBounds(),
+      };
+      restoredWindowSizes.set(early.window, restored);
+      void early.readyToShow.then(() => {
+        if (!early.window.isDestroyed()) {
+          restored.initial = early.window.getNormalBounds();
+        }
+      });
+    }
   }
   if (mongodbUrl) {
     registerMongoDbUrlForBrowserWindow(window, mongodbUrl);

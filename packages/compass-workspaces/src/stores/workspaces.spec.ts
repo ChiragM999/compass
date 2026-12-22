@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { expect } from 'chai';
 import { TestMongoDBInstanceManager } from '@mongodb-js/compass-app-stores/provider';
 import type { Workspace, WorkspaceTab } from '@mongodb-js/workspace-info';
@@ -167,10 +168,56 @@ describe('tabs behavior', function () {
         })
       );
       // Expected: b.three opens in the empty right group, b.two survives
-      expect(store.getState().tabs.map((t) => ('namespace' in t ? t.namespace : null))).to.include('b.two');
+      expect(
+        store
+          .getState()
+          .tabs.map((t) => ('namespace' in t ? t.namespace : null))
+      ).to.include('b.two');
       expect(getActiveTab(store.getState())?.group).to.equal(1);
     });
   });
+
+  it('opens a link on the right from either side', function () {
+    const store = configureStore();
+    openTabs(store, { a: ['a.one', 'a.two'] });
+    const openLink = (namespace: string) => {
+      store.dispatch(
+        openWorkspace(
+          { type: 'Collection', namespace, connectionId: 'a' },
+          { splitView: true, newTab: true }
+        )
+      );
+      const { tabs, activeTabIdByGroup, activeTabId } = store.getState();
+      expect(activeTabId).to.equal(activeTabIdByGroup[1]);
+      return activeTabIdByGroup.map((id, group) => {
+        const tab = tabs.find((tab) => tab.id === id);
+        expect(tab?.group).to.equal(group);
+        return tab && 'namespace' in tab ? tab.namespace : null;
+      });
+    };
+    expect(openLink('a.three')).to.deep.equal(['a.two', 'a.three']);
+    // The other tabs stay where they are
+    expect(store.getState().tabs.map(({ group }) => group)).to.deep.equal([
+      0, 0, 1,
+    ]);
+    expect(openLink('a.four')).to.deep.equal(['a.three', 'a.four']);
+    store.dispatch(workspacesSlice.selectSide('left'));
+    expect(openLink('a.five')).to.deep.equal(['a.three', 'a.five']);
+  });
+
+  for (const newTab of [false, true]) {
+    it(`${newTab ? 'opens another' : 'reuses the equal'} tab beside with newTab ${newTab}`, function () {
+      const store = configureStore();
+      openTabs(store, { a: ['a.one', 'a.two'] });
+      store.dispatch(
+        openWorkspace(
+          { type: 'Collection', namespace: 'a.one', connectionId: 'a' },
+          { splitView: true, newTab }
+        )
+      );
+      expect(store.getState().tabs).to.have.length(newTab ? 3 : 2);
+    });
+  }
 
   it('keeps the surviving group selected through disconnect and close all', function () {
     const store = configureStore();
@@ -203,6 +250,75 @@ describe('tabs behavior', function () {
     expect(getActiveTab(state)?.type).to.equal('My Queries');
     expect(getActiveTab(state)?.group).to.equal(1);
     expect(state.activeTabIdByGroup[1]).to.equal(state.activeTabId);
+  });
+
+  it('forgets closed tabs when their connection points to another server', async function () {
+    const { activatePluginWithConnections } = createPluginTestHelpers(
+      WorkspacesPlugin.withMockServices({
+        instancesManager: new TestMongoDBInstanceManager(),
+      }),
+      { onActiveWorkspaceTabChange: () => undefined }
+    );
+    const connection = {
+      id: 'shop',
+      connectionOptions: { connectionString: 'mongodb://one' },
+    };
+    const { plugin, connectionsStore } = activatePluginWithConnections(
+      undefined,
+      { connections: [connection] }
+    );
+    const { actions } = connectionsStore;
+    await actions.connect(connection);
+    openTabs(plugin.store, { shop: ['shop.orders'], other: ['shop.orders'] });
+    await plugin.store.dispatch(closeTab(1));
+    await plugin.store.dispatch(closeTab(0));
+
+    await actions.disconnect('shop');
+    await actions.connect(connection);
+    expect(plugin.store.getState().closedTabs).to.have.length(2);
+
+    await actions.disconnect('shop');
+    await actions.connect({
+      ...connection,
+      connectionOptions: { connectionString: 'mongodb://two' },
+    });
+    expect(
+      plugin.store.getState().closedTabs.map(({ tab }) => tab)
+    ).to.have.nested.property('[0].connectionId', 'other');
+    expect(plugin.store.getState().closedTabs).to.have.length(1);
+  });
+
+  it('keeps tabs with unsaved work when the connection closes unexpectedly', async function () {
+    const { activatePluginWithConnections } = createPluginTestHelpers(
+      WorkspacesPlugin.withMockServices({
+        instancesManager: new TestMongoDBInstanceManager(),
+      }),
+      { onActiveWorkspaceTabChange: () => undefined }
+    );
+    const connection = {
+      id: 'shop',
+      connectionOptions: { connectionString: 'mongodb://one' },
+    };
+    const { plugin, connectionsStore, getDataServiceForConnection } =
+      activatePluginWithConnections(undefined, { connections: [connection] });
+    await connectionsStore.actions.connect(connection);
+    openTabs(plugin.store, { shop: ['shop.orders', 'shop.customers'] });
+    openTabs(plugin.store, { other: ['shop.orders'] });
+    const [unsaved, , other] = plugin.store.getState().tabs;
+    const cleanup = setTabDestroyHandler('close', unsaved.id, () => false);
+    try {
+      const dataService: unknown = getDataServiceForConnection('shop');
+      if (!(dataService instanceof EventEmitter)) {
+        throw new Error('Expected a mock that emits events');
+      }
+      dataService.emit('close');
+      expect(plugin.store.getState().tabs).to.deep.equal([unsaved, other]);
+      expect(connectionsStore.getState().connections.byId.shop.status).to.equal(
+        'connected'
+      );
+    } finally {
+      cleanup();
+    }
   });
 
   it('restores to group one without changing the selected workspace', function () {

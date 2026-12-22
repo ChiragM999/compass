@@ -7,6 +7,7 @@ import {
   ElementList,
   isValueExpandable,
 } from './element';
+import { getEditorByType } from './editor';
 import EventEmitter from 'eventemitter3';
 import { EJSON, UUID } from 'bson';
 import { toJSString } from '@mongodb-js/shell-bson-parser';
@@ -26,6 +27,18 @@ import type {
 import { objectToIdiomaticEJSON, toIdiomaticEJSONValue } from './utils';
 import { DocumentEvents, type DocumentEventsType } from './document-events';
 import { ElementEvents } from './element-events';
+
+const TYPES_EDITED_AS_TEXT = new Set<string>([
+  'Int64',
+  'Double',
+  'Decimal128',
+  'Date',
+  'ObjectId',
+  'UUID',
+  'LegacyJavaUUID',
+  'LegacyCSharpUUID',
+  'LegacyPythonUUID',
+]);
 
 /**
  * The id field.
@@ -413,6 +426,30 @@ export class Document extends EventEmitter<
       }
     }
     return false;
+  }
+
+  /**
+   * Editors of ids, dates, UUIDs and most numbers keep the typed text until the
+   * field loses the focus. That never happens for a field that was scrolled out
+   * of the list or that Enter submits, and then the text would be saved.
+   */
+  completeEdits(): void {
+    const visit = (elements?: ElementList) => {
+      if (!elements || elements.untouchedSource) return;
+      for (const element of elements) {
+        if (element.isRemoved()) continue;
+        if (
+          typeof element.currentValue === 'string' &&
+          TYPES_EDITED_AS_TEXT.has(element.currentType) &&
+          element.isCurrentTypeValid()
+        ) {
+          const Editor = getEditorByType(element.currentType);
+          new Editor(element, element.currentType).complete();
+        }
+        visit(element.elements);
+      }
+    };
+    visit(this.elements);
   }
 
   getInvalidElements(): Set<Element> {

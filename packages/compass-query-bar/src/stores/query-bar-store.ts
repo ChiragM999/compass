@@ -28,6 +28,7 @@ import type Collection from '@mongodb-js/mongodb-collection-model';
 import {
   formatQueryValueForEditor,
   getDefaultFormFields,
+  mapFormFieldsToQuery,
 } from '../utils/query';
 import { QUERY_PROPERTIES } from '../constants/query-properties';
 import { getQueryAttributes } from '../utils';
@@ -130,7 +131,7 @@ export function activatePlugin(
   services: QueryBarServices & QueryBarExtraServices,
   { on, cleanup }: ActivateHelpers
 ) {
-  const { serverVersion, query, namespace } = options;
+  const { serverVersion, query, applyQuery, namespace } = options;
 
   const {
     localAppRegistry,
@@ -152,6 +153,17 @@ export function activatePlugin(
 
   const initialQuery = getQueryAttributes(query ?? {});
   const fields = getDefaultFormFields();
+  // The documents load right after activation, before setQuery has validated
+  // the query, so a query that should run has to be applied from the start.
+  // A saved update opens its dialog for the applied query: without this it
+  // would update every document
+  const lastAppliedQuery =
+    applyQuery || 'update' in initialQuery
+      ? {
+          source: 'crud',
+          query: { crud: { ...mapFormFieldsToQuery(fields), ...initialQuery } },
+        }
+      : INITIAL_QUERY_BAR_STATE.lastAppliedQuery;
   // If the query is set, we want to populate the form
   // fields, but we can not validate it at this point.
   // Immediately after the store is created, we dispatch
@@ -169,6 +181,7 @@ export function activatePlugin(
       host: dataService?.getConnectionString().hosts.join(','),
       serverVersion: serverVersion ?? '3.6.0',
       fields,
+      lastAppliedQuery,
       isReadonlyConnection: !instance.isWritable,
     },
     {

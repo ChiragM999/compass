@@ -402,7 +402,10 @@ class Application {
       }
 
       saveTimeoutId = setTimeout(() => {
-        void defaultPreferencesInstance.savePreferences({ zoomLevel });
+        // The zoom itself has changed already, and the failure is logged
+        defaultPreferencesInstance
+          .savePreferences({ zoomLevel })
+          .catch(() => undefined);
         saveTimeoutId = null;
       }, SAVE_DEBOUNCE_DELAY);
     };

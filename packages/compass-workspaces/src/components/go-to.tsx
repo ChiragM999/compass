@@ -312,7 +312,7 @@ export default function GoTo({
       togglePin();
     } else if (event.key === 'Enter') {
       event.preventDefault();
-      if (current >= 0) {
+      if (!event.repeat && current >= 0) {
         activate(
           matches[current],
           event.shiftKey || event.ctrlKey || event.metaKey

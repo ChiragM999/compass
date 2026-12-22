@@ -454,6 +454,46 @@ describe('ConnectionStorage', function () {
       });
     });
 
+    it('without a key store keeps a new connection, but not its password', async function () {
+      const connectionInfo = getConnectionInfo({
+        connectionOptions: {
+          connectionString: 'mongodb://user:pass@localhost:27017/',
+        },
+      });
+      Sinon.stub(connectionStorage, 'encryptSecrets' as any).throws(
+        new Error('No key store')
+      );
+      await connectionStorage.save({ connectionInfo });
+      const saved = await readConnection(tmpDir, connectionInfo.id);
+      expect(saved).to.not.have.property('connectionSecrets');
+      expect(JSON.stringify(saved)).to.not.include('pass@');
+    });
+
+    it('without a key store does not replace a connection that has a saved password', async function () {
+      const connectionInfo = getConnectionInfo({
+        connectionOptions: {
+          connectionString: 'mongodb://user:new@localhost:27017/',
+        },
+      });
+      await writeFakeConnection(tmpDir, {
+        _id: connectionInfo.id,
+        connectionInfo: getConnectionInfo({ id: connectionInfo.id }),
+        connectionSecrets: 'encrypted-data',
+        version: 1,
+      });
+      Sinon.stub(connectionStorage, 'encryptSecrets' as any).throws(
+        new Error('No key store')
+      );
+      const error = await connectionStorage
+        .save({ connectionInfo })
+        .catch((err: unknown) => err);
+      expect(error).to.be.instanceOf(Error);
+      expect(await readConnection(tmpDir, connectionInfo.id)).to.have.property(
+        'connectionSecrets',
+        'encrypted-data'
+      );
+    });
+
     it('saves a connection with _id', async function () {
       const id = new UUID().toString();
       try {
