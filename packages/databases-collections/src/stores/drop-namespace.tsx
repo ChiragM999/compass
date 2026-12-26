@@ -4,13 +4,19 @@ import {
   showConfirmation,
   ConfirmationModalArea,
   ToastArea,
+  css,
 } from '@mongodb-js/compass-components';
 import type { Logger } from '@mongodb-js/compass-logging/provider';
 import type AppRegistry from '@mongodb-js/compass-app-registry';
 import toNS from '@mongodb-js/mongodb-ns';
 import type { ActivateHelpers } from '@mongodb-js/compass-app-registry';
 import type { TrackFunction } from '@mongodb-js/compass-telemetry';
-import type { ConnectionsService } from '@mongodb-js/compass-connections/provider';
+import {
+  getProductionProtection,
+  type ConnectionsService,
+} from '@mongodb-js/compass-connections/provider';
+
+const productionTargetStyles = css({ overflowWrap: 'anywhere' });
 
 type NS = ReturnType<typeof toNS>;
 
@@ -50,6 +56,10 @@ export function activatePlugin(
       collection,
     } = namespace;
     const namespaceLabel = isCollection ? 'Collection' : 'Database';
+    const productionTarget =
+      getProductionProtection(connectionId) !== 'off'
+        ? connections.getConnectionById(connectionId)?.title
+        : undefined;
     track(
       'Screen',
       {
@@ -61,6 +71,14 @@ export function activatePlugin(
       variant: 'danger',
       title: `Drop ${namespaceLabel}?`,
       description: `Are you sure you want to drop ${namespaceLabel.toLocaleLowerCase()} "${ns}"?`,
+      warning: productionTarget ? (
+        <span
+          className={productionTargetStyles}
+          data-testid="drop-namespace-production-target"
+        >
+          Production connection <strong>{productionTarget}</strong> · {ns}
+        </span>
+      ) : undefined,
       requiredInputText: isCollection ? collection : database,
       buttonText: `Drop ${namespaceLabel}`,
       'data-testid': 'drop-namespace-confirmation-modal',

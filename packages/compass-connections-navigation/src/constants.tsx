@@ -7,7 +7,14 @@ export const MAX_DATABASE_PLACEHOLDER_ITEMS = Infinity;
 export const MIN_DATABASE_PLACEHOLDER_ITEMS = 5;
 export const ROW_HEIGHT = 28;
 
+export type ProductionAction =
+  | 'mark-as-production'
+  | 'unlock-production'
+  | 'lock-production'
+  | 'remove-production-protection';
+
 export type Actions =
+  | ProductionAction
   // Atlas Cloud actions
   | 'show-connect-via-modal'
   | 'connection-atlas-performance-metrics'

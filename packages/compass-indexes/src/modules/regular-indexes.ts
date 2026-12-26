@@ -18,6 +18,7 @@ import type { FetchReason } from '../utils/fetch-reason';
 import { isAction } from '../utils/is-action';
 import {
   hideModalDescription,
+  productionIndexWarning,
   unhideModalDescription,
 } from '../utils/modal-descriptions';
 import { hasColumnstoreIndex } from '../utils/columnstore-indexes';
@@ -707,6 +708,7 @@ export const dropIndex = (
         variant: 'danger',
         title: 'Drop Index',
         description: `Are you sure you want to drop index "${indexName}"?`,
+        warning: productionIndexWarning(connectionInfo, namespace),
         requiredInputText: indexName,
         buttonText: 'Drop',
         'data-testid': 'drop-index-modal',
@@ -736,11 +738,12 @@ export const dropIndex = (
 export const hideIndex = (
   indexName: string
 ): IndexesThunkAction<Promise<void>, FetchIndexesActions> => {
-  return async (dispatch, getState, { dataService }) => {
+  return async (dispatch, getState, { dataService, connectionInfoRef }) => {
     const { namespace } = getState();
     const confirmed = await showConfirmation({
       title: `Hiding \`${indexName}\``,
       description: hideModalDescription(indexName),
+      warning: productionIndexWarning(connectionInfoRef.current, namespace),
     });
 
     if (!confirmed) {
@@ -770,11 +773,12 @@ export const hideIndex = (
 export const unhideIndex = (
   indexName: string
 ): IndexesThunkAction<Promise<void>, FetchIndexesActions> => {
-  return async (dispatch, getState, { dataService }) => {
+  return async (dispatch, getState, { dataService, connectionInfoRef }) => {
     const { namespace } = getState();
     const confirmed = await showConfirmation({
       title: `Unhiding \`${indexName}\``,
       description: unhideModalDescription(indexName),
+      warning: productionIndexWarning(connectionInfoRef.current, namespace),
     });
 
     if (!confirmed) {

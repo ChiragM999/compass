@@ -44,6 +44,7 @@ import type { FieldStoreService } from '@mongodb-js/compass-field-store';
 import {
   type ConnectionInfoRef,
   ConnectionScopedAppRegistryImpl,
+  setProductionProtection,
 } from '@mongodb-js/compass-connections/provider';
 import { QueryBar, useQueryBarQuery } from '@mongodb-js/compass-query-bar';
 import { setCodemirrorEditorValue } from '@mongodb-js/compass-editor';
@@ -52,6 +53,7 @@ import { createNoopTrack } from '@mongodb-js/compass-telemetry/provider';
 import {
   createDefaultConnectionInfo,
   render,
+  renderWithConnections,
   fireEvent,
   screen,
   waitFor,
@@ -89,7 +91,10 @@ function ParsedFilterObserver({
   return null;
 }
 
-const TEST_CONNECTION_INFO = createDefaultConnectionInfo();
+const TEST_CONNECTION_INFO = {
+  ...createDefaultConnectionInfo(),
+  title: 'Orders Production',
+};
 
 // Create mock storage access objects for testing
 const mockFavoriteQueryStorage = createElectronFavoriteQueryStorage({
@@ -246,9 +251,9 @@ describe('store', function () {
 
   const localAppRegistry = new AppRegistry();
   const globalAppRegistry = new AppRegistry();
-  const connectionInfoRef = {
+  const connectionInfoRef: ConnectionInfoRef = {
     current: TEST_CONNECTION_INFO,
-  } as ConnectionInfoRef;
+  };
   const connectionScopedAppRegistry = new ConnectionScopedAppRegistryImpl(
     globalAppRegistry.emit.bind(globalAppRegistry),
     connectionInfoRef
@@ -833,6 +838,41 @@ describe('store', function () {
       const plugin = activatePlugin();
       store = plugin.store;
       deactivate = () => plugin.deactivate();
+    });
+
+    it('shows the Production target before replacing a conflicted document', async function () {
+      const ns = 'compass-crud.test';
+      const _id = new ObjectId();
+      const original = { _id, note: 'original' };
+      const replacement = { _id, note: 'mine' };
+      await dataService.insertOne(ns, { _id, note: 'changed' });
+      renderWithConnections(React.createElement(ConfirmationModalArea));
+      try {
+        setProductionProtection(TEST_CONNECTION_INFO.id, true);
+        const doc = new HadronDocument(original);
+        await store.replaceDocument(doc, { replacement, force: false });
+        expect(doc.updateBlockedReason).to.equal('conflict');
+        const review = store.replaceDocument(doc, {
+          replacement,
+          force: false,
+          review: true,
+        });
+        expect(
+          await screen.findByText(
+            `Production connection "Orders Production" · ${ns}`
+          )
+        ).to.be.visible;
+        expect(screen.getByRole('button', { name: 'Replace document' })).to.be
+          .visible;
+        fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+        await review;
+        expect(await dataService.find(ns, { _id })).to.deep.equal([
+          { _id, note: 'changed' },
+        ]);
+      } finally {
+        setProductionProtection(TEST_CONNECTION_INFO.id, false);
+        await dataService.deleteOne(ns, { _id });
+      }
     });
 
     for (const size of ['large', 'deep']) {
@@ -2917,6 +2957,30 @@ describe('store', function () {
 
     afterEach(function () {
       return dataService.deleteMany('compass-crud.test', {});
+    });
+
+    it('shows the Production target in the final bulk delete confirmation', async function () {
+      renderWithConnections(React.createElement(ConfirmationModalArea));
+      try {
+        setProductionProtection(TEST_CONNECTION_INFO.id, true);
+        await store.refreshDocuments();
+        store.openBulkDeleteDialog();
+        const deleting = store.runBulkDelete();
+        expect(
+          await screen.findByText(
+            /Production connection "Orders Production" · compass-crud\.test/
+          )
+        ).to.be.visible;
+        expect(screen.getByRole('button', { name: /^Delete .*documents?$/ })).to
+          .be.visible;
+        fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+        await deleting;
+        expect(await dataService.find('compass-crud.test', {})).to.have.length(
+          1
+        );
+      } finally {
+        setProductionProtection(TEST_CONNECTION_INFO.id, false);
+      }
     });
 
     it('enables bulk after the first fetch and disables it while loading or restricted', async function () {

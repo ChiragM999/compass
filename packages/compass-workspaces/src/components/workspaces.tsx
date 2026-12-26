@@ -52,6 +52,7 @@ import {
 import { connect } from '../stores/context';
 import { useWorkspacePlugins } from './workspaces-provider';
 import { WorkspaceTabContextProvider } from './workspace-tab-context-provider';
+import { ProductionWorkspaceIndicator } from './production-workspace-indicator';
 import {
   focusSide,
   SplitControls,
@@ -443,6 +444,7 @@ const CompassWorkspaces: React.FunctionComponent<CompassWorkspacesProps> = ({
             const selected = focused
               ? activeTabIndex
               : tabs.findIndex((tab) => tab.id === otherTab?.id);
+            const selectedTab = tabs[selected];
             return (
               <div
                 key={group}
@@ -513,6 +515,11 @@ const CompassWorkspaces: React.FunctionComponent<CompassWorkspacesProps> = ({
                   }
                   splitContainerRef={sectionRef}
                 />
+                {selectedTab && 'connectionId' in selectedTab && (
+                  <ProductionWorkspaceIndicator
+                    connectionId={selectedTab.connectionId}
+                  />
+                )}
               </div>
             );
           })}

@@ -1,11 +1,16 @@
 import { expect } from 'chai';
 import React from 'react';
 import {
+  act,
   renderWithActiveConnection,
   screen,
   waitFor,
 } from '@mongodb-js/testing-library-compass';
 import { palette, ThemeProvider, Themes } from '@mongodb-js/compass-components';
+import {
+  prepareProductionUnlock,
+  setProductionProtection,
+} from '@mongodb-js/compass-connections/provider';
 import { RuntimeMap } from './stores/store';
 import type { ShellRuntime } from './modules/shell-runtime';
 import { WorkspaceTab } from './index';
@@ -79,6 +84,35 @@ describe('CompassShellPlugin WorkspaceTab', function () {
       expect(screen.getByTestId('shell-section')).to.exist;
       expect(attemptedEvals).to.deep.equal([['version()']]);
     });
+  });
+
+  it('warns that shell commands can write even when Production is unlocked', async function () {
+    const connection = {
+      id: 'production-shell-test',
+      connectionOptions: { connectionString: 'mongodb://localhost:27017' },
+    };
+    setTestRuntime();
+    const ShellContentComponent = WorkspaceTab.content;
+    await renderWithActiveConnection(
+      <WorkspaceTab.provider runtimeId="test">
+        <ShellContentComponent />
+      </WorkspaceTab.provider>,
+      connection
+    );
+    await screen.findByTestId('shell-section');
+    expect(screen.queryByTestId('shell-production-warning')).not.to.exist;
+
+    try {
+      act(() => setProductionProtection(connection.id, true));
+      expect(screen.getByTestId('shell-production-warning')).to.contain.text(
+        'Shell commands can still write'
+      );
+
+      act(prepareProductionUnlock(connection.id));
+      expect(screen.getByTestId('shell-production-warning')).to.exist;
+    } finally {
+      act(() => setProductionProtection(connection.id, false));
+    }
   });
 
   describe('theme', function () {

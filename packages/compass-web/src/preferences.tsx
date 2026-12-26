@@ -43,6 +43,7 @@ export const DEFAULT_COMPASS_WEB_PREFERENCES = {
   optInGenAIFeatures: false,
   enableConnectInNewWindow: false,
   enableFoldersForConnections: false,
+  enableProductionProtection: false,
   maxTimeMSEnvLimit: 300_000, // 5 minutes limit for Data Explorer}
 };
 

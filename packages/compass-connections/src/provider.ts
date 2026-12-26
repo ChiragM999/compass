@@ -10,6 +10,15 @@ export type { DataService, TopologySummaryChangedEvent };
 export { useConnectionsWithStatus } from './hooks/use-connections-with-status';
 export { prepareToConnect } from '@mongodb-js/mongodb-data-service';
 export { useActiveConnections } from './hooks/use-active-connections';
+export {
+  getProductionProtection,
+  lockProduction,
+  prepareProductionRemoval,
+  setProductionProtection,
+  useProductionProtection,
+} from './stores/production-protection';
+export { prepareProductionUnlock } from './stores/connections-store-redux';
+export { assertProductionWriteAllowed } from './stores/production-write-guard';
 
 export type DataServiceLocator<
   K extends keyof DataService = keyof DataService,

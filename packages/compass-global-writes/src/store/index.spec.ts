@@ -1,6 +1,10 @@
 import { expect } from 'chai';
 import sinon from 'sinon';
-import { waitFor } from '@mongodb-js/testing-library-compass';
+import {
+  renderHookWithConnections,
+  waitFor,
+} from '@mongodb-js/testing-library-compass';
+import { setProductionProtection } from '@mongodb-js/compass-connections/provider';
 import { setupStore } from '../../tests/create-store';
 import type {
   AtlasShardKey,
@@ -232,6 +236,55 @@ describe('GlobalWritesStore Store', function () {
     expect(store.getState().namespace).to.equal(NS);
     expect(store.getState().status).to.equal('NOT_READY');
   });
+
+  for (const { name, request } of [
+    {
+      name: 'sharding',
+      request: (store: GlobalWritesStore) =>
+        store.dispatch(createShardKey(shardKeyData)),
+    },
+    {
+      name: 'unmanaging',
+      request: (store: GlobalWritesStore) =>
+        store.dispatch(unmanageNamespace()),
+    },
+  ]) {
+    it(`blocks ${name} when locked before or during the cluster details request`, async function () {
+      renderHookWithConnections(() => null, {
+        preferences: { enableProductionProtection: true },
+      });
+      const connectionId = 'TEST';
+      const fetchStub = sinon.stub().callsFake((uri: string) => {
+        return uri.includes('/deploymentStatus/')
+          ? createAuthFetchResponse({ automationStatus: { processes: [] } })
+          : createAuthFetchResponse(clusterDetails);
+      });
+      const store = createStore({ authenticatedFetchStub: fetchStub });
+      await waitFor(() =>
+        expect(store.getState().status).to.equal('UNSHARDED')
+      );
+      fetchStub.resetHistory();
+
+      try {
+        setProductionProtection(connectionId, true);
+        await request(store);
+        expect(fetchStub).not.to.have.been.called;
+
+        setProductionProtection(connectionId, false);
+        fetchStub.callsFake(() => {
+          setProductionProtection(connectionId, true);
+          return createAuthFetchResponse(clusterDetails);
+        });
+        await request(store);
+        expect(fetchStub).to.have.been.calledOnce;
+        expect(fetchStub.firstCall.args[0]).to.match(
+          /\/nds\/clusters\/[^/]+\/[^/]+$/
+        );
+      } finally {
+        setProductionProtection(connectionId, false);
+      }
+    });
+  }
 
   context('scenarios', function () {
     context('initial load fail', function () {

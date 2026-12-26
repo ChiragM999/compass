@@ -2,6 +2,7 @@ import _ from 'lodash';
 import type { Reducer } from 'redux';
 import type { DataService } from '@mongodb-js/mongodb-data-service';
 import { showErrorDetails } from '@mongodb-js/compass-components';
+import { assertProductionWriteAllowed } from '@mongodb-js/compass-connections/provider';
 import PROCESS_STATUS from '../constants/process-status';
 import FILE_TYPES from '../constants/file-types';
 import type { ProcessStatus } from '../constants/process-status';
@@ -209,6 +210,16 @@ export const startImport = (): ImportThunkAction<Promise<void>> => {
     } = getState();
 
     if (!file) {
+      return;
+    }
+
+    try {
+      assertProductionWriteAllowed(connectionId);
+    } catch (error) {
+      if (!(error instanceof Error)) {
+        throw error;
+      }
+      dispatch(onFailed(error));
       return;
     }
 

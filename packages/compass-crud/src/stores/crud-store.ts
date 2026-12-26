@@ -32,9 +32,10 @@ import type { Logger } from '@mongodb-js/compass-logging/provider';
 import { mongoLogId } from '@mongodb-js/compass-logging/provider';
 import type { CollectionTabPluginMetadata } from '@mongodb-js/compass-collection';
 import type { FieldStoreService } from '@mongodb-js/compass-field-store';
-import type {
-  ConnectionInfoRef,
-  ConnectionScopedAppRegistry,
+import {
+  getProductionProtection,
+  type ConnectionInfoRef,
+  type ConnectionScopedAppRegistry,
 } from '@mongodb-js/compass-connections/provider';
 import type { Query, QueryBarService } from '@mongodb-js/compass-query-bar';
 import type { TrackFunction } from '@mongodb-js/compass-telemetry';
@@ -1198,6 +1199,13 @@ class CrudStoreImpl
     this.conflictReadControllers.clear();
   }
 
+  private getProductionTarget(namespace: string): string | undefined {
+    const { id, title } = this.connectionInfoRef.current;
+    if (getProductionProtection(id) !== 'off') {
+      return `Production connection "${title}" · ${namespace}`;
+    }
+  }
+
   private async reviewDocument(
     doc: Document,
     resultId: number,
@@ -1271,6 +1279,7 @@ class CrudStoreImpl
           blocked: touchesEncryptedField
             ? 'Compass cannot safely update these encrypted fields from the review.'
             : undefined,
+          productionTarget: this.getProductionTarget(ns),
           signal,
         });
         if (
@@ -3063,6 +3072,7 @@ class CrudStoreImpl
     const epoch = this.conditionBulkWriteEpoch;
     const { ns, view } = this.state;
     const { filter = {}, collation, hint } = query;
+    const productionTarget = this.getProductionTarget(ns);
     this.closeBulkDeleteDialog();
 
     const confirmation = await showConfirmation({
@@ -3070,7 +3080,9 @@ class CrudStoreImpl
       buttonText: `Delete ${affected ? `${affected} ` : ''} document${affected !== 1 ? 's' : ''}`,
       description: `This action can not be undone. This will permanently delete ${
         affected ?? 'an unknown number of'
-      } document${affected !== 1 ? 's' : ''}.${collation ? ` Collation ${toJSString(collation)}.` : ''}`,
+      } document${affected !== 1 ? 's' : ''}.${collation ? ` Collation ${toJSString(collation)}.` : ''}${
+        productionTarget ? ` ${productionTarget}.` : ''
+      }`,
       warning:
         'The document list and count may not always reflect the latest updates in real time. This action will apply to all relevant documents, including those not currently visible, so please ensure they are handled safely.',
       variant: 'danger',

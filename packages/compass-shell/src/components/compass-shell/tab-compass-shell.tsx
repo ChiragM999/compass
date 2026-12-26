@@ -18,6 +18,10 @@ import {
   useDarkMode,
 } from '@mongodb-js/compass-components';
 import { usePreference } from '@mongodb-js/compass-preferences-model/provider';
+import {
+  useConnectionInfo,
+  useProductionProtection,
+} from '@mongodb-js/compass-connections/provider';
 import { Shell } from '@mongosh/browser-repl';
 import { useLogger } from '@mongodb-js/compass-logging/provider';
 import type { ShellRuntime } from '../../modules/shell-runtime';
@@ -162,6 +166,13 @@ export const CompassShell: React.FC<CompassShellProps> = ({
   onOperationChanged,
 }) => {
   const enableShell = usePreference('enableShell');
+  const enableProductionProtection = usePreference(
+    'enableProductionProtection'
+  );
+  const { id: connectionId } = useConnectionInfo();
+  const protection = useProductionProtection(
+    enableProductionProtection ? connectionId : undefined
+  );
   const darkMode = useDarkMode();
   const shellClassName = cx(
     compassShellStyles,
@@ -295,6 +306,12 @@ export const CompassShell: React.FC<CompassShellProps> = ({
           isOperationInProgress={isOperationInProgress}
           showInfoModal={showInfoModal}
         />
+        {enableProductionProtection && protection !== 'off' && (
+          <Banner variant="warning" data-testid="shell-production-warning">
+            This is a Production connection. Shell commands can still write,
+            even when Compass has locked writes. MongoDB permissions apply.
+          </Banner>
+        )}
         <div
           data-testid="shell-content"
           className={cx(

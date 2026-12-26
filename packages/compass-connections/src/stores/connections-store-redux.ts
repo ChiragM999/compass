@@ -55,6 +55,12 @@ import {
   isEndOfLifeVersion,
 } from '../utils/end-of-life-server';
 import { getErrorCodeCauseChain } from '../utils/telemetry';
+import {
+  configureProductionProtection,
+  lockProduction,
+  prepareProductionMarkerUnlock,
+} from './production-protection';
+import { protectProductionWrites } from './production-write-guard';
 
 export type ConnectionsEventMap = {
   connected: (
@@ -480,17 +486,34 @@ const ConnectionAttemptForConnection = new Map<
   ConnectionAttempt
 >();
 
-const DataServiceForConnection = new Map<ConnectionId, DataService>();
+const DataServiceForConnection = new Map<
+  ConnectionId,
+  { dataService: DataService; closed: boolean }
+>();
 const ConnectionsBeingDeleted = new Set<ConnectionId>();
 
 export function getDataServiceForConnection(connectionId: ConnectionId) {
-  const ds = DataServiceForConnection.get(connectionId);
+  const ds = DataServiceForConnection.get(connectionId)?.dataService;
   if (!ds) {
     throw new Error(
       `Failed to locate DataService instance for connection ${connectionId}`
     );
   }
   return ds;
+}
+
+export function prepareProductionUnlock(id: string): () => void {
+  const connection = DataServiceForConnection.get(id);
+  if (!connection || connection.closed) {
+    throw new Error('Connect before unlocking production writes.');
+  }
+  const unlock = prepareProductionMarkerUnlock(id);
+  return () => {
+    if (connection.closed || DataServiceForConnection.get(id) !== connection) {
+      throw new Error('The connection changed. Confirm the unlock again.');
+    }
+    unlock();
+  };
 }
 
 /**
@@ -1788,6 +1811,7 @@ const performConnection = (
         browserCommandForOIDCAuth,
         networkCompression,
         telemetryAnonymousId,
+        enableProductionProtection,
       } = preferences.getPreferences();
 
       const connectionProgress = getNotificationTriggers();
@@ -1904,7 +1928,7 @@ const performConnection = (
         return;
       }
 
-      const dataService = await connectionAttempt.connect(
+      const connectedDataService = await connectionAttempt.connect(
         adjustedConnectionInfoForConnection.connectionOptions
       );
       if (!ownsAttempt()) {
@@ -1913,7 +1937,7 @@ const performConnection = (
 
       // This is how connection attempt indicates that the connection was
       // aborted
-      if (!dataService || connectionAttempt.isClosed()) {
+      if (!connectedDataService || connectionAttempt.isClosed()) {
         // This is used for Data Explorer connection latency tracing
         log.info(
           mongoLogId(1_001_000_007),
@@ -1931,11 +1955,29 @@ const performConnection = (
         return;
       }
 
-      let serviceClosed = false;
+      const connection = { dataService: connectedDataService, closed: false };
+      const isPublished = () =>
+        DataServiceForConnection.get(connectionInfo.id) === connection;
+      const markClosed = () => {
+        connection.closed = true;
+        if (isPublished()) {
+          lockProduction(connectionInfo.id);
+        }
+      };
+      const dataService = enableProductionProtection
+        ? protectProductionWrites(
+            connectedDataService,
+            connectionInfo.id,
+            () => !connection.closed && isPublished(),
+            markClosed
+          )
+        : connectedDataService;
+      connection.dataService = dataService;
+
       let showedNonRetryableErrorToast = false;
       dataService.on('close', () => {
-        serviceClosed = true;
-        if (DataServiceForConnection.get(connectionInfo.id) === dataService) {
+        markClosed();
+        if (isPublished()) {
           if (hasUnsavedWorkAfterClose(connectionInfo.id)) {
             // Tabs only render while their connection counts as connected
             openToast(`transport-closed-${connectionInfo.id}`, {
@@ -1967,7 +2009,7 @@ const performConnection = (
       if (!ownsAttempt()) {
         return;
       }
-      if (serviceClosed) {
+      if (connection.closed) {
         throw new Error('Connection closed before it was ready');
       }
 
@@ -2008,19 +2050,15 @@ const performConnection = (
       dataService.on('connectionInfoSecretsChanged', () => {
         void dataService.getUpdatedSecrets().then(
           (secrets) => {
-            const isPublished =
-              DataServiceForConnection.get(connectionInfo.id) === dataService;
+            const published = isPublished();
             if (
-              (!isPublished && !ownsAttempt()) ||
+              (!published && !ownsAttempt()) ||
               ConnectionsBeingDeleted.has(connectionInfo.id)
             ) {
               return;
             }
             SecretsForConnection.set(connectionInfo.id, secrets);
-            if (
-              !isPublished ||
-              !preferences.getPreferences().persistOIDCTokens
-            ) {
+            if (!published || !preferences.getPreferences().persistOIDCTokens) {
               return;
             }
             const info = getCurrentConnectionInfo(
@@ -2072,7 +2110,7 @@ const performConnection = (
                 }),
               }
             ),
-            () => ownsAttempt() && !serviceClosed
+            () => ownsAttempt() && !connection.closed
           )
         );
       } catch {
@@ -2085,10 +2123,11 @@ const performConnection = (
       if (!ownsAttempt()) {
         return;
       }
-      if (serviceClosed) {
+      if (connection.closed) {
         throw new Error('Connection closed before it was ready');
       }
-      DataServiceForConnection.set(connectionInfo.id, dataService);
+      lockProduction(connectionInfo.id);
+      DataServiceForConnection.set(connectionInfo.id, connection);
       published = true;
 
       track(
@@ -2428,6 +2467,7 @@ const cleanupConnection = (
     getState,
     { logger: { log, debug, mongoLogId }, track }
   ) => {
+    lockProduction(connectionId);
     log.info(
       mongoLogId(1_001_000_313),
       'Connection UI',
@@ -2457,7 +2497,7 @@ const cleanupConnection = (
     closeConnectionStatusToast(connectionId);
 
     const connectionAttempt = ConnectionAttemptForConnection.get(connectionId);
-    const dataService = DataServiceForConnection.get(connectionId);
+    const dataService = DataServiceForConnection.get(connectionId)?.dataService;
 
     InFlightConnections.delete(connectionId);
     ConnectionAttemptForConnection.delete(connectionId);
@@ -3211,6 +3251,9 @@ export function configureStore(
   thunkArg: ThunkExtraArg,
   preloadFolderOrganization?: FolderOrganization
 ) {
+  configureProductionProtection(
+    thunkArg.preferences.getPreferences().enableProductionProtection
+  );
   return createStore(
     // (state, action) => {
     //   const newState = reducer(state, action);

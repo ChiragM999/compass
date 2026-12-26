@@ -11,15 +11,24 @@ import {
   userEvent,
   createDefaultConnectionInfo,
 } from '@mongodb-js/testing-library-compass';
-import type { DataService } from '@mongodb-js/compass-connections/provider';
+import {
+  prepareProductionUnlock,
+  setProductionProtection,
+} from '@mongodb-js/compass-connections/provider';
 import { DropNamespacePlugin } from '../index';
 
-const mockConnectionInfo = createDefaultConnectionInfo();
+const mockConnectionInfo = {
+  ...createDefaultConnectionInfo(),
+  favorite: { name: 'Orders Production' },
+};
 
 describe('DropNamespacePlugin', function () {
   const sandbox = Sinon.createSandbox();
   let appRegistry: Sinon.SinonSpiedInstance<AppRegistry>;
-  let dataService: Sinon.SinonSpiedInstance<DataService>;
+  const dataService = {
+    dropDatabase: sandbox.stub().resolves(true),
+    dropCollection: sandbox.stub().resolves(true),
+  };
 
   beforeEach(async function () {
     const result = renderWithConnections(
@@ -27,22 +36,12 @@ describe('DropNamespacePlugin', function () {
       {
         connections: [mockConnectionInfo],
         connectFn() {
-          return {
-            dropDatabase() {
-              return Promise.resolve(true);
-            },
-            dropCollection() {
-              return Promise.resolve(true);
-            },
-          };
+          return dataService;
         },
       }
     );
     await result.connectionsStore.actions.connect(mockConnectionInfo);
     appRegistry = sandbox.spy(result.globalAppRegistry);
-    dataService = sandbox.spy(
-      result.getDataServiceForConnection(mockConnectionInfo.id)
-    );
   });
 
   afterEach(function () {
@@ -60,6 +59,8 @@ describe('DropNamespacePlugin', function () {
         'Are you sure you want to drop collection "test.to-drop"?'
       )
     ).to.exist;
+    expect(screen.queryByTestId('drop-namespace-production-target')).not.to
+      .exist;
 
     const input = screen.getByRole('textbox', {
       name: `Type "to-drop" to confirm your action`,
@@ -122,5 +123,40 @@ describe('DropNamespacePlugin', function () {
       'db-to-drop',
       { connectionId: mockConnectionInfo.id }
     );
+  });
+
+  it('shows the Production connection and namespace while retaining typed confirmation', async function () {
+    const { id: connectionId } = mockConnectionInfo;
+    try {
+      setProductionProtection(connectionId, true);
+      prepareProductionUnlock(connectionId)();
+      appRegistry.emit('open-drop-collection', toNS('test.to-drop'), {
+        connectionId,
+      });
+
+      const target = await screen.findByTestId(
+        'drop-namespace-production-target'
+      );
+      expect(target).to.contain.text('Orders Production');
+      expect(target).to.contain.text('test.to-drop');
+      const dropButton = screen.getByRole('button', {
+        name: 'Drop Collection',
+      });
+      expect(dropButton).to.have.attribute('aria-disabled', 'true');
+
+      userEvent.type(
+        screen.getByRole('textbox', { name: /Type "to-drop"/ }),
+        'to-drop'
+      );
+      userEvent.click(dropButton);
+      await waitFor(() => {
+        expect(screen.getByText('Collection "test.to-drop" dropped')).to.exist;
+      });
+      expect(dataService.dropCollection).to.have.been.calledOnceWithExactly(
+        'test.to-drop'
+      );
+    } finally {
+      setProductionProtection(connectionId, false);
+    }
   });
 });

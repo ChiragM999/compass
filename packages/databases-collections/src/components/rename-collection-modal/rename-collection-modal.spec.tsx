@@ -2,6 +2,7 @@ import React from 'react';
 import Sinon from 'sinon';
 import { expect } from 'chai';
 import {
+  act,
   screen,
   cleanup,
   userEvent,
@@ -10,6 +11,7 @@ import {
   createDefaultConnectionInfo,
 } from '@mongodb-js/testing-library-compass';
 import type AppRegistry from '@mongodb-js/compass-app-registry';
+import { setProductionProtection } from '@mongodb-js/compass-connections/provider';
 import { RenameCollectionPlugin } from '../..';
 
 describe('RenameCollectionModal [Component]', function () {
@@ -19,6 +21,7 @@ describe('RenameCollectionModal [Component]', function () {
   const mockConnection = {
     ...createDefaultConnectionInfo(),
     id: connectionId,
+    favorite: { name: 'Orders Production' },
   };
   const instancesManager = {
     getMongoDBInstanceForConnection: sandbox.stub().returns({
@@ -98,6 +101,31 @@ describe('RenameCollectionModal [Component]', function () {
 
     it('renders the correct title', () => {
       expect(screen.getByText('Rename collection')).to.exist;
+    });
+
+    it('confirms the full source and trimmed destination on Production', function () {
+      act(() => setProductionProtection(connectionId, true));
+      try {
+        const input = screen.getByRole('textbox', {
+          name: 'New collection name',
+        });
+        userEvent.clear(input);
+        userEvent.type(input, '  nested.archive  ');
+        userEvent.click(
+          screen.getByRole('button', { name: 'Proceed to Rename' })
+        );
+
+        expect(
+          screen.getByTestId('rename-collection-confirmation-screen')
+        ).to.have.text(
+          'Are you sure you want to rename "foo.bar" to "foo.nested.archive" on Production connection "Orders Production"?'
+        );
+        expect(screen.getByTestId('rename-collection-modal-warning')).to.be
+          .visible;
+        expect(renameCollectionSpy).not.to.have.been.called;
+      } finally {
+        act(() => setProductionProtection(connectionId, false));
+      }
     });
 
     it('renders the correct text on the submit button', () => {

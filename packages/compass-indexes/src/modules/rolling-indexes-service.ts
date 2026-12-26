@@ -1,5 +1,6 @@
 import type { AtlasService } from '@mongodb-js/atlas-service/provider';
 import type { ConnectionInfoRef } from '@mongodb-js/compass-connections/provider';
+import { assertProductionWriteAllowed } from '@mongodb-js/compass-connections/provider';
 import type { CreateIndexesOptions, IndexSpecification } from 'mongodb';
 import toNS from '@mongodb-js/mongodb-ns';
 
@@ -69,7 +70,7 @@ export class RollingIndexesService {
     indexSpec: IndexSpecification,
     { collation, ...options }: CreateIndexesOptions
   ): Promise<void> {
-    const { atlasMetadata } = this.connectionInfo.current;
+    const { id, atlasMetadata } = this.connectionInfo.current;
 
     if (!atlasMetadata) {
       throw new Error(
@@ -113,6 +114,7 @@ export class RollingIndexesService {
     // authenticatedFetch will make sure it fails if server responded with an
     // error) or automation agent jobs, this is why we're just submitting
     // without doing anything with a response
+    assertProductionWriteAllowed(id);
     await this.atlasService.authenticatedFetch(requestUrl, {
       method: 'POST',
       headers: {

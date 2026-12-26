@@ -17,6 +17,10 @@ import { EJSON } from 'bson';
 import { defaultPreferencesInstance } from '@mongodb-js/compass-preferences-model';
 import { createNoopLogger } from '@mongodb-js/compass-logging/provider';
 import { createNoopTrack } from '@mongodb-js/compass-telemetry/provider';
+import {
+  prepareProductionUnlock,
+  setProductionProtection,
+} from '@mongodb-js/compass-connections/provider';
 import { mockDataService } from '../../test/mocks/data-service';
 import configureStore, { renderWithStore } from '../../test/configure-store';
 import rootReducer from '../modules';
@@ -27,12 +31,14 @@ import type { DataService } from './data-service';
 import type { State as AggregateState } from './aggregation';
 import reducer, {
   runAggregation,
+  retryAggregation,
   fetchNextPage,
   fetchPrevPage,
   cancelAggregation,
   changeViewType,
 } from './aggregation';
 import { PipelineBuilder } from './pipeline-builder/pipeline-builder';
+import { changeStageValue } from './pipeline-builder/stage-editor';
 import type { RootState } from '.';
 
 const getMockedStore = (
@@ -310,6 +316,72 @@ describe('aggregation module', function () {
 
   describe('with an output stage', function () {
     const pipeline = [{ $out: 'archive' }];
+
+    for (const { operator, output } of [
+      { operator: '$out', output: { db: 'reporting', coll: 'archive' } },
+      {
+        operator: '$merge',
+        output: { into: { db: 'reporting', coll: 'archive' } },
+      },
+    ]) {
+      it(`reconfirms the saved Production ${operator} destination after unlocking`, async function () {
+        const pipeline = [{ [operator]: output }];
+        const aggregate = spy((_ns: string, _stages: Document[]) =>
+          Promise.resolve([])
+        );
+        const writes = () =>
+          aggregate
+            .getCalls()
+            .filter(({ args: [, stages] }) =>
+              stages.some((stage) => operator in stage)
+            );
+        const { plugin } = await renderWithStore(
+          React.createElement('div'),
+          { pipeline, namespace: 'shop.orders' },
+          { ...mockDataService(), aggregate }
+        );
+        const connectionId = 'TEST';
+        const target =
+          'Production connection "localhost:27020" · reporting.archive';
+
+        try {
+          setProductionProtection(connectionId, true);
+          const run = plugin.store.dispatch(runAggregation());
+          const runButton = await screen.findByRole('button', {
+            name: 'Yes, run pipeline',
+          });
+          expect(screen.getByText(target)).to.be.visible;
+          userEvent.click(runButton);
+          await run;
+          expect(writes()).to.have.length(0);
+
+          prepareProductionUnlock(connectionId)();
+          await plugin.store.dispatch(changeStageValue(0, '"draft"'));
+          const canceled = plugin.store.dispatch(retryAggregation());
+          const cancelButton = await screen.findByRole('button', {
+            name: 'Cancel',
+          });
+          expect(screen.getByText(target)).to.be.visible;
+          expect(writes()).to.have.length(0);
+          userEvent.click(cancelButton);
+          await canceled;
+          expect(writes()).to.have.length(0);
+
+          const confirmed = plugin.store.dispatch(retryAggregation());
+          const retryButton = await screen.findByRole('button', {
+            name: 'Yes, run pipeline',
+          });
+          expect(screen.getByText(target)).to.be.visible;
+          userEvent.click(retryButton);
+          await confirmed;
+          expect(
+            writes().map(({ args: [namespace, stages] }) => [namespace, stages])
+          ).to.deep.equal([['shop.orders', pipeline]]);
+        } finally {
+          setProductionProtection(connectionId, false);
+        }
+      });
+    }
 
     for (const [title, collectionInfo, type, mayReplace] of [
       ['exists', () => Promise.resolve({}), 'overwriting', false],

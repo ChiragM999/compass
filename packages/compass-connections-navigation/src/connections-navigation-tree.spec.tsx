@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-empty-function */
 import React from 'react';
 import {
+  act,
   renderWithConnections,
   screen,
   cleanup,
@@ -17,7 +18,10 @@ import type {
 import { createSandboxFromDefaultPreferences } from '@mongodb-js/compass-preferences-model';
 import { PreferencesProvider } from '@mongodb-js/compass-preferences-model/provider';
 import { type WorkspaceTab } from '@mongodb-js/workspace-info';
-import { ConnectionStatus } from '@mongodb-js/compass-connections/provider';
+import {
+  ConnectionStatus,
+  setProductionProtection,
+} from '@mongodb-js/compass-connections/provider';
 import type { ConnectionInfo } from '@mongodb-js/connection-info';
 import type { ConnectedConnection, Connection } from './tree-data';
 import { ConnectionsNavigationTree } from './connections-navigation-tree';
@@ -159,6 +163,86 @@ describe('ConnectionsNavigationTree', function () {
   }
 
   afterEach(cleanup);
+
+  describe('Production protection', function () {
+    function openConnectionMenu() {
+      userEvent.hover(screen.getByText('turtles'));
+      const connection = screen.getByTestId('connection_ready');
+      userEvent.click(within(connection).getByTitle('Show actions'));
+    }
+
+    it('requires the connection name to unlock and to remove protection', async function () {
+      const { connectionsStore } = await renderConnectionsNavigationTree();
+      await connectionsStore.actions.connect(connections[0].connectionInfo);
+
+      try {
+        openConnectionMenu();
+        userEvent.click(screen.getByText('Mark as Production'));
+
+        const badge = await screen.findByTestId('sidebar-production-badge');
+        expect(badge).to.have.attribute('data-protection-state', 'locked');
+        expect(
+          within(screen.getByTestId('connection_initial')).queryByTestId(
+            'sidebar-production-badge'
+          )
+        ).not.to.exist;
+
+        openConnectionMenu();
+        userEvent.click(screen.getByText('Unlock for 15 minutes'));
+        const unlock = within(
+          await screen.findByTestId('production-unlock-confirmation')
+        );
+        const unlockButton = unlock.getByRole('button', {
+          name: 'Unlock for 15 minutes',
+        });
+        const nameInput = unlock.getByRole('textbox', { name: /turtles/ });
+        userEvent.type(nameInput, 'peaches');
+        expect(unlockButton).to.have.attribute('aria-disabled', 'true');
+        userEvent.clear(nameInput);
+        userEvent.type(nameInput, 'turtles');
+        userEvent.click(unlockButton);
+
+        await waitFor(() => {
+          expect(badge).to.have.attribute('data-protection-state', 'unlocked');
+          expect(badge.getAttribute('title')).to.match(/unlocked until \S/);
+        });
+
+        openConnectionMenu();
+        userEvent.click(screen.getByText('Lock now'));
+        expect(badge).to.have.attribute('data-protection-state', 'locked');
+
+        openConnectionMenu();
+        userEvent.click(screen.getByText('Remove Production protection'));
+        const remove = within(
+          await screen.findByTestId('production-remove-confirmation')
+        );
+        const removeButton = remove.getByRole('button', {
+          name: 'Remove protection',
+        });
+        expect(removeButton).to.have.attribute('aria-disabled', 'true');
+        expect(badge).to.have.attribute('data-protection-state', 'locked');
+        userEvent.type(
+          remove.getByRole('textbox', { name: /turtles/ }),
+          'turtles'
+        );
+        userEvent.click(removeButton);
+        await waitFor(() => {
+          expect(screen.queryByTestId('sidebar-production-badge')).not.to.exist;
+        });
+      } finally {
+        act(() => setProductionProtection('connection_ready', false));
+      }
+    });
+
+    it('omits Production controls when disabled', async function () {
+      await renderConnectionsNavigationTree(
+        {},
+        { enableProductionProtection: false }
+      );
+      openConnectionMenu();
+      expect(screen.queryByText('Mark as Production')).not.to.exist;
+    });
+  });
 
   context('when the rename collection feature flag is enabled', () => {
     it('shows the Rename Collection action', async function () {
@@ -991,6 +1075,8 @@ describe('ConnectionsNavigationTree', function () {
           'Refresh databases',
           { separator: true },
           'Disconnect',
+          { separator: true },
+          'Mark as Production',
         ]);
       });
 
@@ -1016,6 +1102,8 @@ describe('ConnectionsNavigationTree', function () {
           'Remove connection',
           { separator: true },
           'Move to folder',
+          { separator: true },
+          'Mark as Production',
         ]);
       });
 
@@ -1048,6 +1136,8 @@ describe('ConnectionsNavigationTree', function () {
           'Connect via …',
           { separator: true },
           'Move to folder',
+          { separator: true },
+          'Mark as Production',
         ]);
       });
     });

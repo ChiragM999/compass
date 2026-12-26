@@ -10,6 +10,7 @@ import type { Document } from 'mongodb';
 import type { SearchIndex } from '@mongodb-js/mongodb-data-service';
 
 import { isAction } from '../utils/is-action';
+import { productionIndexWarning } from '../utils/modal-descriptions';
 import { FetchStatuses, NOT_FETCHABLE_STATUSES } from '../utils/fetch-status';
 import type { FetchStatus } from '../utils/fetch-status';
 
@@ -877,6 +878,7 @@ export const dropSearchIndex = (
       variant: 'danger',
       requiredInputText: name,
       description,
+      warning: productionIndexWarning(connectionInfoRef.current, namespace),
     });
     if (!isConfirmed) {
       return;

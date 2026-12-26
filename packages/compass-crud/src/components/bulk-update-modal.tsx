@@ -66,6 +66,8 @@ const queryStyles = css({
 
 const queryFieldStyles = css({});
 
+const productionTargetStyles = css({ overflowWrap: 'anywhere' });
+
 const updateFieldStyles = css({
   flex: 1,
 });
@@ -329,6 +331,7 @@ export type BulkUpdateModalProps = {
   isOpen: boolean;
   writesBlocked?: boolean;
   writeBlockedReason?: string;
+  productionConnectionName?: string;
   ns: string;
   filter: BSONObject;
   collation?: BSONObject | null;
@@ -349,6 +352,7 @@ export default function BulkUpdateModal({
   isOpen,
   writesBlocked = false,
   writeBlockedReason,
+  productionConnectionName,
   ns,
   filter,
   collation,
@@ -441,8 +445,21 @@ export default function BulkUpdateModal({
     >
       <ModalHeader title={modalTitleAndButtonText} subtitle={ns} />
       <ModalBody>
-        {writeBlockedReason && (
-          <Banner variant={BannerVariant.Warning}>{writeBlockedReason}</Banner>
+        {(writeBlockedReason || productionConnectionName) && (
+          <Banner
+            variant={BannerVariant.Warning}
+            className={
+              productionConnectionName ? productionTargetStyles : undefined
+            }
+          >
+            {productionConnectionName && (
+              <div data-testid="bulk-production-target">
+                Production connection{' '}
+                <strong>{productionConnectionName}</strong>
+              </div>
+            )}
+            {writeBlockedReason}
+          </Banner>
         )}
         <div className={enablePreview ? columnsStyles : undefined}>
           <div className={queryStyles}>

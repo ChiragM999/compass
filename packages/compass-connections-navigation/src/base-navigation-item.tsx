@@ -32,6 +32,7 @@ type NavigationBaseItemProps = React.PropsWithChildren<{
   isFocused: boolean;
   hasDefaultAction: boolean;
   icon: React.ReactNode;
+  labelBadge?: React.ReactNode;
   style: React.CSSProperties;
 
   dataAttributes?: Record<string, string | undefined>;
@@ -167,6 +168,7 @@ export const NavigationBaseItem = React.forwardRef<
     name,
     style,
     icon,
+    labelBadge,
     dataAttributes,
     isExpandVisible,
     isExpandDisabled,
@@ -214,6 +216,7 @@ export const NavigationBaseItem = React.forwardRef<
           {icon}
           <span title={name}>{nbsp(name)}</span>
         </div>
+        {labelBadge}
         {item.type === 'connection' && (
           <ClusterStateBadgeWithTooltip item={item} />
         )}

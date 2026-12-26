@@ -2,6 +2,7 @@ import toNS from '@mongodb-js/mongodb-ns';
 import keyBy from 'lodash/keyBy';
 import type { AtlasService } from '@mongodb-js/atlas-service/provider';
 import type { ConnectionInfoRef } from '@mongodb-js/compass-connections/provider';
+import { assertProductionWriteAllowed } from '@mongodb-js/compass-connections/provider';
 import type { CreateShardKeyData } from '../store/reducer';
 
 const TIMESTAMP_REGEX = /\[\d{1,2}:\d{2}:\d{2}\.\d{3}\]/;
@@ -138,6 +139,9 @@ export class AtlasGlobalWritesService {
   }
 
   async manageNamespace(namespace: string, keyData: CreateShardKeyData) {
+    const { id } = this.connectionInfo.current;
+    assertProductionWriteAllowed(id);
+    const { projectId, clusterName } = this.getAtlasMetadata();
     const clusterDetails = await this.getClusterDetails();
     const { database, collection } = toNS(namespace);
     const requestData: GeoShardingData = {
@@ -152,11 +156,11 @@ export class AtlasGlobalWritesService {
       ],
     };
 
-    const { projectId, clusterName } = this.getAtlasMetadata();
     const uri = this.atlasService.cloudEndpoint(
       `nds/clusters/${projectId}/${clusterName}/geoSharding`
     );
 
+    assertProductionWriteAllowed(id);
     const response = await this.atlasService.authenticatedFetch(uri, {
       method: 'PATCH',
       body: JSON.stringify(requestData),
@@ -266,6 +270,9 @@ export class AtlasGlobalWritesService {
   }
 
   async unmanageNamespace(namespace: string) {
+    const { id } = this.connectionInfo.current;
+    assertProductionWriteAllowed(id);
+    const { projectId, clusterName } = this.getAtlasMetadata();
     const clusterDetails = await this.getClusterDetails();
     const { database, collection } = toNS(namespace);
 
@@ -280,11 +287,11 @@ export class AtlasGlobalWritesService {
       managedNamespaces: newManagedNamespaces,
     };
 
-    const { projectId, clusterName } = this.getAtlasMetadata();
     const uri = this.atlasService.cloudEndpoint(
       `nds/clusters/${projectId}/${clusterName}/geoSharding`
     );
 
+    assertProductionWriteAllowed(id);
     await this.atlasService.authenticatedFetch(uri, {
       method: 'PATCH',
       body: JSON.stringify(requestData),

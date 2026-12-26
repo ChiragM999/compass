@@ -1,6 +1,7 @@
 import toNS from '@mongodb-js/mongodb-ns';
 import type { AnyAction } from 'redux';
 import { showConfirmation as showConfirmationModal } from '@mongodb-js/compass-components';
+import { getProductionProtection } from '@mongodb-js/compass-connections/provider';
 import { VIEW_PIPELINE_UTILS } from '@mongodb-js/mongodb-constants';
 import { isAction } from '../utils/is-action';
 import type { NewPipelineConfirmedAction } from './is-new-pipeline-confirm';
@@ -138,6 +139,10 @@ export const updateView = (): PipelineBuilderThunkAction<Promise<void>> => {
         description: pipelineIsSearchQueryable
           ? 'There are search indexes created on this view. Updating the view will result in an index rebuild, which will consume additional resources on your cluster.'
           : 'This update will make the view incompatible with search indexes and will cause all search indexes to fail. Only views containing $addFields, $set or $match stages with the $expr operator are compatible with search indexes.',
+        warning:
+          getProductionProtection(connectionInfo.id) !== 'off'
+            ? `Production connection "${connectionInfo.title}" · ${viewNamespace}`
+            : undefined,
         buttonText: 'Update',
         variant: pipelineIsSearchQueryable ? 'primary' : 'danger',
       });

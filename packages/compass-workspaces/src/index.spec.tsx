@@ -2,14 +2,20 @@ import React from 'react';
 import { expect } from 'chai';
 import Sinon from 'sinon';
 import {
+  act,
   renderWithConnections,
   cleanup,
   screen,
   waitFor,
   userEvent,
+  within,
 } from '@mongodb-js/testing-library-compass';
 import { TestMongoDBInstanceManager } from '@mongodb-js/compass-app-stores/provider';
 import { WorkspaceTab } from '@mongodb-js/compass-components';
+import {
+  prepareProductionUnlock,
+  setProductionProtection,
+} from '@mongodb-js/compass-connections/provider';
 import { useOpenWorkspace } from './provider';
 import type { AnyWorkspacePlugin } from './components/workspaces-provider';
 import WorkspacesPlugin, { WorkspacesProvider } from './index';
@@ -63,7 +69,9 @@ describe('WorkspacesPlugin', function () {
   const onTabChangeSpy = sandbox.spy();
   let openFns: ReturnType<typeof useOpenWorkspace>;
 
-  async function renderPlugin() {
+  async function renderPlugin(
+    additionalConnections: (typeof TEST_CONNECTION_INFO)[] = []
+  ) {
     function OpenWorkspaceFnsGetter() {
       // exposed outside of render loop for testing
       // eslint-disable-next-line react-hooks/globals
@@ -90,7 +98,7 @@ describe('WorkspacesPlugin', function () {
         ></Plugin>
       </WorkspacesProvider>,
       {
-        connections: [TEST_CONNECTION_INFO],
+        connections: [TEST_CONNECTION_INFO, ...additionalConnections],
         connectFn() {
           return {
             listDatabases() {
@@ -127,6 +135,9 @@ describe('WorkspacesPlugin', function () {
       }
     );
     await result.connectionsStore.actions.connect(TEST_CONNECTION_INFO);
+    for (const connection of additionalConnections) {
+      await result.connectionsStore.actions.connect(connection);
+    }
   }
 
   afterEach(function () {
@@ -196,5 +207,60 @@ describe('WorkspacesPlugin', function () {
       type: 'Collection',
       namespace: 'db.coll1',
     });
+  });
+
+  it('shows each visible split connection’s own Production status', async function () {
+    const otherConnection = {
+      ...TEST_CONNECTION_INFO,
+      id: 'production-split-test',
+      favorite: { name: 'Other connection with a long name '.repeat(4).trim() },
+    };
+    await renderPlugin([otherConnection]);
+    const firstId = TEST_CONNECTION_INFO.id;
+    const otherId = otherConnection.id;
+    try {
+      act(() => {
+        setProductionProtection(firstId, true);
+        openFns.openCollectionWorkspace(firstId, 'db.coll0');
+        openFns.openCollectionWorkspace(otherId, 'db.coll1', {
+          splitView: true,
+        });
+      });
+
+      const firstIndicator = await screen.findByTestId(
+        'workspace-production-indicator'
+      );
+      expect(firstIndicator).to.contain.text('Writes locked');
+      expect(firstIndicator).to.contain.text(
+        TEST_CONNECTION_INFO.favorite.name
+      );
+      const firstSide = firstIndicator.closest('[data-strip-side]');
+      expect(firstSide).to.have.attribute('data-strip-side', 'left');
+
+      act(() => {
+        setProductionProtection(otherId, true);
+        prepareProductionUnlock(otherId)();
+      });
+
+      const otherIndicator = screen
+        .getAllByTestId('workspace-production-indicator')
+        .find((element) =>
+          within(element).queryByTitle(otherConnection.favorite.name)
+        );
+      expect(otherIndicator).to.contain.text('Writes unlocked until');
+      expect(
+        otherIndicator?.querySelector('time')?.getAttribute('datetime')
+      ).to.be.a('string');
+      expect(otherIndicator?.closest('[data-strip-side]')).to.have.attribute(
+        'data-strip-side',
+        'right'
+      );
+      expect(firstIndicator).to.contain.text('Writes locked');
+    } finally {
+      act(() => {
+        setProductionProtection(firstId, false);
+        setProductionProtection(otherId, false);
+      });
+    }
   });
 });

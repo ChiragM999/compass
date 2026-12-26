@@ -1,13 +1,21 @@
 import sinon from 'sinon';
 import { expect } from 'chai';
+import React from 'react';
 import { createNoopLogger } from '@mongodb-js/compass-logging/provider';
 import { createNoopTrack } from '@mongodb-js/compass-telemetry/provider';
 import AppRegistry from '@mongodb-js/compass-app-registry';
 import {
   type ConnectionInfoRef,
   ConnectionScopedAppRegistryImpl,
+  setProductionProtection,
 } from '@mongodb-js/compass-connections/provider';
-import { createDefaultConnectionInfo } from '@mongodb-js/testing-library-compass';
+import {
+  createDefaultConnectionInfo,
+  screen,
+  userEvent,
+} from '@mongodb-js/testing-library-compass';
+import { renderWithStore } from '../../test/configure-store';
+import { mockDataService } from '../../test/mocks/data-service';
 import { ERROR_UPDATING_VIEW, updateView } from './update-view';
 
 // Importing this to stub showConfirmation
@@ -46,6 +54,42 @@ describe('update-view module', function () {
       current: TEST_CONNECTION_INFO,
     },
   };
+
+  it('shows the Production connection and view namespace when confirming an index rebuild', async function () {
+    const updateCollection = sinon.stub().resolves();
+    const { plugin } = await renderWithStore(
+      React.createElement('div'),
+      {
+        namespace: 'shop.orders',
+        editViewName: 'shop.recent_orders',
+        pipeline: [{ $set: { recent: true } }],
+        serverVersion: '8.1.0',
+      },
+      {
+        ...mockDataService(),
+        getSearchIndexes: sinon.stub().resolves([{ name: 'recent' }]),
+        updateCollection,
+      }
+    );
+    const connectionId = 'TEST';
+    try {
+      setProductionProtection(connectionId, true);
+      const updating = plugin.store.dispatch(updateView());
+      expect(
+        await screen.findByText(
+          'Production connection "localhost:27020" · shop.recent_orders'
+        )
+      ).to.be.visible;
+      expect(
+        screen.getByText(/Updating the view will result in an index rebuild/)
+      ).to.be.visible;
+      userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      await updating;
+      expect(updateCollection).not.to.have.been.called;
+    } finally {
+      setProductionProtection(connectionId, false);
+    }
+  });
 
   describe('#updateView', function () {
     let dispatchFake = sinon.fake();

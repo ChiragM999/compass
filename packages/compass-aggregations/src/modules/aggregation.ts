@@ -7,7 +7,10 @@ import {
   ConfirmationModalVariant,
 } from '@mongodb-js/compass-components';
 import toNS from '@mongodb-js/mongodb-ns';
-import type { PreferencesAccess } from '@mongodb-js/compass-preferences-model';
+import {
+  getProductionProtection,
+  type ConnectionInfoRef,
+} from '@mongodb-js/compass-connections/provider';
 import { DEFAULT_MAX_TIME_MS } from '../constants';
 import { aggregatePipeline } from '../utils/cancellable-aggregation';
 import {
@@ -270,16 +273,17 @@ const confirmWriteOperationIfNeeded = async ({
   dataService,
   namespace,
   pipeline,
+  connectionInfo,
 }: {
   dataService: DataService;
   namespace: string;
   pipeline: Document[];
-  preferences: PreferencesAccess;
+  connectionInfo: ConnectionInfoRef['current'];
 }) => {
   const lastStageOperator = getStageOperator(pipeline[pipeline.length - 1]);
   let typeOfWrite;
 
-  if (!lastStageOperator || !isOutputStage(lastStageOperator)) {
+  if (lastStageOperator !== '$out' && lastStageOperator !== '$merge') {
     return true;
   }
 
@@ -308,12 +312,14 @@ const confirmWriteOperationIfNeeded = async ({
         typeOfWrite === WriteOperation.Unknown,
       stage: {
         name: lastStageOperator,
-        link: WRITE_STAGE_LINK[
-          lastStageOperator as keyof typeof WRITE_STAGE_LINK
-        ],
+        link: WRITE_STAGE_LINK[lastStageOperator],
       },
       ns: destinationNamespace,
     }),
+    warning:
+      getProductionProtection(connectionInfo.id) !== 'off'
+        ? `Production connection "${connectionInfo.title}" · ${destinationNamespace ?? `Source: ${namespace}`}`
+        : undefined,
     buttonText: 'Yes, run pipeline',
     'data-testid': `write-operation-confirmation-modal`,
   });
@@ -323,7 +329,7 @@ export const runAggregation = (): PipelineBuilderThunkAction<Promise<void>> => {
   return async (
     dispatch,
     getState,
-    { pipelineBuilder, dataService, track, connectionInfoRef, preferences }
+    { pipelineBuilder, dataService, track, connectionInfoRef }
   ) => {
     const state = getState();
     if (!state.collationString.isParsing && !state.collationString.isValid) {
@@ -348,7 +354,7 @@ export const runAggregation = (): PipelineBuilderThunkAction<Promise<void>> => {
         dataService,
         namespace: getState().namespace,
         pipeline,
-        preferences,
+        connectionInfo: connectionInfoRef.current,
       }))
     ) {
       return;
@@ -411,10 +417,36 @@ export const retryAggregation = (): PipelineBuilderThunkAction<
   Promise<void>,
   Actions
 > => {
-  return (dispatch, getState) => {
+  return async (
+    dispatch,
+    getState,
+    { dataService, connectionInfoRef, pipelineBuilder }
+  ) => {
     const {
-      aggregation: { page },
+      namespace,
+      aggregation: { page, pipeline },
     } = getState();
+    const connectionInfo = connectionInfoRef.current;
+    if (
+      getProductionProtection(connectionInfo.id) !== 'off' &&
+      isOutputStage(getStageOperator(pipeline[pipeline.length - 1]))
+    ) {
+      const confirmed = await confirmWriteOperationIfNeeded({
+        dataService,
+        namespace,
+        pipeline,
+        connectionInfo,
+      });
+      const latest = getState();
+      if (
+        !confirmed ||
+        pipelineBuilder.isDisposed ||
+        latest.namespace !== namespace ||
+        latest.aggregation.pipeline !== pipeline
+      ) {
+        return;
+      }
+    }
     return dispatch(fetchAggregationData(page));
   };
 };

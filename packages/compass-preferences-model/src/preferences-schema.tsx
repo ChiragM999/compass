@@ -131,6 +131,7 @@ export type InternalUserPreferences = {
   enableConnectInNewWindow: boolean;
   showEndOfLifeConnectionModal: boolean;
   enableFoldersForConnections: boolean;
+  enableProductionProtection: boolean;
   // Derived from the user's Atlas roles (Index Manager + data-access role) in Compass-Web / Data Explorer.
   // Controls whether the user can create/drop regular indexes.
   // This preference does not include Search Index management.
@@ -523,6 +524,15 @@ const createStoredUserPreferencesProps = (): StoredUserPreferencesProps => ({
     type: 'boolean',
   },
   enableFoldersForConnections: {
+    ui: false,
+    exposedInSettingsUI: [],
+    cli: false,
+    global: false,
+    description: null,
+    validator: z.boolean().default(true),
+    type: 'boolean',
+  },
+  enableProductionProtection: {
     ui: false,
     exposedInSettingsUI: [],
     cli: false,

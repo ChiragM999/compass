@@ -1,8 +1,10 @@
 import React from 'react';
 import type { Document } from 'mongodb';
 import { toJSString } from '@mongodb-js/shell-bson-parser';
-import { showConfirmation } from '@mongodb-js/compass-components';
+import { css, showConfirmation } from '@mongodb-js/compass-components';
 import { ChangeView } from './change-view';
+
+const productionTargetStyles = css({ overflowWrap: 'anywhere' });
 
 export function reviewDocumentConflict({
   before,
@@ -12,6 +14,7 @@ export function reviewDocumentConflict({
   changedAgain,
   replacement,
   blocked,
+  productionTarget,
   signal,
 }: {
   before: Document;
@@ -21,6 +24,7 @@ export function reviewDocumentConflict({
   changedAgain: boolean;
   replacement: boolean;
   blocked?: string;
+  productionTarget?: string;
   signal: AbortSignal;
 }) {
   return showConfirmation({
@@ -30,6 +34,9 @@ export function reviewDocumentConflict({
     signal,
     description: (
       <>
+        {productionTarget && (
+          <div className={productionTargetStyles}>{productionTarget}</div>
+        )}
         {changedAgain && (
           <div>
             The database document changed again. Review the latest values.

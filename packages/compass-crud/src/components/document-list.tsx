@@ -37,6 +37,7 @@ import {
   useLastAppliedQuery,
 } from '@mongodb-js/compass-query-bar';
 import { usePreferences } from '@mongodb-js/compass-preferences-model/provider';
+import { useProductionProtection } from '@mongodb-js/compass-connections/provider';
 import { useAssistantActions } from '@mongodb-js/compass-assistant';
 import type { DOCUMENTS_STATUSES } from '../constants/documents-statuses';
 import {
@@ -521,6 +522,11 @@ const DocumentList: React.FunctionComponent<DocumentListProps> = (props) => {
     docsPerPage,
     updateMaxDocumentsPerPage,
   } = props;
+
+  const connectionInfo = store.connectionInfoRef?.current;
+  const productionProtection = useProductionProtection(connectionInfo?.id);
+  const productionConnectionName =
+    productionProtection === 'off' ? undefined : connectionInfo?.title;
 
   useDocumentEditsTelemetry(docs, DOCUMENT_EDITS_MODES[view]);
 
@@ -1037,6 +1043,7 @@ const DocumentList: React.FunctionComponent<DocumentListProps> = (props) => {
       {(isEditable || bulkUpdate.isOpen) && (
         <BulkUpdateModal
           ns={ns}
+          productionConnectionName={productionConnectionName}
           filter={bulkUpdate.query?.filter ?? {}}
           collation={bulkUpdate.query?.collation}
           count={bulkUpdate.affected}
@@ -1054,6 +1061,7 @@ const DocumentList: React.FunctionComponent<DocumentListProps> = (props) => {
           open={bulkDelete.status === 'open'}
           writeBlockedReason={bulkDelete.writeBlockedReason}
           namespace={ns}
+          productionConnectionName={productionConnectionName}
           documentCount={bulkDelete.affected}
           filter={bulkDelete.query?.filter ?? {}}
           collation={bulkDelete.query?.collation}

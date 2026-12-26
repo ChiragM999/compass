@@ -64,8 +64,11 @@ const exportToLanguageButtonStyles = css({
   alignSelf: 'end',
 });
 
+const productionTargetStyles = css({ overflowWrap: 'anywhere' });
+
 type BulkDeleteModalProps = {
   writeBlockedReason?: string;
+  productionConnectionName?: string;
   open: boolean;
   documentCount?: number;
   filter: BSONObject;
@@ -79,6 +82,7 @@ type BulkDeleteModalProps = {
 
 const BulkDeleteModal: React.FunctionComponent<BulkDeleteModalProps> = ({
   writeBlockedReason,
+  productionConnectionName,
   open,
   documentCount,
   filter,
@@ -117,8 +121,21 @@ const BulkDeleteModal: React.FunctionComponent<BulkDeleteModalProps> = ({
         variant={'danger'}
       />
       <ModalBody variant={'danger'} className={modalBodySpacingStyles}>
-        {writeBlockedReason && (
-          <Banner variant={BannerVariant.Warning}>{writeBlockedReason}</Banner>
+        {(writeBlockedReason || productionConnectionName) && (
+          <Banner
+            variant={BannerVariant.Warning}
+            className={
+              productionConnectionName ? productionTargetStyles : undefined
+            }
+          >
+            {productionConnectionName && (
+              <div data-testid="bulk-production-target">
+                Production connection{' '}
+                <strong>{productionConnectionName}</strong>
+              </div>
+            )}
+            {writeBlockedReason}
+          </Banner>
         )}
         <div className={queryBarStyles}>
           <ReadonlyFilter filterQuery={toJSString(filter) ?? ''} />

@@ -12,6 +12,10 @@ import {
 import React, { useCallback, useMemo, useState } from 'react';
 import { connect } from 'react-redux';
 import {
+  useConnectionInfoForId,
+  useProductionProtection,
+} from '@mongodb-js/compass-connections/provider';
+import {
   useTrackOnChange,
   type TrackFunction,
 } from '@mongodb-js/compass-telemetry/provider';
@@ -26,6 +30,8 @@ export interface RenameCollectionModalProps {
   modalState: 'input-form' | 'confirmation-screen' | 'hidden';
   error: Error | null;
   initialCollectionName: string;
+  connectionId: string;
+  databaseName: string;
   collections: { name: string }[];
   isRunning: boolean;
   areSavedQueriesAndAggregationsImpacted: boolean;
@@ -47,6 +53,8 @@ const bannerTextStyles = css({
     marginBottom: spacing[200],
   },
 });
+const productionTargetStyles = css({ overflowWrap: 'anywhere' });
+
 function ConfirmationModalContent({
   areSavedQueriesAndAggregationsImpacted,
 }: {
@@ -74,6 +82,8 @@ function RenameCollectionModal({
   modalState,
   error,
   initialCollectionName,
+  connectionId,
+  databaseName,
   collections,
   areSavedQueriesAndAggregationsImpacted,
   isRunning,
@@ -82,6 +92,8 @@ function RenameCollectionModal({
   clearError,
 }: RenameCollectionModalProps) {
   const [newName, setNewName] = useState(initialCollectionName);
+  const connection = useConnectionInfoForId(connectionId);
+  const isProduction = useProductionProtection(connectionId) !== 'off';
   const isVisible = useMemo(() => modalState !== 'hidden', [modalState]);
   useSyncStateOnPropChange(() => {
     if (isVisible) {
@@ -164,7 +176,13 @@ function RenameCollectionModal({
       {modalState === 'confirmation-screen' && (
         <FormFieldContainer>
           <div data-testid="rename-collection-confirmation-screen">
-            {`Are you sure you want to rename "${initialCollectionName}" to "${newName}"?`}
+            {isProduction ? (
+              <span className={productionTargetStyles}>
+                {`Are you sure you want to rename "${databaseName}.${initialCollectionName}" to "${databaseName}.${newName.trim()}" on Production connection "${connection?.title ?? connectionId}"?`}
+              </span>
+            ) : (
+              `Are you sure you want to rename "${initialCollectionName}" to "${newName}"?`
+            )}
           </div>
         </FormFieldContainer>
       )}

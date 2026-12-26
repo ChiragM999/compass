@@ -1,13 +1,21 @@
+import assert from 'node:assert';
 import Sinon from 'sinon';
 import { expect } from 'chai';
 import type { AtlasService } from '@mongodb-js/atlas-service/provider';
+import { setProductionProtection } from '@mongodb-js/compass-connections/provider';
+import {
+  createDefaultConnectionInfo,
+  renderHookWithConnections,
+} from '@mongodb-js/testing-library-compass';
 import { RollingIndexesService } from './rolling-indexes-service';
 
 describe('RollingIndexesService', function () {
   let atlasServiceStub: Sinon.SinonStubbedInstance<AtlasService>;
+  let connectionId: string;
   let service: RollingIndexesService;
 
   beforeEach(() => {
+    connectionId = createDefaultConnectionInfo().id;
     atlasServiceStub = {
       automationAgentRequest: Sinon.stub(),
       automationAgentAwait: Sinon.stub(),
@@ -17,6 +25,7 @@ describe('RollingIndexesService', function () {
 
     service = new RollingIndexesService(atlasServiceStub as any, {
       current: {
+        id: connectionId,
         atlasMetadata: {
           projectId: 'abc',
           metricsType: 'cluster',
@@ -55,6 +64,23 @@ describe('RollingIndexesService', function () {
   });
 
   describe('createRollingIndex', function () {
+    it('does not send a rolling index request for locked Production', async function () {
+      renderHookWithConnections(() => null, {
+        preferences: { enableProductionProtection: true },
+      });
+      setProductionProtection(connectionId, true);
+
+      try {
+        await assert.rejects(
+          service.createRollingIndex('db.coll', {}, {}),
+          /Writes are locked for this production connection/
+        );
+        expect(atlasServiceStub.authenticatedFetch).not.to.have.been.called;
+      } finally {
+        setProductionProtection(connectionId, false);
+      }
+    });
+
     it('should send the request to the kinda automation agent endpoint with the matching body and path params', async function () {
       await service.createRollingIndex('db.coll', {}, {});
 

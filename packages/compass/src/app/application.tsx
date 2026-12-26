@@ -557,6 +557,10 @@ class Application {
     this.setupIpcListeners();
     this.setupAutoUpdateListeners();
     this.setupConnectInNewWindowListeners();
+    globalAppRegistry.on('production-protection-changed', () => {
+      // Chromium may otherwise delay persisting the marker for several seconds.
+      remote.getCurrentWebContents().session.flushStorageData();
+    });
     this.setupZoomControls();
     this.preventDefaultBrowserBehaviorForDragAndDrop();
     restCaretWithoutInput();

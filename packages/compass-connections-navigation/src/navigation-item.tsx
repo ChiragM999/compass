@@ -2,6 +2,8 @@ import React, { useCallback, useMemo } from 'react';
 import {
   cx,
   css,
+  Badge,
+  BadgeVariant,
   palette,
   ItemActionControls,
   useDarkMode,
@@ -9,7 +11,11 @@ import {
   type ItemAction,
   type ContextMenuItemGroup,
 } from '@mongodb-js/compass-components';
-import { ConnectionStatus } from '@mongodb-js/compass-connections/provider';
+import {
+  ConnectionStatus,
+  useProductionProtection,
+} from '@mongodb-js/compass-connections/provider';
+import { usePreference } from '@mongodb-js/compass-preferences-model/provider';
 import { PlaceholderItem } from './placeholder';
 import StyledNavigationItem from './styled-navigation-item';
 import { NavigationBaseItem } from './base-navigation-item';
@@ -18,6 +24,13 @@ import type { SidebarTreeItem, SidebarActionableItem } from './tree-data';
 import { getTreeItemStyles } from './utils';
 import type { ActionPayload, Actions, OnItemAction } from './constants';
 import { NavigationItemIcon } from './navigation-item-icon';
+import { itemActionsToContextMenuGroups } from './context-menus';
+import {
+  productionProtectionActions,
+  runProductionAction,
+} from './production-protection-actions';
+
+const productionBadgeStyles = css({ flexShrink: 0 });
 
 const nonGenuineBtnStyles = css({
   color: palette.yellow.dark2,
@@ -116,22 +129,55 @@ export function NavigationItem({
   getContextMenuGroups,
 }: NavigationItemProps) {
   const isDarkMode = useDarkMode();
+  const enableProductionProtection = usePreference(
+    'enableProductionProtection'
+  );
+  const productionConnectionId =
+    enableProductionProtection && item.type === 'connection'
+      ? item.connectionInfo.id
+      : undefined;
+  const protection = useProductionProtection(productionConnectionId);
+  const productionActions = useMemo(() => {
+    if (!productionConnectionId || item.type !== 'connection') return [];
+    return productionProtectionActions(
+      protection,
+      item.connectionStatus === 'connected'
+    );
+  }, [item, productionConnectionId, protection]);
+
   const onAction = useCallback(
     (action: Actions, actionPayload?: unknown) => {
+      switch (action) {
+        case 'mark-as-production':
+        case 'unlock-production':
+        case 'lock-production':
+        case 'remove-production-protection':
+          if (productionConnectionId && item.type === 'connection') {
+            void runProductionAction(item, action);
+          }
+          return;
+      }
       if (item.type !== 'placeholder') {
         onItemAction(item, action, actionPayload as ActionPayload | undefined);
       }
     },
-    [item, onItemAction]
+    [item, onItemAction, productionConnectionId]
   );
 
   const style = useMemo(() => getTreeItemStyles(item), [item]);
 
   const actionProps = useMemo(() => {
     const { actions, config: actionsConfig } = getItemActions(item);
+    const combinedActions: NavigationItemActions = productionActions.length
+      ? [...actions]
+      : actions;
+    if (productionActions.length) {
+      if (actions.length) combinedActions.push({ separator: true });
+      combinedActions.push(...productionActions);
+    }
 
     return {
-      actions: actions,
+      actions: combinedActions,
       onAction: onAction,
       ...(typeof actionsConfig?.collapseAfter === 'number' && {
         collapseAfter: actionsConfig?.collapseAfter,
@@ -140,13 +186,23 @@ export function NavigationItem({
         collapseToMenuThreshold: 3,
       }),
     };
-  }, [getItemActions, item, onAction]);
+  }, [getItemActions, item, onAction, productionActions]);
 
   const contextMenuTriggerRef: React.RefCallback<HTMLDivElement> =
-    useContextMenuGroups(
-      () => getContextMenuGroups(item),
-      [item, getContextMenuGroups]
-    );
+    useContextMenuGroups(() => {
+      const groups = getContextMenuGroups(item);
+      if (item.type === 'connection' && productionActions.length) {
+        groups.push(
+          ...itemActionsToContextMenuGroups(
+            'Connection Tree Item',
+            item,
+            (_item, action) => onAction(action),
+            productionActions
+          )
+        );
+      }
+      return groups;
+    }, [item, getContextMenuGroups, onAction, productionActions]);
 
   const itemDataProps = useMemo(() => {
     if (item.type === 'placeholder') {
@@ -237,6 +293,25 @@ export function NavigationItem({
             item.type !== 'connection' || item.connectionStatus === 'connected'
           }
           icon={<NavigationItemIcon item={item} />}
+          labelBadge={
+            productionConnectionId && protection !== 'off' ? (
+              <Badge
+                className={productionBadgeStyles}
+                variant={BadgeVariant.Red}
+                data-testid="sidebar-production-badge"
+                data-protection-state={
+                  protection === 'locked' ? 'locked' : 'unlocked'
+                }
+                title={
+                  protection === 'locked'
+                    ? 'Production writes locked'
+                    : `Production writes unlocked until ${new Date(protection).toLocaleTimeString()}`
+                }
+              >
+                Production
+              </Badge>
+            ) : undefined
+          }
           name={item.name}
           style={style}
           dataAttributes={itemDataProps}
