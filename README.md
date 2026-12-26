@@ -1,6 +1,6 @@
 # Compass Fast
 
-**This is a modified version of [MongoDB Compass at f0df50e53](https://github.com/mongodb-js/compass/commit/f0df50e53), modified in December 2026. Like the original, it is licensed under [SSPL v1](LICENSE). The full source is in this repository.**
+**This is a modified version of [MongoDB Compass at 0c8a4df78](https://github.com/mongodb-js/compass/commit/0c8a4df78ed42eaf17d9b0e947e711937ca44400), modified in December 2026. Like the original, it is licensed under [SSPL v1](LICENSE). The full source is in this repository.**
 
 I wanted Compass to open faster, scroll smoothly and stop using CPU when I leave a bunch of tabs open.
 
@@ -14,12 +14,17 @@ Download the unsigned installer for your system from [GitHub Releases](https://g
 
 ## What's different
 
+- Right-click a saved connection and choose **Mark as Production** to lock writes in the desktop UI. Type the connection name to unlock writes in that window for 15 minutes. Mark each saved connection separately, even when two point to the same server.
+- Review conflicting edits before saving. If another change is detected during review, Compass asks again.
+- Explore large diagrams one collection at a time, browse groups, or switch to the full map. Follow sampling progress in the analysis log.
 - Split two tabs side by side. Drag between groups, move a tab with Ctrl+Alt+Left or Right, and focus a side with Ctrl+1 or Ctrl+2.
 - Click an ID to preview the document it points to, or Ctrl/Cmd+click to open it. Click an `_id` to find what uses it.
 - Press Ctrl+P for tabs, databases, collections, pins and recents. Ctrl+Shift+P opens the command palette.
 - Hold Ctrl and tap Tab to cycle through a group. Middle-click to close a tab and Ctrl+Shift+T to reopen it. Ctrl+B toggles the sidebar.
 - Table view uses TanStack Table and Virtual. Pin columns per tab and nested path. The root `_id` starts pinned. Compact rows are optional.
 - Aggregations open at the last stage. CSV import handles rows in batches and preserves leading zeros.
+
+**The embedded shell can still write.** The Production setting is local to this profile. It does not change MongoDB permissions or cancel writes already sent. Use a read-only database role when you need server-enforced protection.
 
 ## What I measured
 
@@ -45,7 +50,7 @@ I ran the same 169 steps with up to 31 tabs on an i5-13500H laptop (P-cores, 4K 
 | Schema scroll, average fps               |                      47 |          106 |
 | List scroll, average fps                 |                      80 |          101 |
 
-The table comes from a build a few fixes older than this source. One full run with those fixes gave the same picture.
+These measurements come from an earlier Linux build, before the new diagram tools and Production protection. The release installers were not benchmarked.
 
 Some things got slower. The first time you open Export to Language takes about 40 ms longer. Exporting a small collection to JSON takes 0.15 to 0.2 s longer. If you fling through Schema very fast you can see fields appear a frame late.
 

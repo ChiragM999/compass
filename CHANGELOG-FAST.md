@@ -1,6 +1,14 @@
 # Compass Fast changes
 
-December 2026 · Highlights since upstream `f0df50e53`.
+December 2026 · Includes upstream changes through [0c8a4df78](https://github.com/mongodb-js/compass/commit/0c8a4df78ed42eaf17d9b0e947e711937ca44400).
+
+## New in v1.54.1-fast.5
+
+- Mark a saved connection as Production to lock writes in the desktop UI. Type the connection name to unlock for 15 minutes. Disconnecting or restarting locks it again. Blocked writes require a retry. Shell commands can still write.
+- Review conflicting edits before saving. Some replacements require a separate read before the write, so a simultaneous change can still slip through.
+- Search the current page of documents, choose fields, count values and compare query plans.
+- Follow links, browse groups and export the current view as a PNG in large diagrams. Automatic sampling and the analysis log help track progress.
+- Merge upstream updates including Electron 45.8.2 and a stricter query parser. Some chained method calls in filters are now rejected.
 
 ## New in v1.54.1-fast.4
 
