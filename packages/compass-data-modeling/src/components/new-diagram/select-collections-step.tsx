@@ -8,10 +8,12 @@ export default connect(
     const {
       formFields: { selectedCollections },
       databaseCollections,
+      excludedViewCount,
     } = state.generateDiagramWizard;
 
     return {
       collections: databaseCollections ?? [],
+      excludedViewCount,
       selectedCollections: selectedCollections.value ?? [],
       isFetchingCollections: Boolean(selectedCollections.isFetchingCollections),
       error: selectedCollections.error,

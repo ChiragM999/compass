@@ -26,8 +26,11 @@ const collectionListStyles = css({
   overflow: 'auto',
 });
 
+const excludedViewsStyles = css({ marginTop: spacing[300] });
+
 type SelectCollectionsListProps = {
   collections: string[];
+  excludedViewCount?: number;
   selectedCollections: string[];
   disabledCollections?: string[];
   isFetchingCollections: boolean;
@@ -45,6 +48,7 @@ export const SelectCollectionsList: React.FunctionComponent<
   SelectCollectionsListProps
 > = ({
   collections,
+  excludedViewCount = 0,
   selectedCollections,
   disabledCollections = [],
   isFetchingCollections,
@@ -136,6 +140,13 @@ export const SelectCollectionsList: React.FunctionComponent<
           label={{ displayLabelKey: 'id', name: 'Collection Name' }}
           onChange={onChangeSelection}
         />
+      )}
+      {excludedViewCount > 0 && (
+        <Body className={excludedViewsStyles}>
+          {excludedViewCount === 1
+            ? '1 view is not included'
+            : `${excludedViewCount} views are not included`}
+        </Body>
       )}
     </>
   );

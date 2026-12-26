@@ -7,13 +7,13 @@ import type {
   GenerateDiagramWizardActionTypes,
 } from './generate-diagram-wizard';
 import { generateDiagramWizardReducer } from './generate-diagram-wizard';
-import type {
-  AnalysisProgressActions,
+import {
+  type AnalysisProgressActions,
   AnalysisProcessActionTypes,
+  analysisProcessReducer,
 } from './analysis-process';
-import { analysisProcessReducer } from './analysis-process';
 import type { DiagramActions, DiagramActionTypes } from './diagram';
-import { diagramReducer } from './diagram';
+import { diagramReducer, failedSaveReducer } from './diagram';
 import { stepReducer } from './step';
 import type {
   ExportDiagramActionTypes,
@@ -25,6 +25,8 @@ import type {
   ReselectCollectionsWizardActionTypes,
 } from './reselect-collections-wizard';
 import { reselectCollectionsWizardReducer } from './reselect-collections-wizard';
+import type { AnalysisRun } from './analysis-log';
+import { isAction } from './util';
 import type { DataModelingStoreServices } from '.';
 
 const reducer = combineReducers({
@@ -32,6 +34,7 @@ const reducer = combineReducers({
   generateDiagramWizard: generateDiagramWizardReducer,
   analysisProgress: analysisProcessReducer,
   diagram: diagramReducer,
+  failedSave: failedSaveReducer,
   exportDiagram: exportDiagramReducer,
   reselectCollections: reselectCollectionsWizardReducer,
 });
@@ -54,7 +57,7 @@ export type DataModelingActionTypes = _ActionTypes[keyof _ActionTypes];
 export type DataModelingState = ReturnType<typeof reducer>;
 
 export type DataModelingExtraArgs = DataModelingStoreServices & {
-  cancelAnalysisControllerRef: { current: AbortController | null };
+  activeAnalysisRef: { current: AnalysisRun | null };
   cancelExportControllerRef: { current: AbortController | null };
   openToast: typeof _openToast;
 };
@@ -66,4 +69,17 @@ export type DataModelingThunkAction<R, A extends AnyAction> = ThunkAction<
   A
 >;
 
-export default reducer;
+export default function dataModelingReducer(
+  state: DataModelingState | undefined,
+  action: AnyAction
+) {
+  if (
+    state &&
+    (isAction(action, AnalysisProcessActionTypes.ANALYSIS_UPDATED) ||
+      isAction(action, AnalysisProcessActionTypes.ANALYSIS_FINISHED)) &&
+    action.runId !== state.analysisProgress.log?.id
+  ) {
+    return state;
+  }
+  return reducer(state, action);
+}

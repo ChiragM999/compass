@@ -1,18 +1,28 @@
 import React from 'react';
 import { expect } from 'chai';
+import sinon from 'sinon';
+import { Provider } from 'react-redux';
 import {
   createPluginTestHelpers,
+  renderWithConnections,
   screen,
   waitFor,
   userEvent,
   within,
 } from '@mongodb-js/testing-library-compass';
-import { DrawerAnchor, getDrawerIds } from '@mongodb-js/compass-components';
+import {
+  DrawerAnchor,
+  DrawerContentProvider,
+  getDrawerIds,
+} from '@mongodb-js/compass-components';
 import { type ConnectionInfo } from '@mongodb-js/compass-connections/provider';
 import { DataModelingWorkspaceTab } from '../../index';
 import {
   addCollection,
   openDiagram,
+  redoEdit,
+  undoEdit,
+  updateCollectionNote,
   selectCollection,
   selectCurrentModelFromState,
   selectRelationship,
@@ -28,6 +38,8 @@ import {
   type DataModelStorageService,
   DataModelStorageServiceProvider,
 } from '../../provider';
+import { setupStore, testConnections } from '../../../test/setup-store';
+import { showAnalysisLog, startAnalysis } from '../../store/analysis-process';
 import DiagramEditorSidePanel from './diagram-editor-side-panel';
 
 const drawerTestId = getDrawerIds().root;
@@ -150,6 +162,98 @@ describe('DiagramEditorSidePanel', function () {
     );
     return result;
   }
+
+  function renderAnalysisDrawer(store: ReturnType<typeof setupStore>) {
+    return renderWithConnections(
+      <DrawerContentProvider>
+        <DrawerAnchor reserveToolbar>
+          <Provider store={store}>
+            <DiagramEditorSidePanel />
+          </Provider>
+        </DrawerAnchor>
+      </DrawerContentProvider>,
+      { connections: testConnections }
+    );
+  }
+
+  it('opens before there is a diagram and stays closed when analysis finishes', async function () {
+    let finishLayout: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      finishLayout = () => {
+        resolve();
+      };
+    });
+    const store = setupStore({
+      layout: async () => {
+        await gate;
+        return { nodes: [], edges: [] };
+      },
+    });
+    renderAnalysisDrawer(store);
+    const pending = store.dispatch(
+      startAnalysis('Diagram', testConnections[0].id, 'db', ['orders'], {
+        automaticallyInferRelations: false,
+        samplingOptions: { allDocuments: false, sampleSize: 100 },
+      })
+    );
+    try {
+      await waitFor(() => {
+        expect(screen.getByRole('region', { name: 'Analysis steps' })).to.be
+          .visible;
+      });
+      expect(store.getState().diagram).to.be.null;
+      userEvent.click(screen.getByRole('button', { name: 'Close drawer' }));
+      finishLayout();
+      await pending;
+      expect(screen.queryByRole('region', { name: 'Analysis steps' })).not.to
+        .exist;
+      store.dispatch(showAnalysisLog());
+      await waitFor(
+        () => expect(screen.getByText(/Finished in/)).to.be.visible
+      );
+    } finally {
+      finishLayout();
+      await pending;
+    }
+  });
+
+  it('copies only the safe log text', async function () {
+    const writeText = sinon.stub(navigator.clipboard, 'writeText').resolves();
+    try {
+      const store = setupStore();
+      renderAnalysisDrawer(store);
+      await store.dispatch(
+        startAnalysis('Diagram', testConnections[0].id, 'db', ['orders'], {
+          automaticallyInferRelations: false,
+          samplingOptions: { allDocuments: false, sampleSize: 100 },
+        })
+      );
+      await waitFor(() => {
+        expect(screen.getByRole('button', { name: 'Copy analysis log' })).to.be
+          .visible;
+      });
+      userEvent.click(
+        screen.getByRole('button', { name: 'Copy analysis log' })
+      );
+      await waitFor(() => expect(writeText.calledOnce).to.be.true);
+      userEvent.click(screen.getByRole('button', { name: 'Diagram details' }));
+      await waitFor(
+        () => expect(screen.getByText('Data Model Overview')).to.be.visible
+      );
+      userEvent.click(screen.getByRole('button', { name: 'Analysis log' }));
+      await waitFor(
+        () =>
+          expect(screen.getByRole('button', { name: 'Copy analysis log' })).to
+            .be.visible
+      );
+      const text: unknown = writeText.firstCall.args[0];
+      expect(text).to.contain('Queries sent: 1');
+      expect(text).to.contain('orders:');
+      expect(text).not.to.contain('sample1');
+    } finally {
+      writeText.restore();
+    }
+  });
 
   describe('when no item is selected', function () {
     it('should render the data model overview drawer when no items are selected', async function () {
@@ -743,6 +847,25 @@ describe('DiagramEditorSidePanel', function () {
       );
     });
 
+    it('preserves redo when Notes loses focus without a change', async function () {
+      const {
+        plugin: { store },
+      } = renderDrawer();
+      store.dispatch(selectCollection('flights.airlines'));
+      store.dispatch(updateCollectionNote('flights.airlines', 'Note to redo'));
+      store.dispatch(undoEdit());
+      await waitForDrawerToOpen();
+
+      const notes = screen.getByRole('textbox', { name: 'Notes' });
+      const previous = store.getState().diagram?.edits.current;
+      userEvent.click(notes);
+      userEvent.click(screen.getByLabelText('Name'));
+      expect(store.getState().diagram?.edits.current).to.equal(previous);
+      store.dispatch(redoEdit());
+
+      await waitFor(() => expect(notes).to.have.value('Note to redo'));
+    });
+
     it('should delete a collection', async function () {
       const result = renderDrawer();
       result.plugin.store.dispatch(selectCollection('flights.countries'));
@@ -814,6 +937,21 @@ describe('DiagramEditorSidePanel', function () {
 
       // See the name in the input
       expect(screen.getByText('pineapple')).to.be.visible;
+    });
+
+    it('finishes a new collection draft when its unchanged name loses focus', async function () {
+      const {
+        plugin: { store },
+      } = renderDrawer();
+      store.dispatch(addCollection());
+      await waitForDrawerToOpen();
+      expect(screen.getByLabelText('Name')).to.have.value('new-collection');
+      expect(store.getState().diagram?.draftCollection).to.equal(
+        'flights.new-collection'
+      );
+
+      userEvent.click(screen.getByRole('textbox', { name: 'Notes' }));
+      expect(store.getState().diagram?.draftCollection).to.equal(undefined);
     });
 
     it('should prevent editing to an empty collection name', async function () {

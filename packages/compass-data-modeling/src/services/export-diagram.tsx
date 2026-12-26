@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import ReactDOM from 'react-dom';
 import { toPng } from 'html-to-image';
 import type { DiagramInstance } from '@mongodb-js/compass-components';
@@ -9,10 +9,13 @@ import {
   DiagramProvider,
   getNodesBounds,
   getViewportForBounds,
+  useDiagram,
 } from '@mongodb-js/compass-components';
 import { abortable } from '@mongodb-js/compass-events';
 import { mapFieldDataToJsonSchema } from '../utils/utils';
 import type { StaticModel } from './data-model-storage';
+
+type DiagramExportSource = Pick<DiagramInstance, 'getNodes' | 'getEdges'>;
 
 function moveSvgDefsToViewportElement(
   container: Element,
@@ -37,19 +40,17 @@ function moveSvgDefsToViewportElement(
 
 export async function exportToPng(
   fileName: string,
-  diagram: DiagramInstance,
+  diagram: DiagramExportSource,
   signal?: AbortSignal
 ) {
-  const dataUri = await abortable(getExportPngDataUri(diagram), { signal });
+  const dataUri = await getExportPngDataUri(diagram, signal);
   downloadFile(dataUri, fileName);
 }
 
 /**
  * @internal Exported for tests.
  */
-export function getDiagramNodesAndEdges(
-  diagram: Pick<DiagramInstance, 'getEdges' | 'getNodes'>
-) {
+export function getDiagramNodesAndEdges(diagram: DiagramExportSource) {
   const edges = diagram.getEdges().map((edge) => ({
     ...edge,
     // In export we dont want it to be highlighted.
@@ -71,87 +72,90 @@ export function getDiagramNodesAndEdges(
   return { nodes, edges };
 }
 
-export function getExportPngDataUri(diagram: DiagramInstance): Promise<string> {
-  return new Promise<string>((resolve, reject) => {
-    const bounds = getNodesBounds(diagram.getNodes());
+function ExportCanvas({
+  nodes,
+  edges,
+  onReady,
+}: ReturnType<typeof getDiagramNodesAndEdges> & {
+  onReady: (diagram: DiagramInstance) => void;
+}) {
+  const diagram = useRef(useDiagram());
+  useEffect(() => rafraf(() => onReady(diagram.current)), [onReady]);
+  return (
+    <Diagram edges={edges} nodes={nodes} onlyRenderVisibleElements={false} />
+  );
+}
 
-    const container = document.createElement('div');
-    container.setAttribute('data-testid', 'export-diagram-container');
-    // Push it out of the viewport
-    container.style.position = 'fixed';
-    container.style.top = '100vh';
-    container.style.left = '100vw';
-    container.style.width = `${bounds.width}px`;
-    container.style.height = `${bounds.height}px`;
-    document.body.appendChild(container);
+export function getExportPngDataUri(
+  diagram: DiagramExportSource,
+  signal?: AbortSignal
+): Promise<string> {
+  const { nodes, edges } = getDiagramNodesAndEdges(diagram);
+  const initialBounds = getNodesBounds(nodes);
+  const measure = nodes.some(
+    ({ measured }) => !measured?.width || !measured?.height
+  );
+  const container = document.createElement('div');
+  container.setAttribute('data-testid', 'export-diagram-container');
+  container.style.position = 'fixed';
+  container.style.top = '100vh';
+  container.style.left = '100vw';
+  container.style.width = `${Math.max(1, initialBounds.width)}px`;
+  container.style.height = `${Math.max(1, initialBounds.height)}px`;
+  document.body.appendChild(container);
 
-    const { nodes, edges } = getDiagramNodesAndEdges(diagram);
+  let cancelCapture: (() => void) | undefined;
+  const capture = new Promise<string>((resolve, reject) => {
+    function captureDiagram(rendered: DiagramInstance) {
+      const viewport = container.querySelector('.react-flow__viewport');
+      if (!(viewport instanceof HTMLElement)) {
+        reject(new Error('Diagram element not found'));
+        return;
+      }
+      const bounds = measure
+        ? getNodesBounds(rendered.getNodes())
+        : initialBounds;
+      container.style.width = `${bounds.width}px`;
+      container.style.height = `${bounds.height}px`;
+      const transform = getViewportForBounds(
+        bounds,
+        bounds.width,
+        bounds.height,
+        0.5,
+        2,
+        `${spacing[400]}px`
+      );
+      moveSvgDefsToViewportElement(container, viewport);
+      cancelCapture = rafraf(() => {
+        toPng(viewport, {
+          backgroundColor: '#fff',
+          pixelRatio: 2,
+          width: bounds.width,
+          height: bounds.height,
+          style: {
+            width: `${bounds.width}px`,
+            height: `${bounds.height}px`,
+            transform: `translate(${transform.x}px, ${transform.y}px) scale(${transform.zoom})`,
+          },
+          filter: (node) => !node.classList?.contains('node-add-field-button'),
+        }).then(resolve, reject);
+      });
+    }
 
-    // When embedded in mms, compass-web currently only has access to `react` and `react-dom` modules, not the new `react-dom/client`, adding a dependency on the react-dom/client will be a breaking change in contract that would require more unnecessary coordination in the rollout. For now we can keep using the deprecated `ReactDOM.render` here without any issues
+    // Compass Web only has access to react-dom when embedded in MMS.
     // eslint-disable-next-line react/no-deprecated
     ReactDOM.render(
       <DiagramProvider>
-        <Diagram
-          edges={edges}
-          nodes={nodes}
-          onlyRenderVisibleElements={false}
-        />
+        <ExportCanvas nodes={nodes} edges={edges} onReady={captureDiagram} />
       </DiagramProvider>,
-      container,
-      () => {
-        // We skip some frames here to ensure that the DOM has fully rendered and React has
-        // committed all updates before we try to query for viewport element. Without this,
-        // the element may not exist yet or may not have the correct styles etc.
-        rafraf(() => {
-          // For export we are selecting react-flow__viewport element,
-          // which contains the export canvas. It excludes diagram
-          // title, minmap, and other UI elements. However, it also
-          // excludes the svg defs that are currently outside of this element.
-          // So, when exporting, we need to include those defs as well so that
-          // edge markers are exported correctly.
-          const viewportElement = container.querySelector(
-            '.react-flow__viewport'
-          );
-          if (!viewportElement) {
-            document.body.removeChild(container);
-            return reject(new Error('Diagram element not found'));
-          }
-
-          const transform = getViewportForBounds(
-            bounds,
-            bounds.width,
-            bounds.height,
-            0.5, // Minimum zoom
-            2, // Maximum zoom
-            `${spacing[400]}px` // 16px padding
-          );
-
-          // Moving svg defs to the viewport element
-          moveSvgDefsToViewportElement(container, viewportElement);
-          rafraf(() => {
-            toPng(viewportElement as HTMLElement, {
-              backgroundColor: '#fff',
-              pixelRatio: 2,
-              width: bounds.width,
-              height: bounds.height,
-              style: {
-                width: `${bounds.width}px`,
-                height: `${bounds.height}px`,
-                transform: `translate(${transform.x}px, ${transform.y}px) scale(${transform.zoom})`,
-              },
-              filter: (node) => {
-                return !node.classList?.contains('node-add-field-button');
-              },
-            })
-              .then(resolve)
-              .catch(reject)
-              .finally(() => {
-                document.body.removeChild(container);
-              });
-          });
-        });
-      }
+      container
     );
+  });
+  return abortable(capture, { signal }).finally(() => {
+    cancelCapture?.();
+    // eslint-disable-next-line react/no-deprecated
+    ReactDOM.unmountComponentAtNode(container);
+    container.remove();
   });
 }
 

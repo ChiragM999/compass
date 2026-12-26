@@ -90,7 +90,7 @@ const CollectionDrawerContent: React.FunctionComponent<
   );
 
   const noteInputProps = useChangeOnBlur(note, (newNote) => {
-    onNoteChange(namespace, newNote);
+    if (newNote !== note) onNoteChange(namespace, newNote);
   });
 
   const nameInputRef = useRef<HTMLInputElement | null>(null);

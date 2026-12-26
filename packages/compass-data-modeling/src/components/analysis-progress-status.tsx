@@ -1,119 +1,103 @@
 import {
-  ProgressLoaderWithCancel,
-  useDarkMode,
+  Button,
+  css,
+  ProgressBar,
+  spacing,
+  useDrawerState,
 } from '@mongodb-js/compass-components';
 import React from 'react';
 import { connect } from 'react-redux';
 import type { DataModelingState } from '../store/reducer';
-import { cancelAnalysis, type AnalysisStep } from '../store/analysis-process';
+import { cancelAnalysis, showAnalysisLog } from '../store/analysis-process';
+import { ANALYSIS_PHASES, type AnalysisLog } from '../store/analysis-log';
 
-function getProgressPropsFromStatus({
-  step,
-  sampledCollections,
-  analyzedCollections,
-  collectionRelationsInferred,
-  totalCollections,
-}: {
-  step: AnalysisStep;
-  sampledCollections: number;
-  analyzedCollections: number;
-  collectionRelationsInferred: number;
-  totalCollections: number;
-}): {
-  label: string;
-} & (
-  | {
-      isIndeterminate: false;
-      maxValue: number;
-      value: number;
-      formatValue?: 'fraction';
-    }
-  | {
-      isIndeterminate: true;
-    }
-) {
-  if (step === 'SAMPLING') {
-    return {
-      isIndeterminate: false,
-      label: 'Sampling collections…',
-      maxValue: totalCollections,
-      value: sampledCollections,
-      formatValue: 'fraction',
-    };
-  }
-  if (step === 'ANALYZING_SCHEMA') {
-    return {
-      isIndeterminate: false,
-      label: 'Analyzing collection schemas…',
-      maxValue: totalCollections,
-      value: analyzedCollections,
-      formatValue: 'fraction',
-    };
-  }
-  if (step === 'INFERRING_RELATIONSHIPS') {
-    return {
-      isIndeterminate: false,
-      label: 'Inferring relationships between collections…',
-      maxValue: totalCollections,
-      value: collectionRelationsInferred,
-      formatValue: undefined,
-    };
-  }
-  return {
-    isIndeterminate: true,
-    label: 'Preparing diagram…',
-  };
-}
+const viewportStyles = css({
+  minHeight: '100%',
+  display: 'grid',
+  placeItems: 'center',
+});
 
-export type AnalysisProgressStatusProps = {
-  step: AnalysisStep;
-  sampledCollections: number;
-  analyzedCollections: number;
-  collectionRelationsInferred: number;
-  totalCollections: number;
+const containerStyles = css({
+  width: 'min(90%, 540px)',
+  display: 'grid',
+  gap: spacing[200],
+});
+
+const actionsStyles = css({
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  gap: spacing[200],
+});
+
+export const AnalysisProgressStatus: React.FC<{
+  log: AnalysisLog | null;
+  logVisible: boolean;
   onCancelClick: () => void;
-};
-
-export const AnalysisProgressStatus: React.FC<AnalysisProgressStatusProps> = ({
-  step,
-  sampledCollections,
-  analyzedCollections,
-  collectionRelationsInferred,
-  totalCollections,
-  onCancelClick,
-}) => {
-  const darkMode = useDarkMode();
+  onShowLog: () => void;
+}> = ({ log, logVisible, onCancelClick, onShowLog }) => {
+  if (!log) return null;
+  const phase = log.phases[log.phase];
+  const label = `Step ${log.phase + 1} of ${ANALYSIS_PHASES.length}: ${ANALYSIS_PHASES[log.phase].progress}`;
+  const total = phase.total ?? log.phases[0].total ?? 0;
+  const remaining = Math.max(0, total - phase.count - log.skipped);
+  const names =
+    log.active.length > 0
+      ? log.active.slice(-3).map(({ name }) => name)
+      : log.recent;
+  const problems = new Set(log.problems.map(({ name }) => name)).size;
   return (
-    <ProgressLoaderWithCancel
-      darkMode={darkMode}
-      variant="success"
-      cancelText="Cancel"
-      onCancel={onCancelClick}
-      description="This might take a few minutes."
-      {...getProgressPropsFromStatus({
-        step,
-        sampledCollections,
-        analyzedCollections,
-        collectionRelationsInferred,
-        totalCollections,
-      })}
-    ></ProgressLoaderWithCancel>
+    <div className={viewportStyles}>
+      <div className={containerStyles}>
+        <strong aria-live="polite">{label}</strong>
+        <ProgressBar
+          aria-label={label}
+          variant="success"
+          {...(log.phase < 3 && total > 0
+            ? {
+                isIndeterminate: false,
+                maxValue: total,
+                value: phase.count,
+                formatValue: 'fraction',
+              }
+            : { isIndeterminate: true })}
+        />
+        {problems > 0 && (
+          <span>
+            {problems === 1
+              ? 'One collection had a problem. The others carry on.'
+              : `${problems} collections had a problem. The others carry on.`}
+          </span>
+        )}
+        {log.phase < 3 && (
+          <span>
+            {remaining} collections left.
+            {names.length > 0 &&
+              ` ${log.active.length > 0 ? 'Working on' : 'Most recent:'} ${names.join(', ')}.`}
+          </span>
+        )}
+        <div className={actionsStyles}>
+          {log.save === 'saving' ? (
+            <span>Finishing save…</span>
+          ) : (
+            <Button onClick={onCancelClick}>Cancel</Button>
+          )}
+          {!logVisible && <Button onClick={onShowLog}>Show log</Button>}
+        </div>
+      </div>
+    </div>
   );
 };
 
-export default connect(
-  (state: DataModelingState) => {
-    const analysisProgress = state.analysisProgress;
-    return {
-      step: analysisProgress.step,
-      sampledCollections: analysisProgress.samplesFetched,
-      analyzedCollections: analysisProgress.schemasAnalyzed,
-      collectionRelationsInferred: analysisProgress.collectionRelationsInferred,
-      totalCollections:
-        analysisProgress.currentAnalysisOptions?.collections.length ?? 0,
-    };
-  },
-  {
-    onCancelClick: cancelAnalysis,
-  }
+const ConnectedAnalysisProgressStatus = connect(
+  (state: DataModelingState, { logVisible }: { logVisible: boolean }) => ({
+    log: state.analysisProgress.log,
+    logVisible: logVisible && state.analysisProgress.showLog,
+  }),
+  { onCancelClick: cancelAnalysis, onShowLog: showAnalysisLog }
 )(AnalysisProgressStatus);
+
+export default function AnalysisProgressWithDrawer() {
+  const { isDrawerOpen } = useDrawerState();
+  return <ConnectedAnalysisProgressStatus logVisible={isDrawerOpen} />;
+}

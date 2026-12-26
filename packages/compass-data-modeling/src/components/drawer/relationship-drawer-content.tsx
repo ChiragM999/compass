@@ -230,6 +230,7 @@ const RelationshipDrawerContent: React.FunctionComponent<
   } = useRelationshipFormFields(relationship, onRelationshipUpdate);
 
   const noteInputProps = useChangeOnBlur(note, (newNote) => {
+    if (newNote === note) return;
     onFieldChange({
       key: 'note',
       value: newNote,

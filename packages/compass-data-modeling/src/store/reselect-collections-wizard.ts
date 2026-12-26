@@ -2,7 +2,7 @@ import type { Reducer } from 'redux';
 import toNS from '@mongodb-js/mongodb-ns';
 import type { MongoDBInstancesManager } from '@mongodb-js/compass-app-stores/provider';
 import type { ConnectionsService } from '@mongodb-js/compass-connections/provider';
-import { isAction } from './util';
+import { getDiagramCollections, getErrorCode, isAction } from './util';
 import type { DataModelingThunkAction } from './reducer';
 import { selectCurrentModelFromState } from './diagram';
 import { redoAnalysis } from './analysis-process';
@@ -18,6 +18,7 @@ export type ReselectCollectionsWizardState = {
   selectedConnectionId?: string;
   selectedDatabase?: string;
   databaseCollections: string[];
+  excludedViews: string[];
   selectedCollections: string[];
   newSelectedCollections: string[];
   automaticallyInferRelations: boolean;
@@ -55,6 +56,7 @@ export type ShowReselectCollectionWizardAction = {
   selectedDatabase: string;
   selectedCollections: string[];
   databaseCollections: string[];
+  excludedViews?: string[];
   error?: Error;
 };
 
@@ -77,6 +79,7 @@ export type ConnectToConnectionFailedAction = {
 export type ConnectToConnectionSucceededAction = {
   type: typeof ReselectCollectionsWizardActionTypes.CONNECT_TO_CONNECTION_SUCCEEDED;
   collections: string[];
+  excludedViews?: string[];
 };
 
 export type ToggleInferRelationsAction = {
@@ -126,6 +129,7 @@ const INITIAL_STATE: ReselectCollectionsWizardState = {
   samplingOptions: DEFAULT_SAMPLING_OPTIONS,
   isConnecting: false,
   databaseCollections: [],
+  excludedViews: [],
 };
 
 export const reselectCollectionsWizardReducer: Reducer<
@@ -136,6 +140,7 @@ export const reselectCollectionsWizardReducer: Reducer<
     return {
       ...state,
       ...restOfAction,
+      excludedViews: action.excludedViews ?? [],
       isOpen: true,
     };
   }
@@ -184,6 +189,7 @@ export const reselectCollectionsWizardReducer: Reducer<
       isConnecting: false,
       error: undefined,
       databaseCollections: action.collections,
+      excludedViews: action.excludedViews ?? [],
       step: 'SELECT_COLLECTIONS',
     };
   }
@@ -290,12 +296,13 @@ export function reselectCollections(): DataModelingThunkAction<
           'The selected database does not exist on this connection.'
         );
       }
-      const databaseCollections = await getCollectionsForDatabase(
-        selectedConnection,
-        selectedDatabase,
-        connections,
-        instanceManager
-      );
+      const { collections: databaseCollections, excludedViews } =
+        await getCollectionsForDatabase(
+          selectedConnection,
+          selectedDatabase,
+          connections,
+          instanceManager
+        );
       dispatch({
         type: ReselectCollectionsWizardActionTypes.SHOW_WIZARD,
         step: 'SELECT_COLLECTIONS',
@@ -304,13 +311,14 @@ export function reselectCollections(): DataModelingThunkAction<
         selectedDatabase: selectedDatabase,
         selectedCollections,
         databaseCollections,
+        excludedViews,
       });
     } catch (err) {
       logger.log.error(
         logger.mongoLogId(1_001_000_387),
         'DataModeling',
         'Failed to find the database',
-        { err }
+        { reason: 'collectionList', code: getErrorCode(err) }
       );
       dispatch({
         type: ReselectCollectionsWizardActionTypes.SHOW_WIZARD,
@@ -370,22 +378,24 @@ export function establishConnection(): DataModelingThunkAction<
         throw connectionError;
       }
       // Now fetch the collections
-      const databaseCollections = await getCollectionsForDatabase(
-        selectedConnectionId,
-        selectedDatabase,
-        connections,
-        instanceManager
-      );
+      const { collections: databaseCollections, excludedViews } =
+        await getCollectionsForDatabase(
+          selectedConnectionId,
+          selectedDatabase,
+          connections,
+          instanceManager
+        );
       dispatch({
         type: ReselectCollectionsWizardActionTypes.CONNECT_TO_CONNECTION_SUCCEEDED,
         collections: databaseCollections,
+        excludedViews,
       });
     } catch (err) {
       logger.log.error(
         logger.mongoLogId(1_001_000_392),
         'DataModeling',
         'Failed to connect',
-        { err }
+        { reason: 'connectionOrCollectionList', code: getErrorCode(err) }
       );
       dispatch({
         type: ReselectCollectionsWizardActionTypes.CONNECT_TO_CONNECTION_FAILED,
@@ -425,6 +435,7 @@ export function startRedoAnalysis(): DataModelingThunkAction<
         selectedConnectionId,
         selectedDatabase,
         newSelectedCollections,
+        excludedViews,
         selectedCollections,
         automaticallyInferRelations,
         samplingOptions,
@@ -447,7 +458,9 @@ export function startRedoAnalysis(): DataModelingThunkAction<
         diagramName,
         selectedConnectionId,
         selectedDatabase,
-        [...newSelectedCollections, ...selectedCollections],
+        [...newSelectedCollections, ...selectedCollections].filter(
+          (name) => !excludedViews.includes(name)
+        ),
         {
           automaticallyInferRelations,
           samplingOptions: samplingOptions ?? DEFAULT_SAMPLING_OPTIONS,
@@ -490,13 +503,7 @@ async function getCollectionsForDatabase(
     throw new Error('The selected database does not exist on this connection.');
   }
   await db.fetchCollections({ dataService, force: true });
-  return db.collections
-    .map((coll) => {
-      return coll.name;
-    })
-    .filter((collName) => {
-      return !toNS(collName).specialish;
-    });
+  return getDiagramCollections(db.collections.map((collection) => collection));
 }
 
 export function changeSamplingOptions(

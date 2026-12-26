@@ -1,14 +1,20 @@
 import { expect } from 'chai';
 import { UUID } from 'bson';
 import Sinon from 'sinon';
+import { waitFor } from '@mongodb-js/testing-library-compass';
 import { type DataModelingStore, setupStore } from '../../test/setup-store';
 import type {
   Edit,
   MongoDBDataModelDescription,
   StaticModel,
 } from '../services/data-model-storage';
+import { noopDataModelStorageService } from '../provider';
+import { AnalysisRun } from './analysis-log';
 import {
   applyEdit,
+  saveDiagram,
+  deleteSavedDiagram,
+  renameSavedDiagram,
   getCurrentDiagramFromState,
   getCurrentModel,
   getTypeNameForTelemetry,
@@ -17,11 +23,14 @@ import {
   undoEdit,
   selectFieldsForCurrentModel,
   addCollection,
+  deleteCollection,
   renameCollection,
+  selectIsSaveFailed,
 } from './diagram';
 import {
   type AnalysisFinishedAction,
   AnalysisProcessActionTypes,
+  retrySave,
 } from './analysis-process';
 
 const model: StaticModel = {
@@ -101,7 +110,31 @@ describe('Data Modeling store', function () {
         ],
         relations: model.relationships,
       };
+      const run = new AnalysisRun(
+        'test-run',
+        'create',
+        2,
+        100,
+        () => undefined
+      );
+      run.stopUpdates();
+      store.dispatch({
+        type: AnalysisProcessActionTypes.ANALYZING_COLLECTIONS_START,
+        request: {
+          mode: 'create',
+          name: newDiagram.name,
+          connectionId: newDiagram.connectionId,
+          database: newDiagram.database,
+          collections: ['collection1', 'collection2'],
+          options: {
+            automaticallyInferRelations: false,
+            samplingOptions: { allDocuments: false, sampleSize: 100 },
+          },
+        },
+        log: run.log,
+      });
       const analysisFinishedAction: AnalysisFinishedAction = {
+        runId: run.log.id,
         type: AnalysisProcessActionTypes.ANALYSIS_FINISHED,
         ...newDiagram,
       };
@@ -305,6 +338,30 @@ describe('Data Modeling store', function () {
         type: 'collection',
         id: newCollectionNs,
       });
+    });
+
+    it('renames the latest draft when a deleted draft name is reused', function () {
+      store.dispatch(openDiagram(loadedDiagram));
+      store.dispatch(addCollection());
+      store.dispatch(deleteCollection('db.new-collection'));
+      store.dispatch(addCollection());
+      store.dispatch(renameCollection('db.new-collection', 'db.renamed'));
+
+      const { edits } = getCurrentDiagramFromState(store.getState());
+      expect(edits).to.have.length(4);
+      expect(edits[1]).to.include({
+        type: 'AddCollection',
+        ns: 'db.new-collection',
+      });
+      expect(edits[2]).to.include({
+        type: 'RemoveCollection',
+        ns: 'db.new-collection',
+      });
+      expect(edits[3]).to.include({ type: 'AddCollection', ns: 'db.renamed' });
+      expect(getCurrentModel(edits).collections.map(({ ns }) => ns))
+        .to.include('db.renamed')
+        .and.not.include('db.new-collection');
+      expect(openToastSpy).not.to.have.been.called;
     });
 
     it('should iterate the names for new collections', function () {
@@ -694,5 +751,89 @@ describe('getTypeNameForTelemetry', () => {
   it('should return "mixed" when bsonType is an array with multiple elements', () => {
     const result = getTypeNameForTelemetry(['string', 'number']);
     expect(result).to.equal('mixed');
+  });
+});
+
+describe('saved diagram writes', function () {
+  function makeStorage() {
+    let latest: MongoDBDataModelDescription | null = null;
+    const gate = Promise.withResolvers<void>();
+    const storage = {
+      ...noopDataModelStorageService,
+      save: Sinon.spy(async (diagram: MongoDBDataModelDescription) => {
+        await gate.promise;
+        latest = diagram;
+        return true;
+      }),
+      delete: Sinon.spy(() => {
+        latest = null;
+        return Promise.resolve(true);
+      }),
+      load: () => Promise.resolve(latest),
+    };
+    return { storage, gate };
+  }
+
+  it('orders a deletion after pending saves and skips stale writes', async function () {
+    const { storage, gate } = makeStorage();
+    const diagram = { ...loadedDiagram, id: new UUID().toString() };
+    const write = saveDiagram(storage, diagram);
+    const queued = saveDiagram(storage, { ...diagram, name: 'Queued' });
+    const deletion = deleteSavedDiagram(storage, diagram.id);
+    expect(await saveDiagram(storage, diagram)).to.be.false;
+    expect(storage.delete.called).to.be.false;
+    gate.resolve();
+    await Promise.all([write, queued, deletion]);
+    expect(await storage.load()).to.be.null;
+    expect(await saveDiagram(storage, diagram)).to.be.false;
+    expect(storage.save.callCount).to.equal(2);
+  });
+
+  it('follows the result of every save of an opened diagram', async function () {
+    const save = Sinon.stub().resolves(false);
+    const store = setupStore({
+      dataModelStorage: { ...noopDataModelStorageService, save },
+    });
+    const isFailed = () => selectIsSaveFailed(store.getState());
+    const waitForSave = async (dispatch: () => unknown, failed: boolean) => {
+      save.resolves(!failed);
+      dispatch();
+      await waitFor(() => expect(isFailed()).to.equal(failed));
+    };
+    const edit = { type: 'RemoveCollection', ns: 'db.collection2' } as const;
+    store.dispatch(openDiagram({ ...loadedDiagram, id: 'follow-saves' }));
+    expect(isFailed()).to.be.false;
+    await waitForSave(() => store.dispatch(applyEdit(edit)), true);
+    await waitForSave(() => store.dispatch(undoEdit()), false);
+    await waitForSave(() => store.dispatch(redoEdit()), true);
+    await waitForSave(() => store.dispatch(retrySave()), false);
+    await waitForSave(() => store.dispatch(undoEdit()), true);
+    store.dispatch(openDiagram({ ...loadedDiagram, id: 'other' }));
+    expect(isFailed()).to.be.false;
+  });
+
+  it('renames the newest version in the queue', async function () {
+    const { storage, gate } = makeStorage();
+    const diagram = { ...loadedDiagram, id: new UUID().toString() };
+    const edited: MongoDBDataModelDescription = {
+      ...diagram,
+      edits: [
+        ...diagram.edits,
+        {
+          id: new UUID().toString(),
+          timestamp: new Date().toISOString(),
+          type: 'RemoveCollection',
+          ns: 'db.collection2',
+        },
+      ],
+    };
+    const write = saveDiagram(storage, edited);
+    const rename = renameSavedDiagram(storage, diagram.id, 'Renamed');
+    gate.resolve();
+    await Promise.all([write, rename]);
+    expect(await storage.load()).to.deep.include({
+      name: 'Renamed',
+      edits: edited.edits,
+    });
   });
 });

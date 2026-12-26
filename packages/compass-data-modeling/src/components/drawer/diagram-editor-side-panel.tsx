@@ -1,13 +1,20 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo } from 'react';
 import { connect } from 'react-redux';
 import toNS from '@mongodb-js/mongodb-ns';
 import {
+  Button,
   css,
   DrawerSection,
   ItemActionControls,
   spacing,
+  useDrawerActions,
+  rafraf,
+  useDrawerState,
 } from '@mongodb-js/compass-components';
-import type { DataModelingState } from '../../store/reducer';
+import {
+  useActiveWorkspace,
+  useIsActiveWorkspaceTab,
+} from '@mongodb-js/compass-workspaces/provider';
 import {
   deleteCollection,
   deleteRelationship,
@@ -16,13 +23,16 @@ import {
   type SelectedItems,
 } from '../../store/diagram';
 import {
-  useActiveWorkspace,
-  useIsActiveWorkspaceTab,
-} from '@mongodb-js/compass-workspaces/provider';
+  analysisLogOpened,
+  showAnalysisLog,
+  showDiagramDetails,
+} from '../../store/analysis-process';
+import type { DataModelingState } from '../../store/reducer';
 import { getDefaultRelationshipName } from '../../utils';
 import type { FieldPath } from '../../services/data-model-storage';
 import { getFieldFromSchema } from '../../utils/schema-traversal';
 import { isIdField } from '../../utils/utils';
+import AnalysisLogContent from './analysis-log-content';
 import FieldDrawerContent from './field-drawer-content';
 import CollectionDrawerContent from './collection-drawer-content';
 import RelationshipDrawerContent from './relationship-drawer-content';
@@ -32,6 +42,8 @@ export const DATA_MODELING_DRAWER_ID = 'data-modeling-drawer';
 
 const drawerTitleStyles = css({
   display: 'flex',
+  alignItems: 'center',
+  gap: spacing[200],
   width: '100%',
 });
 
@@ -48,17 +60,34 @@ const drawerTitleActionGroupStyles = css({
 
 type DiagramEditorSidePanelProps = {
   hasDiagram: boolean;
+  hasLog: boolean;
+  showLog: boolean;
+  openRequest: string | null;
+  onLogOpened: (runId: string) => void;
+  onShowLog: () => void;
+  onShowDetails: () => void;
   selectedItems: (SelectedItems & { title: string }) | null;
   onDeleteCollection: (ns: string) => void;
   onDeleteRelationship: (rId: string) => void;
   onDeleteField: (ns: string, fieldPath: FieldPath) => void;
 };
 
+function VisibleAnalysisLog() {
+  const { isDrawerOpen } = useDrawerState();
+  return isDrawerOpen ? <AnalysisLogContent /> : null;
+}
+
 const getCollection = (namespace: string) => toNS(namespace).collection;
 
 function DiagramEditorSidePanel({
   selectedItems,
   hasDiagram,
+  hasLog,
+  showLog,
+  openRequest,
+  onLogOpened,
+  onShowLog,
+  onShowDetails,
   onDeleteCollection,
   onDeleteRelationship,
   onDeleteField,
@@ -167,7 +196,49 @@ function DiagramEditorSidePanel({
   const isOtherDiagramActive =
     useActiveWorkspace()?.type === 'Data Modeling' && !isActiveTab;
 
-  if (!content || isOtherDiagramActive) {
+  const { openDrawer } = useDrawerActions();
+  useEffect(() => {
+    if (!openRequest || !showLog || isOtherDiagramActive || !isActiveTab)
+      return;
+    // Wait for the section to register with the anchor before opening it.
+    return rafraf(() => {
+      openDrawer(DATA_MODELING_DRAWER_ID);
+      onLogOpened(openRequest);
+    });
+  }, [
+    openRequest,
+    showLog,
+    isActiveTab,
+    isOtherDiagramActive,
+    onLogOpened,
+    openDrawer,
+  ]);
+
+  if (isOtherDiagramActive) return null;
+
+  if (showLog && hasLog) {
+    return (
+      <DrawerSection
+        id={DATA_MODELING_DRAWER_ID}
+        title={
+          <div className={drawerTitleStyles}>
+            <span className={drawerTitleTextStyles}>Analysis log</span>
+            {hasDiagram && (
+              <Button size="small" onClick={onShowDetails}>
+                Diagram details
+              </Button>
+            )}
+          </div>
+        }
+        label="Analysis log"
+        glyph="Wrench"
+      >
+        <VisibleAnalysisLog />
+      </DrawerSection>
+    );
+  }
+
+  if (!content) {
     return null;
   }
 
@@ -180,6 +251,11 @@ function DiagramEditorSidePanel({
             {title}
           </span>
 
+          {hasLog && (
+            <Button size="small" onClick={onShowLog}>
+              Analysis log
+            </Button>
+          )}
           {actions && actions.length > 0 && (
             <ItemActionControls
               actions={actions}
@@ -208,10 +284,16 @@ function DiagramEditorSidePanel({
 export default connect(
   (state: DataModelingState) => {
     const hasDiagram = !!state.diagram;
+    const analysis = {
+      hasLog: !!state.analysisProgress.log,
+      showLog: state.analysisProgress.showLog,
+      openRequest: state.analysisProgress.openRequest,
+    };
     const selected = state.diagram?.selectedItems;
 
     if (!hasDiagram || !selected) {
       return {
+        ...analysis,
         hasDiagram,
         selectedItems: null,
       };
@@ -228,12 +310,14 @@ export default connect(
         // TODO(COMPASS-9680): When the selected collection doesn't exist then we
         // don't show any selection. We can get into this state with undo/redo.
         return {
+          ...analysis,
           hasDiagram,
           selectedItems: null,
         };
       }
 
       return {
+        ...analysis,
         hasDiagram,
         selectedItems: {
           ...selected,
@@ -251,12 +335,14 @@ export default connect(
         // TODO(COMPASS-9680): When the selected relationship doesn't exist we don't
         // show any selection. We can get into this state with undo/redo.
         return {
+          ...analysis,
           hasDiagram,
           selectedItems: null,
         };
       }
 
       return {
+        ...analysis,
         hasDiagram,
         selectedItems: {
           ...selected,
@@ -276,12 +362,14 @@ export default connect(
       });
       if (!field) {
         return {
+          ...analysis,
           hasDiagram,
           selectedItems: null,
         };
       }
 
       return {
+        ...analysis,
         hasDiagram,
         selectedItems: {
           ...selected,
@@ -293,6 +381,9 @@ export default connect(
     }
   },
   {
+    onLogOpened: analysisLogOpened,
+    onShowLog: showAnalysisLog,
+    onShowDetails: showDiagramDetails,
     onDeleteCollection: deleteCollection,
     onDeleteRelationship: deleteRelationship,
     onDeleteField: removeField,

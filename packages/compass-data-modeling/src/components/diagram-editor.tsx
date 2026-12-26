@@ -1,7 +1,9 @@
 import React, {
   useCallback,
   useEffect,
+  useId,
   useMemo,
+  useLayoutEffect,
   useRef,
   useState,
 } from 'react';
@@ -42,6 +44,8 @@ import {
   selectBackground,
   type DiagramState,
   selectCurrentModelFromState,
+  selectIsSaveFailed,
+  setDiagramNavigation,
   createNewRelationship,
   addCollection,
   selectField,
@@ -53,8 +57,17 @@ import {
   toggleCollectionExpanded,
   toggleFieldExpanded,
 } from '../store/diagram';
-import { retryAnalysis } from '../store/analysis-process';
+import {
+  retryAnalysis,
+  retrySave,
+  showAnalysisLog,
+  showDiagramDetails,
+} from '../store/analysis-process';
 import type { FieldPath, StaticModel } from '../services/data-model-storage';
+import {
+  readFullMapPngView,
+  type CurrentDiagramPngView,
+} from '../services/export-current-diagram-view';
 import {
   collectionToDiagramNode,
   getHighlightedFields,
@@ -62,10 +75,20 @@ import {
 } from '../utils/nodes-and-edges';
 import { FIELD_TYPES } from '../utils/field-types';
 import { getNamespaceRelationships } from '../utils/utils';
+import {
+  type DiagramView,
+  followCollection,
+  groupDiagramCollections,
+  indexDiagramLinks,
+  LARGE_DIAGRAM_LIMIT,
+  returnToStep,
+} from '../utils/diagram-navigation';
 import DiagramEditorToolbar from './diagram-editor-toolbar';
 import ExportDiagramModal from './export-diagram-modal';
 import { DATA_MODELING_DRAWER_ID } from './drawer/diagram-editor-side-panel';
 import AnalysisProgressStatus from './analysis-progress-status';
+import { DiagramFollowLinks } from './diagram-follow-links';
+import { DiagramGroupOverview } from './diagram-group-overview';
 
 const errorBannerStyles = css({
   margin: spacing[200],
@@ -94,8 +117,10 @@ const diagramStyles = css({
 
 const ErrorBannerWithRetry: React.FunctionComponent<{
   onRetryClick: () => void;
+  onShowLog?: () => void;
+  retryLabel?: string;
   children?: React.ReactNode;
-}> = ({ children, onRetryClick }) => {
+}> = ({ children, onRetryClick, onShowLog, retryLabel = 'Retry' }) => {
   return (
     <Banner variant="danger" className={errorBannerStyles}>
       <div>{children}</div>
@@ -104,8 +129,13 @@ const ErrorBannerWithRetry: React.FunctionComponent<{
         size="xsmall"
         onClick={onRetryClick}
       >
-        Retry
+        {retryLabel}
       </Button>
+      {onShowLog && (
+        <Button size="xsmall" onClick={onShowLog}>
+          Show log
+        </Button>
+      )}
     </Banner>
   );
 };
@@ -137,6 +167,10 @@ const ZOOM_OPTIONS = {
   minZoom: 0.25,
 };
 
+const FULL_MAP_START_ZOOM = 0.6;
+const COLLECTION_NODE_WIDTH = 244;
+const COLLECTION_NODE_HEADER_HEIGHT = 64;
+
 const MINIMAP_PROPS = {
   zoomable: true,
   pannable: true,
@@ -146,6 +180,8 @@ type SelectedItems = NonNullable<DiagramState>['selectedItems'];
 
 const DiagramContent: React.FunctionComponent<{
   diagramLabel: string;
+  viewLabel?: string;
+  initialCollection?: string;
   database: string | null;
   model: StaticModel | null;
   isInRelationshipDrawingMode: boolean;
@@ -201,6 +237,8 @@ const DiagramContent: React.FunctionComponent<{
   onToggleFieldExpanded: (namespace: string, fieldPath: FieldPath) => void;
 }> = ({
   diagramLabel,
+  viewLabel,
+  initialCollection,
   model,
   isInRelationshipDrawingMode,
   newCollection,
@@ -228,11 +266,15 @@ const DiagramContent: React.FunctionComponent<{
   const diagram = useRef(useDiagram());
   const { openDrawer } = useDrawerActions();
   const { isDrawerOpen } = useDrawerState();
+  const [initialTarget] = useState(() =>
+    model?.collections.find((collection) => collection.ns === initialCollection)
+  );
+  const settingInitialViewport = useRef(!!initialTarget);
 
   const setDiagramContainerRef = useCallback((ref: HTMLDivElement | null) => {
     if (ref) {
       // For debugging purposes, we attach the diagram to the ref.
-      (ref as any)._diagram = diagram.current;
+      Object.assign(ref, { _diagram: diagram.current });
     }
   }, []);
 
@@ -250,7 +292,7 @@ const DiagramContent: React.FunctionComponent<{
         coll.ns,
         model?.relationships
       );
-      return collectionToDiagramNode({
+      const node = collectionToDiagramNode({
         ...coll,
         highlightedFields,
         selectedField:
@@ -261,8 +303,13 @@ const DiagramContent: React.FunctionComponent<{
         isInRelationshipDrawingMode,
         relationships,
       });
+      if (!selected && coll.ns === initialCollection) {
+        node.borderVariant = 'preview';
+      }
+      return node;
     });
   }, [
+    initialCollection,
     model?.collections,
     model?.relationships,
     selectedItems,
@@ -279,18 +326,22 @@ const DiagramContent: React.FunctionComponent<{
     });
   }, [model?.relationships, selectedItems]);
 
-  // Fit to view on initial mount
   useEffect(() => {
-    // Schedule the fitView call to make sure that diagramming package had a
-    // chance to set initial nodes, edges state
-    // TODO: react-flow documentation suggests that we should be able to do this
-    // without unrelyable scheduling by calling the fitView after initial state
-    // is set, but for this we will need to make some changes to the diagramming
-    // package first
     return rafraf(() => {
-      void diagram.current.fitView();
+      if (!initialTarget) {
+        void diagram.current.fitView();
+        return;
+      }
+      settingInitialViewport.current = false;
+      const node = diagram.current.getNode(initialTarget.ns);
+      const [x, y] = initialTarget.displayPosition;
+      void diagram.current.setCenter(
+        x + (node?.measured?.width ?? COLLECTION_NODE_WIDTH) / 2,
+        y + COLLECTION_NODE_HEADER_HEIGHT / 2,
+        { zoom: FULL_MAP_START_ZOOM }
+      );
     });
-  }, []);
+  }, [initialTarget]);
 
   // Center on a new collection when it is added
   const previouslyOpenedDrawer = useRef<boolean>(false);
@@ -298,7 +349,7 @@ const DiagramContent: React.FunctionComponent<{
     const wasDrawerPreviouslyOpened = previouslyOpenedDrawer.current;
     previouslyOpenedDrawer.current = !!isDrawerOpen;
 
-    if (!newCollection) return;
+    if (!newCollection || settingInitialViewport.current) return;
     const node = nodes.find((n) => n.id === newCollection);
     if (!node) return;
 
@@ -307,12 +358,12 @@ const DiagramContent: React.FunctionComponent<{
     const drawerOffset = wasDrawerPreviouslyOpened ? 0 : 240;
     const zoom = diagram.current.getViewport().zoom;
     const drawerOffsetInDiagramCoords = drawerOffset / zoom;
-    const newNodeWidth = 244;
-    const newNodeHeight = 64;
     return rafraf(() => {
       void diagram.current.setCenter(
-        node.position.x + newNodeWidth / 2 + drawerOffsetInDiagramCoords,
-        node.position.y + newNodeHeight / 2,
+        node.position.x +
+          COLLECTION_NODE_WIDTH / 2 +
+          drawerOffsetInDiagramCoords,
+        node.position.y + COLLECTION_NODE_HEADER_HEIGHT / 2,
         {
           duration: 500,
           zoom,
@@ -531,6 +582,8 @@ const DiagramContent: React.FunctionComponent<{
       ref={setDiagramContainerRef}
       className={modelPreviewContainerStyles}
       data-testid="diagram-editor-container"
+      aria-label={viewLabel}
+      role={viewLabel ? 'region' : undefined}
     >
       <div className={modelPreviewStyles} data-testid="model-preview">
         <DiagramComponent
@@ -584,25 +637,97 @@ const ConnectedDiagramContent = connect(
 const DiagramEditor: React.FunctionComponent<{
   step: DataModelingState['step'];
   diagramId?: string;
+  model: StaticModel | null;
+  navigation: NonNullable<DiagramState>['navigation'];
+  onCollectionSelect: (ns: string) => void;
+  onNavigationChange: (view: DiagramView | undefined, trail?: string[]) => void;
+  hasLog: boolean;
+  analysisOutcome?: 'failed' | 'canceled';
+  saveFailed: boolean;
+  onRetrySave: () => void;
+  onShowLog: () => void;
+  onShowDetails: () => void;
   onRetryClick: () => void;
   onAddCollectionClick: () => void;
   DiagramComponent?: typeof Diagram;
 }> = ({
   step,
   diagramId,
+  model,
+  navigation,
+  onCollectionSelect,
+  onNavigationChange,
+  hasLog,
+  analysisOutcome,
+  saveFailed,
+  onRetrySave,
+  onShowLog,
+  onShowDetails,
   onRetryClick,
   onAddCollectionClick,
   DiagramComponent = Diagram,
 }) => {
   const { openDrawer } = useDrawerActions();
+  const focusFollowOnMount = useRef(false);
+  const viewContentId = useId();
+  const viewContent = useRef<HTMLDivElement>(null);
+  const pngViewRef = useRef<(() => CurrentDiagramPngView | undefined) | null>(
+    null
+  );
+  const largeModel =
+    model && model.collections.length > LARGE_DIAGRAM_LIMIT ? model : null;
+  const view = navigation?.view ?? 'Follow links';
+  const index = useMemo(
+    () => largeModel && indexDiagramLinks(largeModel),
+    [largeModel]
+  );
+  const groups = useMemo(
+    () => index && groupDiagramCollections(index),
+    [index]
+  );
+  const trail = useMemo(() => {
+    if (navigation?.trail.length) return navigation.trail;
+    return index?.sorted.length ? [index.sorted[0]] : [];
+  }, [navigation, index]);
+  const current = trail[trail.length - 1];
   let content;
 
   const [isInRelationshipDrawingMode, setIsInRelationshipDrawingMode] =
     useState(false);
 
+  useLayoutEffect(() => {
+    if (model && !largeModel && navigation) {
+      onNavigationChange(undefined);
+    } else if (index && current && !navigation?.trail.length) {
+      onNavigationChange(view, trail);
+    }
+  }, [
+    current,
+    index,
+    largeModel,
+    model,
+    navigation,
+    onNavigationChange,
+    trail,
+    view,
+  ]);
+
+  const changeView = (next: DiagramView) => {
+    if (next === view) return;
+    focusFollowOnMount.current = next === 'Follow links';
+    onNavigationChange(next, trail);
+    setIsInRelationshipDrawingMode(false);
+  };
+
+  const goTo = (nextTrail: string[]) => {
+    onNavigationChange('Follow links', nextTrail);
+  };
+
   const handleRelationshipDrawingToggle = useCallback(() => {
+    if (largeModel && view !== 'Full map')
+      onNavigationChange('Full map', trail);
     setIsInRelationshipDrawingMode((prev) => !prev);
-  }, []);
+  }, [largeModel, view, onNavigationChange, trail]);
 
   const onRelationshipDrawn = useCallback(() => {
     setIsInRelationshipDrawingMode(false);
@@ -610,8 +735,9 @@ const DiagramEditor: React.FunctionComponent<{
 
   const handleAddCollectionClick = useCallback(() => {
     onAddCollectionClick();
+    onShowDetails();
     openDrawer(DATA_MODELING_DRAWER_ID);
-  }, [openDrawer, onAddCollectionClick]);
+  }, [openDrawer, onAddCollectionClick, onShowDetails]);
 
   const [focusProps, focusState] = useFocusStateIncludingUnfocused();
 
@@ -625,24 +751,69 @@ const DiagramEditor: React.FunctionComponent<{
 
   if (step === 'ANALYSIS_FAILED') {
     content = (
-      <ErrorBannerWithRetry onRetryClick={onRetryClick}>
-        Analysis canceled
+      <ErrorBannerWithRetry onRetryClick={onRetryClick} onShowLog={onShowLog}>
+        Analysis failed
       </ErrorBannerWithRetry>
     );
   }
 
   if (step === 'ANALYSIS_CANCELED') {
     content = (
-      <ErrorBannerWithRetry onRetryClick={onRetryClick}>
+      <ErrorBannerWithRetry onRetryClick={onRetryClick} onShowLog={onShowLog}>
         Analysis canceled
       </ErrorBannerWithRetry>
     );
   }
 
-  if (step === 'EDITING' && diagramId) {
+  if (
+    step === 'EDITING' &&
+    diagramId &&
+    index &&
+    groups &&
+    view === 'Follow links'
+  ) {
+    content = (
+      <DiagramFollowLinks
+        key={diagramId}
+        index={index}
+        trail={trail}
+        pngViewRef={pngViewRef}
+        focusOnMountRef={focusFollowOnMount}
+        onFollow={(ns) => goTo(followCollection(trail, ns))}
+        onStep={(step) => goTo(returnToStep(trail, step))}
+        onOpenDetails={(ns) => {
+          onCollectionSelect(ns);
+          onShowDetails();
+          openDrawer(DATA_MODELING_DRAWER_ID);
+        }}
+      />
+    );
+  } else if (
+    step === 'EDITING' &&
+    diagramId &&
+    index &&
+    groups &&
+    view === 'Overview'
+  ) {
+    content = (
+      <DiagramGroupOverview
+        key={diagramId}
+        index={index}
+        groups={groups}
+        current={current}
+        pngViewRef={pngViewRef}
+        onChoose={(ns) => {
+          focusFollowOnMount.current = true;
+          goTo(followCollection(trail, ns));
+        }}
+      />
+    );
+  } else if (step === 'EDITING' && diagramId) {
     content = (
       <ConnectedDiagramContent
         key={diagramId}
+        viewLabel={largeModel ? 'Full map' : undefined}
+        initialCollection={largeModel ? current : undefined}
         isInRelationshipDrawingMode={isInRelationshipDrawingMode}
         onRelationshipDrawn={onRelationshipDrawn}
         DiagramComponent={DiagramComponent}
@@ -656,14 +827,58 @@ const DiagramEditor: React.FunctionComponent<{
         toolbar={
           <DiagramEditorToolbar
             diagramEditorHasFocus={focusState !== FocusStates.NoFocus}
+            view={largeModel ? view : undefined}
+            viewContentId={viewContentId}
+            onViewChange={changeView}
             onRelationshipDrawingToggle={handleRelationshipDrawingToggle}
             isInRelationshipDrawingMode={isInRelationshipDrawingMode}
             onAddCollectionClick={handleAddCollectionClick}
+            onShowAnalysisLog={hasLog ? onShowLog : undefined}
           />
         }
       >
-        {content}
-        <ExportDiagramModal />
+        {step === 'EDITING' && analysisOutcome && (
+          <ErrorBannerWithRetry
+            onRetryClick={onRetryClick}
+            onShowLog={onShowLog}
+          >
+            {analysisOutcome === 'failed'
+              ? 'Analysis failed'
+              : 'Analysis canceled'}
+          </ErrorBannerWithRetry>
+        )}
+        {step === 'EDITING' && saveFailed && (
+          <ErrorBannerWithRetry
+            onRetryClick={onRetrySave}
+            onShowLog={hasLog ? onShowLog : undefined}
+            retryLabel="Retry save"
+          >
+            Diagram open. Save failed.
+          </ErrorBannerWithRetry>
+        )}
+        {largeModel ? (
+          <div
+            id={viewContentId}
+            ref={viewContent}
+            className={displayContentsStyles}
+          >
+            {content}
+          </div>
+        ) : (
+          content
+        )}
+        <ExportDiagramModal
+          collectionCount={model?.collections.length ?? 0}
+          getPngView={(diagram) => {
+            if (view !== 'Full map') return pngViewRef.current?.();
+            return readFullMapPngView(
+              viewContent.current?.querySelector(
+                '[data-testid="model-preview"]'
+              ) ?? null,
+              diagram
+            );
+          }}
+        />
       </WorkspaceContainer>
     </div>
   );
@@ -672,13 +887,28 @@ const DiagramEditor: React.FunctionComponent<{
 export default connect(
   (state: DataModelingState) => {
     const { diagram, step } = state;
+    const outcome = state.analysisProgress.log?.outcome;
     return {
       step: step,
       diagramId: diagram?.id,
+      model:
+        diagram && step === 'EDITING'
+          ? selectCurrentModelFromState(state)
+          : null,
+      navigation: diagram?.navigation,
+      hasLog: !!state.analysisProgress.log,
+      analysisOutcome:
+        outcome === 'failed' || outcome === 'canceled' ? outcome : undefined,
+      saveFailed: selectIsSaveFailed(state),
     };
   },
   {
     onRetryClick: retryAnalysis,
+    onRetrySave: retrySave,
+    onShowLog: showAnalysisLog,
+    onShowDetails: showDiagramDetails,
     onAddCollectionClick: addCollection,
+    onCollectionSelect: selectCollection,
+    onNavigationChange: setDiagramNavigation,
   }
 )(DiagramEditor);

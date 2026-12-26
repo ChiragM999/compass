@@ -6,10 +6,16 @@ import type { MongoDBInstancesManager } from '@mongodb-js/compass-app-stores/pro
 import { applyMiddleware, createStore } from 'redux';
 import thunk from 'redux-thunk';
 import type { ActivateHelpers } from '@mongodb-js/compass-app-registry';
-import { openToast as _openToast } from '@mongodb-js/compass-components';
+import {
+  type applyLayout,
+  openToast as _openToast,
+} from '@mongodb-js/compass-components';
+import type { WorkspacesService } from '@mongodb-js/compass-workspaces/provider';
 import type { DataModelStorageService } from '../provider';
 import type { DataModelingExtraArgs } from './reducer';
 import reducer from './reducer';
+import { selectIsAnalysisInProgress } from './analysis-process';
+import { selectIsSaveFailed } from './diagram';
 
 export type DataModelingStoreOptions = {
   openToast?: typeof _openToast;
@@ -22,6 +28,8 @@ export type DataModelingStoreServices = {
   dataModelStorage: DataModelStorageService;
   track: TrackFunction;
   logger: Logger;
+  workspaces: Pick<WorkspacesService, 'onTabClose' | 'onTabReplace'>;
+  layout?: typeof applyLayout;
 };
 
 export function activateDataModelingStore(
@@ -29,8 +37,9 @@ export function activateDataModelingStore(
   services: DataModelingStoreServices,
   { cleanup, addCleanup }: ActivateHelpers
 ) {
-  const cancelAnalysisControllerRef: DataModelingExtraArgs['cancelAnalysisControllerRef'] =
-    { current: null };
+  const activeAnalysisRef: DataModelingExtraArgs['activeAnalysisRef'] = {
+    current: null,
+  };
   const cancelExportControllerRef: DataModelingExtraArgs['cancelExportControllerRef'] =
     { current: null };
   const store = createStore(
@@ -38,16 +47,35 @@ export function activateDataModelingStore(
     applyMiddleware(
       thunk.withExtraArgument<DataModelingExtraArgs>({
         ...services,
-        cancelAnalysisControllerRef,
+        activeAnalysisRef,
         cancelExportControllerRef,
         openToast,
       })
     )
   );
 
+  const unsubscribe = store.subscribe(() => {
+    const run = activeAnalysisRef.current;
+    if (run && run.log.id !== store.getState().analysisProgress.log?.id) {
+      run.controller.abort();
+      run.stopUpdates();
+      activeAnalysisRef.current = null;
+    }
+  });
+
+  const canDestroyTab = () => {
+    const state = store.getState();
+    return !selectIsAnalysisInProgress(state) && !selectIsSaveFailed(state);
+  };
+  addCleanup(services.workspaces.onTabClose?.(canDestroyTab));
+  addCleanup(services.workspaces.onTabReplace?.(canDestroyTab));
+
   addCleanup(() => {
+    unsubscribe();
     // Abort any ongoing analysis and exporting when deactivated.
-    cancelAnalysisControllerRef.current?.abort();
+    activeAnalysisRef.current?.controller.abort();
+    activeAnalysisRef.current?.stopUpdates();
+    activeAnalysisRef.current = null;
     cancelExportControllerRef.current?.abort();
   });
 

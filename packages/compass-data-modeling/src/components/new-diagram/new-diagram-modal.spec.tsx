@@ -307,7 +307,8 @@ describe('NewDiagramModal', function () {
 
       // Verify collections are shown
       expect(screen.getByText('listings')).to.exist;
-      expect(screen.getByText('listingsAndReviews')).to.exist;
+      expect(screen.queryByText('listingsAndReviews')).not.to.exist;
+      expect(screen.getByText('1 view is not included')).to.be.visible;
       expect(screen.getByText('reviews')).to.exist;
 
       // Click Next to go to DIAGRAM_SETTINGS
@@ -402,7 +403,7 @@ describe('NewDiagramModal', function () {
       await screen.findByText('Diagram settings');
     }
 
-    it('shows sample size input with default value of 100', async function () {
+    it('reveals the 100-document input when Fixed number is selected', async function () {
       const preferences = await createSandboxFromDefaultPreferences();
       const { store } = renderWithStore(<NewDiagramModal />, {
         services: {
@@ -411,10 +412,44 @@ describe('NewDiagramModal', function () {
       });
       await navigateToDiagramSettingsStep(store);
 
+      const radios = screen.getAllByRole('radio');
+      expect(
+        radios.map((radio) => radio.getAttribute('name'))
+      ).to.have.lengthOf(3);
+      expect(
+        new Set(radios.map((radio) => radio.getAttribute('name'))).size
+      ).to.equal(1);
+      expect(screen.queryByRole('spinbutton', { name: 'Sample size' })).not.to
+        .exist;
+
+      const fixed = screen.getByRole('radio', { name: 'Fixed number' });
+      userEvent.click(fixed);
       const sampleSizeInput = await screen.findByRole('spinbutton', {
         name: 'Sample size',
       });
       expect(sampleSizeInput).to.have.value('100');
+      expect(
+        screen.queryByRole('spinbutton', {
+          name: 'Maximum documents per collection',
+        })
+      ).not.to.exist;
+      fixed.focus();
+      userEvent.tab();
+      expect(document.activeElement).to.equal(sampleSizeInput);
+    });
+
+    it('allows changing the maximum for Automatic sampling', async function () {
+      const preferences = await createSandboxFromDefaultPreferences();
+      const { store } = renderWithStore(<NewDiagramModal />, {
+        services: { preferences },
+      });
+      await navigateToDiagramSettingsStep(store);
+      const maximum = screen.getByRole('spinbutton', {
+        name: 'Maximum documents per collection',
+      });
+      userEvent.clear(maximum);
+      userEvent.type(maximum, '800');
+      expect(maximum).to.have.value('800');
     });
 
     it('allows user to change sample size', async function () {
@@ -426,18 +461,13 @@ describe('NewDiagramModal', function () {
       });
       await navigateToDiagramSettingsStep(store);
 
+      userEvent.click(screen.getByRole('radio', { name: 'Fixed number' }));
       const sampleSizeInput = await screen.findByRole('spinbutton', {
         name: 'Sample size',
       });
 
-      // The TextInput is nested inside a Radio component's Label, which
-      // intercepts click events from userEvent. We use type() with skipClick
-      // and manually position the cursor to type over the existing value.
-      sampleSizeInput.focus();
-      // Move cursor to end and delete existing content
-      userEvent.type(sampleSizeInput, '{backspace}{backspace}{backspace}50', {
-        skipClick: true,
-      });
+      userEvent.clear(sampleSizeInput);
+      userEvent.type(sampleSizeInput, '50');
 
       await waitFor(() => {
         expect(sampleSizeInput).to.have.value('50');
@@ -453,11 +483,15 @@ describe('NewDiagramModal', function () {
       });
       await navigateToDiagramSettingsStep(store);
 
-      // Verify the sample size radio is selected by default (not All documents)
-      const sampleSizeRadio = screen.getByRole('radio', {
-        name: /Sample size/,
+      const automatic = screen.getByRole('radio', {
+        name: 'Automatic (recommended)',
       });
-      expect(sampleSizeRadio).to.have.property('checked', true);
+      expect(automatic).to.have.property('checked', true);
+      expect(
+        screen.getByRole('spinbutton', {
+          name: 'Maximum documents per collection',
+        })
+      ).to.have.value('500');
 
       // Click the "All documents" radio
       userEvent.click(screen.getByText('All documents'));
@@ -468,8 +502,9 @@ describe('NewDiagramModal', function () {
       });
       expect(allDocsRadio).to.have.property('checked', true);
 
-      // Shows a warning when all documents is selected
-      expect(screen.getByTestId('sample-size-warning')).to.exist;
+      expect(screen.getByText('Can take long and puts load on the server.')).to
+        .be.visible;
+      expect(screen.queryByRole('spinbutton')).not.to.exist;
     });
   });
 });

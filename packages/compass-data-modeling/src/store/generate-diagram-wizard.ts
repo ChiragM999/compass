@@ -1,7 +1,7 @@
 import type { Reducer } from 'redux';
 import toNS from '@mongodb-js/mongodb-ns';
 import { getDiagramName } from '../services/open-and-download-diagram';
-import { isAction } from './util';
+import { getDiagramCollections, getErrorCode, isAction } from './util';
 import type { DataModelingThunkAction } from './reducer';
 import { startAnalysis } from './analysis-process';
 import {
@@ -30,6 +30,7 @@ export type GenerateDiagramWizardState = {
   };
   connectionDatabases: string[] | null;
   databaseCollections: string[] | null;
+  excludedViewCount: number;
   automaticallyInferRelations: boolean;
 };
 
@@ -123,6 +124,7 @@ export type CollectionsFetchedAction = {
   connectionId: string;
   database: string;
   collections: string[];
+  excludedViews?: string[];
 };
 
 export type CollectionsFetchFailedAction = {
@@ -182,6 +184,7 @@ const INITIAL_STATE: GenerateDiagramWizardState = {
   },
   connectionDatabases: null,
   databaseCollections: null,
+  excludedViewCount: 0,
   automaticallyInferRelations: true,
 };
 
@@ -312,6 +315,7 @@ export const generateDiagramWizardReducer: Reducer<
     return {
       ...state,
       databaseCollections: action.collections,
+      excludedViewCount: action.excludedViews?.length ?? 0,
       // pre-select all collections by default
       formFields: {
         ...state.formFields,
@@ -485,7 +489,7 @@ export function selectConnection(
         services.logger.mongoLogId(1_001_000_348),
         'DataModeling',
         'Failed to select connection',
-        { err }
+        { reason: 'connection', code: getErrorCode(err) }
       );
       dispatch({
         type: GenerateDiagramWizardActionTypes.CONNECTION_FAILED,
@@ -517,7 +521,7 @@ export function selectConnection(
         services.logger.mongoLogId(1_001_000_351),
         'DataModeling',
         'Failed to list databases',
-        { err }
+        { reason: 'databaseList', code: getErrorCode(err) }
       );
       dispatch({
         type: GenerateDiagramWizardActionTypes.DATABASES_FETCH_FAILED,
@@ -583,20 +587,16 @@ export function selectDatabase(
         type: GenerateDiagramWizardActionTypes.COLLECTIONS_FETCHED,
         connectionId: selectedConnection.value,
         database: selectedDatabase.value,
-        collections: db.collections
-          .map((coll) => {
-            return coll.name;
-          })
-          .filter((collName) => {
-            return !toNS(collName).specialish;
-          }),
+        ...getDiagramCollections(
+          db.collections.map((collection) => collection)
+        ),
       });
     } catch (err) {
       services.logger.log.error(
         services.logger.mongoLogId(1_001_000_349),
         'DataModeling',
         'Failed to select database',
-        { err }
+        { reason: 'collectionList', code: getErrorCode(err) }
       );
       dispatch({
         type: GenerateDiagramWizardActionTypes.COLLECTIONS_FETCH_FAILED,

@@ -17,6 +17,9 @@ import {
 import React, { useCallback, useMemo } from 'react';
 import {
   areSamplingOptionsValid,
+  AUTOMATIC_MINIMUM,
+  getAutomaticMaximum,
+  getSamplingMode,
   type SamplingOptions,
 } from '../store/sampling-options';
 
@@ -31,30 +34,32 @@ const sampleSizeContainerStyles = css({
   display: 'flex',
   flexDirection: 'column',
   gap: spacing[100],
+  marginBottom: 0,
 });
 
-const sampleSizeRadioStyles = css({
-  display: 'flex',
-  alignItems: 'center',
-  gap: spacing[100],
+const samplingOptionGapStyles = css({ paddingTop: spacing[400] });
+
+const samplingOptionDetailStyles = css({
+  display: 'grid',
+  gap: spacing[200],
+  marginTop: spacing[200],
+  marginInlineStart: 20 + spacing[200],
 });
 
 const sampleSizeLabelStyles = css({
   display: 'flex',
-  alignItems: 'center',
+  flexWrap: 'wrap',
+  alignItems: 'baseline',
   gap: spacing[200],
 });
 
 const radioGroupStyles = css({
-  flexDirection: 'row',
-  gap: spacing[400],
-  alignItems: 'center',
+  flexDirection: 'column',
+  gap: 0,
   marginTop: spacing[200],
 });
 
-const sampleSizeInputStyles = css({
-  width: 100,
-});
+const sampleSizeInputStyles = css({ width: 80 });
 
 const warningTextStyles = css({
   display: 'flex',
@@ -130,6 +135,7 @@ export const DiagramSettingsContent: React.FunctionComponent<
     (evt: React.ChangeEvent<HTMLInputElement>) => {
       handleSamplingOptionChange({
         allDocuments: evt.target.value === 'allDocuments',
+        automatic: evt.target.value === 'automatic',
       });
     },
     [handleSamplingOptionChange]
@@ -139,11 +145,17 @@ export const DiagramSettingsContent: React.FunctionComponent<
     (evt: React.ChangeEvent<HTMLInputElement>) => {
       handleSamplingOptionChange({
         sampleSize: parseInt(evt.target.value, 10),
+        allDocuments: false,
+        automatic: false,
       });
     },
     [handleSamplingOptionChange]
   );
 
+  const mode = getSamplingMode(samplingOptions);
+  const maximum = getAutomaticMaximum(samplingOptions);
+  const finiteInputValue = (value: number) =>
+    isNaN(value) ? '' : value.toString();
   const areSamplingOptionsInvalid = useMemo(
     () => !areSamplingOptionsValid(samplingOptions),
     [samplingOptions]
@@ -151,9 +163,9 @@ export const DiagramSettingsContent: React.FunctionComponent<
   const isLargeSampleSize = useMemo(
     () =>
       !areSamplingOptionsInvalid &&
-      (samplingOptions.allDocuments ||
-        samplingOptions.sampleSize > LARGE_SAMPLE_SIZE_THRESHOLD),
-    [samplingOptions, areSamplingOptionsInvalid]
+      mode === 'sampleSize' &&
+      samplingOptions.sampleSize > LARGE_SAMPLE_SIZE_THRESHOLD,
+    [mode, samplingOptions.sampleSize, areSamplingOptionsInvalid]
   );
 
   const darkMode = useDarkMode();
@@ -197,65 +209,101 @@ export const DiagramSettingsContent: React.FunctionComponent<
         </strong>
       </div>
       <FormFieldContainer className={sampleSizeContainerStyles}>
-        <Body weight="bold">Document sampling</Body>
-        <div
+        <Body id="sampling-options-label" weight="bold">
+          Document sampling
+        </Body>
+        <Body
           id={samplingOptionsDescriptionId}
           className={cx(infoTextStyles, darkMode && infoTextStylesDark)}
         >
-          By default, diagrams are generated from a small sample per collection.
-          Larger samples improve accuracy but increase analysis time and memory
-          usage, while smaller samples are faster but may miss infrequent fields
-          or relationships.
-        </div>
+          Reads random documents from each collection.
+        </Body>
         <RadioGroup
           className={radioGroupStyles}
           onChange={handleRadioGroupChange}
-          value={samplingOptions.allDocuments ? 'allDocuments' : 'sampleSize'}
+          value={mode}
+          bold={false}
+          role="radiogroup"
+          aria-labelledby="sampling-options-label"
           aria-describedby={samplingOptionsDescriptionId}
         >
-          <Radio value="sampleSize" className={sampleSizeRadioStyles} default>
-            <div className={sampleSizeLabelStyles}>
-              <TextInput
-                id="sample-size-input"
-                data-testid="sample-size-input"
-                aria-label="Sample size"
-                className={sampleSizeInputStyles}
-                type="number"
-                min={1}
-                value={samplingOptions.sampleSize.toString()}
-                onChange={handleSampleSizeInputChange}
-              />
-              <Body>documents per collection.</Body>
+          <Radio value="automatic">Automatic (recommended)</Radio>
+          <div className={samplingOptionDetailStyles}>
+            <Body>Stops when no new fields appear.</Body>
+            {mode === 'automatic' && (
+              <div className={sampleSizeLabelStyles}>
+                <span>At most</span>
+                <TextInput
+                  id="maximum-sample-size-input"
+                  aria-label="Maximum documents per collection"
+                  type="number"
+                  min={AUTOMATIC_MINIMUM}
+                  sizeVariant="small"
+                  className={sampleSizeInputStyles}
+                  value={finiteInputValue(maximum)}
+                  onChange={(evt) =>
+                    handleSamplingOptionChange({
+                      maximumSampleSize: evt.target.valueAsNumber,
+                    })
+                  }
+                />
+                <span>documents per collection</span>
+              </div>
+            )}
+          </div>
+          <Radio value="sampleSize" className={samplingOptionGapStyles}>
+            Fixed number
+          </Radio>
+          {mode === 'sampleSize' && (
+            <div className={samplingOptionDetailStyles}>
+              <div className={sampleSizeLabelStyles}>
+                <TextInput
+                  id="sample-size-input"
+                  data-testid="sample-size-input"
+                  aria-label="Sample size"
+                  className={sampleSizeInputStyles}
+                  sizeVariant="small"
+                  type="number"
+                  min={1}
+                  value={finiteInputValue(samplingOptions.sampleSize)}
+                  onChange={handleSampleSizeInputChange}
+                />
+                <span>documents per collection</span>
+              </div>
             </div>
+          )}
+          <Radio value="allDocuments" className={samplingOptionGapStyles}>
+            All documents
           </Radio>
-          <Radio value="allDocuments">
-            <Body>All documents</Body>
-          </Radio>
+          <div className={samplingOptionDetailStyles}>
+            <Body>Can take long and puts load on the server.</Body>
+          </div>
         </RadioGroup>
-        <div className={warningTextContainerStyles}>
-          {areSamplingOptionsInvalid && (
-            <div className={errorTextStyles} data-testid="sample-size-warning">
-              <Icon glyph="Warning" size="large" />
-              <span>Invalid input</span>
-            </div>
-          )}
-          {isLargeSampleSize && (
-            <div
-              className={warningTextStyles}
-              data-testid="sample-size-warning"
-            >
-              <Icon
-                glyph="Warning"
-                size="large"
-                className={warningIconStyles}
-              />
-              <span>
-                <strong>Warning:</strong> Consider your dataset size and the
-                available resources on your device or browser.
-              </span>
-            </div>
-          )}
-        </div>
+        {areSamplingOptionsInvalid && (
+          <div
+            className={cx(warningTextContainerStyles, errorTextStyles)}
+            data-testid="sample-size-warning"
+          >
+            <Icon glyph="Warning" size="large" />
+            <span>
+              {mode === 'automatic'
+                ? 'Enter a maximum of at least 300 documents.'
+                : 'Invalid input'}
+            </span>
+          </div>
+        )}
+        {isLargeSampleSize && (
+          <div
+            className={cx(warningTextContainerStyles, warningTextStyles)}
+            data-testid="sample-size-warning"
+          >
+            <Icon glyph="Warning" size="large" className={warningIconStyles} />
+            <span>
+              <strong>Warning:</strong> Consider your dataset size and the
+              available resources on your device or browser.
+            </span>
+          </div>
+        )}
       </FormFieldContainer>
     </>
   );

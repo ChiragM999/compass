@@ -6,6 +6,7 @@ import {
   showConfirmation,
   showPrompt,
 } from '@mongodb-js/compass-components';
+import type { DataModelStorageService } from '../provider';
 import {
   type DataModelCollection,
   type EditAction,
@@ -29,6 +30,12 @@ import {
   extractFieldsFromFieldData,
   getNewUnusedFieldName,
 } from '../utils/schema';
+import {
+  type DiagramView,
+  followCollection,
+  LARGE_DIAGRAM_LIMIT,
+  reconcileTrail,
+} from '../utils/diagram-navigation';
 import type { DataModelingState, DataModelingThunkAction } from './reducer';
 import { AnalysisProcessActionTypes } from './analysis-process';
 import { applyEdit as _applyEdit } from './apply-edit';
@@ -58,10 +65,14 @@ export type DiagramState =
       };
       selectedItems: SelectedItems | null;
       draftCollection?: string;
+      navigation?: DiagramNavigation;
     })
   | null; // null when no diagram is currently open
 
+type DiagramNavigation = { view: DiagramView; trail: string[] };
+
 export const DiagramActionTypes = {
+  NAVIGATION_CHANGED: 'data-modeling/diagram/NAVIGATION_CHANGED',
   OPEN_DIAGRAM: 'data-modeling/diagram/OPEN_DIAGRAM',
   RENAME_DIAGRAM: 'data-modeling/diagram/RENAME_DIAGRAM',
   DELETE_DIAGRAM: 'data-modeling/diagram/DELETE_DIAGRAM',
@@ -70,6 +81,7 @@ export const DiagramActionTypes = {
   UNDO_EDIT: 'data-modeling/diagram/UNDO_EDIT',
   REDO_EDIT: 'data-modeling/diagram/REDO_EDIT',
   REVERT_FAILED_EDIT: 'data-modeling/diagram/REVERT_FAILED_EDIT',
+  SAVE_FINISHED: 'data-modeling/diagram/SAVE_FINISHED',
   COLLECTION_SELECTED: 'data-modeling/diagram/COLLECTION_SELECTED',
   RELATIONSHIP_SELECTED: 'data-modeling/diagram/RELATIONSHIP_SELECTED',
   FIELD_SELECTED: 'data-modeling/diagram/FIELD_SELECTED',
@@ -110,6 +122,13 @@ export type RedoEditAction = {
   type: typeof DiagramActionTypes.REDO_EDIT;
 };
 
+export type SaveFinishedAction = {
+  type: typeof DiagramActionTypes.SAVE_FINISHED;
+  id: string;
+  saved: boolean;
+  time: number;
+};
+
 export type CollectionSelectedAction = {
   type: typeof DiagramActionTypes.COLLECTION_SELECTED;
   namespace: string;
@@ -130,7 +149,23 @@ export type DiagramBackgroundSelectedAction = {
   type: typeof DiagramActionTypes.DIAGRAM_BACKGROUND_SELECTED;
 };
 
+type NavigationChangedAction = {
+  type: typeof DiagramActionTypes.NAVIGATION_CHANGED;
+  navigation: DiagramNavigation | undefined;
+};
+
+export function setDiagramNavigation(
+  view: DiagramView | undefined,
+  trail: string[] = []
+): NavigationChangedAction {
+  return {
+    type: DiagramActionTypes.NAVIGATION_CHANGED,
+    navigation: view ? { view, trail } : undefined,
+  };
+}
+
 export type DiagramActions =
+  | NavigationChangedAction
   | OpenDiagramAction
   | RenameDiagramAction
   | DeleteDiagramAction
@@ -138,10 +173,28 @@ export type DiagramActions =
   | RevertFailedEditAction
   | UndoEditAction
   | RedoEditAction
+  | SaveFinishedAction
   | CollectionSelectedAction
   | RelationSelectedAction
   | FieldSelectedAction
   | DiagramBackgroundSelectedAction;
+
+// The id of the open diagram when its last save failed
+export const failedSaveReducer: Reducer<string | null> = (
+  state = null,
+  action
+) => {
+  if (isAction(action, DiagramActionTypes.SAVE_FINISHED))
+    return action.saved ? null : action.id;
+  if (isAction(action, DiagramActionTypes.OPEN_DIAGRAM)) return null;
+  return state;
+};
+
+export const selectIsSaveFailed = ({
+  diagram,
+  failedSave,
+}: Pick<DataModelingState, 'diagram' | 'failedSave'>): boolean =>
+  !!diagram && failedSave === diagram.id;
 
 const INITIAL_STATE: DiagramState = null;
 
@@ -205,7 +258,22 @@ export const diagramReducer: Reducer<DiagramState> = (
     return state;
   }
 
-  if (isAction(action, DiagramActionTypes.RENAME_DIAGRAM)) {
+  if (isAction(action, DiagramActionTypes.NAVIGATION_CHANGED)) {
+    const { navigation } = action;
+    return {
+      ...state,
+      navigation,
+      selectedItems:
+        !navigation || navigation.view === 'Full map'
+          ? null
+          : selectionForNavigation(state.selectedItems, navigation),
+    };
+  }
+
+  if (
+    isAction(action, DiagramActionTypes.RENAME_DIAGRAM) &&
+    state.id === action.id
+  ) {
     return {
       ...state,
       name: action.name,
@@ -216,7 +284,8 @@ export const diagramReducer: Reducer<DiagramState> = (
   if (
     isAction(action, DiagramActionTypes.APPLY_EDIT) &&
     state.draftCollection &&
-    action.edit.type === 'RenameCollection'
+    action.edit.type === 'RenameCollection' &&
+    state.draftCollection === action.edit.fromNS
   ) {
     return {
       ...state,
@@ -231,6 +300,7 @@ export const diagramReducer: Reducer<DiagramState> = (
         id: action.edit.toNS,
       },
       draftCollection: undefined,
+      ...navigationAfterEdit(state, action.edit),
     };
   }
   if (isAction(action, DiagramActionTypes.APPLY_EDIT)) {
@@ -248,6 +318,7 @@ export const diagramReducer: Reducer<DiagramState> = (
       ),
       draftCollection:
         action.edit.type === 'AddCollection' ? action.edit.ns : undefined,
+      ...navigationAfterEdit(state, action.edit),
     };
   }
   if (
@@ -269,6 +340,8 @@ export const diagramReducer: Reducer<DiagramState> = (
         next,
       },
       updatedAt: new Date().toISOString(),
+      draftCollection: undefined,
+      ...navigationAfterEdit(state, state.edits.current.at(-1), newCurrent),
     };
   }
   if (isAction(action, DiagramActionTypes.REDO_EDIT)) {
@@ -284,6 +357,7 @@ export const diagramReducer: Reducer<DiagramState> = (
         next: [...state.edits.next],
       },
       updatedAt: new Date().toISOString(),
+      ...navigationAfterEdit(state, newCurrent.at(-1)),
     };
   }
   if (isAction(action, DiagramActionTypes.COLLECTION_SELECTED)) {
@@ -320,6 +394,101 @@ export const diagramReducer: Reducer<DiagramState> = (
   return state;
 };
 
+function navigationAfterEdit(
+  state: NonNullable<DiagramState>,
+  edit?: Edit,
+  undoTo?: NonNullable<DiagramState>['edits']['current']
+): Partial<Pick<NonNullable<DiagramState>, 'navigation' | 'selectedItems'>> {
+  const navigation = state.navigation;
+  if (!navigation) {
+    if (
+      !undoTo &&
+      edit?.type === 'AddCollection' &&
+      selectCurrentModel(state.edits.current).collections.length >=
+        LARGE_DIAGRAM_LIMIT
+    ) {
+      return {
+        navigation: { view: 'Follow links', trail: [edit.ns] },
+        selectedItems: { type: 'collection', id: edit.ns },
+      };
+    }
+    return {};
+  }
+
+  let { trail } = navigation;
+  let { selectedItems } = state;
+  switch (edit?.type) {
+    case 'RenameCollection': {
+      const [from, to] = undoTo
+        ? [edit.toNS, edit.fromNS]
+        : [edit.fromNS, edit.toNS];
+      trail = trail.map((ns) => (ns === from ? to : ns));
+      if (selectedItems?.type === 'collection' && selectedItems.id === from) {
+        selectedItems = { type: 'collection', id: to };
+      }
+      break;
+    }
+    case 'AddCollection':
+      if (
+        undoTo &&
+        selectCurrentModel(undoTo).collections.length <= LARGE_DIAGRAM_LIMIT
+      ) {
+        return { navigation: undefined, selectedItems: null };
+      }
+      trail = undoTo
+        ? trail.filter((ns) => ns !== edit.ns)
+        : followCollection(trail, edit.ns);
+      break;
+    case 'RemoveCollection':
+      if (!undoTo) {
+        const model = selectCurrentModel(state.edits.current);
+        if (
+          model.collections.length === LARGE_DIAGRAM_LIMIT + 1 &&
+          model.collections.some(({ ns }) => ns === edit.ns)
+        ) {
+          return { navigation: undefined, selectedItems: null };
+        }
+        trail = trail.filter((ns) => ns !== edit.ns);
+      }
+      break;
+    case 'SetModel': {
+      const model = undoTo ? selectCurrentModel(undoTo) : edit.model;
+      if (model.collections.length <= LARGE_DIAGRAM_LIMIT) {
+        return { navigation: undefined, selectedItems: null };
+      }
+      trail = reconcileTrail(
+        trail,
+        new Set(model.collections.map(({ ns }) => ns))
+      );
+      break;
+    }
+    default:
+      return {};
+  }
+  const next = { ...navigation, trail };
+  selectedItems = selectionForNavigation(selectedItems, next);
+  return {
+    navigation: next,
+    ...((next.view === 'Follow links' ||
+      selectedItems !== state.selectedItems) && { selectedItems }),
+  };
+}
+
+function selectionForNavigation(
+  selection: SelectedItems | null,
+  navigation: DiagramNavigation
+): SelectedItems | null {
+  if (navigation.view !== 'Follow links') return selection;
+  const current = navigation.trail.at(-1);
+  if (!current) return null;
+  if (
+    (selection?.type === 'collection' && selection.id === current) ||
+    (selection?.type === 'field' && selection.namespace === current)
+  )
+    return selection;
+  return { type: 'collection', id: current };
+}
+
 /**
  * When the collection is created, it gets a draft name
  * If the user renames it, we update the addCollection edit
@@ -339,22 +508,14 @@ const getEditsAfterDraftCollectionNamed = (
   }
 
   const { current } = edits;
-  const originalEditIndex = current.findIndex(
+  const originalEditIndex = current.findLastIndex(
     (edit) => edit.type === 'AddCollection' && edit.ns === draftNamespace
   );
-  const newEdit = {
-    ...current[originalEditIndex],
-    ns: newNamespace,
-  };
-  return {
-    prev: edits.prev,
-    current: [
-      ...current.slice(0, originalEditIndex),
-      newEdit,
-      ...current.slice(originalEditIndex + 1),
-    ] as [Edit, ...Edit[]],
-    next: [],
-  };
+  const original = current[originalEditIndex];
+  if (original?.type !== 'AddCollection') return edits;
+  const updated: [Edit, ...Edit[]] = [...current];
+  updated[originalEditIndex] = { ...original, ns: newNamespace };
+  return { prev: edits.prev, current: updated, next: [] };
 };
 
 /**
@@ -494,16 +655,16 @@ export function createNewRelationship({
 }
 
 export function undoEdit(): DataModelingThunkAction<void, UndoEditAction> {
-  return (dispatch, getState, { dataModelStorage }) => {
+  return (dispatch) => {
     dispatch({ type: DiagramActionTypes.UNDO_EDIT });
-    void dataModelStorage.save(getCurrentDiagramFromState(getState()));
+    void dispatch(saveOpenDiagram());
   };
 }
 
 export function redoEdit(): DataModelingThunkAction<void, RedoEditAction> {
-  return (dispatch, getState, { dataModelStorage }) => {
+  return (dispatch) => {
     dispatch({ type: DiagramActionTypes.REDO_EDIT });
-    void dataModelStorage.save(getCurrentDiagramFromState(getState()));
+    void dispatch(saveOpenDiagram());
   };
 }
 
@@ -636,13 +797,102 @@ function handleError(
   });
 }
 
+const pendingWrites = new Map<string, Promise<boolean>>();
+const deletedDiagrams = new Set<string>();
+
+function queueDiagramWrite(
+  id: string,
+  write: () => Promise<boolean>
+): Promise<boolean> {
+  const previous = pendingWrites.get(id);
+  const pending = previous ? previous.then(write, write) : write();
+  pendingWrites.set(id, pending);
+  const cleanup = () => {
+    if (pendingWrites.get(id) === pending) pendingWrites.delete(id);
+  };
+  void pending.then(cleanup, cleanup);
+  return pending;
+}
+
+export function saveDiagram(
+  storage: DataModelStorageService,
+  diagram: MongoDBDataModelDescription,
+  canWrite: () => boolean = () => true
+): Promise<boolean> {
+  if (deletedDiagrams.has(diagram.id)) return Promise.resolve(false);
+  return queueDiagramWrite(diagram.id, () =>
+    canWrite() ? storage.save(diagram) : Promise.resolve(false)
+  );
+}
+
+/**
+ * The only way the open diagram is saved, so that "Save failed" always follows
+ * the newest result
+ */
+export function saveOpenDiagram(
+  canWrite?: () => boolean
+): DataModelingThunkAction<Promise<boolean>, SaveFinishedAction> {
+  return async (dispatch, getState, { dataModelStorage }) => {
+    const diagram = getCurrentDiagramFromState(getState());
+    let saved = false;
+    try {
+      saved = await saveDiagram(dataModelStorage, diagram, canWrite);
+    } catch {
+      // The storage logs the reason
+    }
+    if (getState().diagram?.id === diagram.id) {
+      dispatch({
+        type: DiagramActionTypes.SAVE_FINISHED,
+        id: diagram.id,
+        saved,
+        time: Date.now(),
+      });
+    }
+    return saved;
+  };
+}
+
+export async function deleteSavedDiagram(
+  storage: DataModelStorageService,
+  id: string
+) {
+  if (deletedDiagrams.has(id)) return false;
+  deletedDiagrams.add(id);
+  let deleted = false;
+  try {
+    deleted = await queueDiagramWrite(id, () => storage.delete(id));
+    return deleted;
+  } finally {
+    if (!deleted) deletedDiagrams.delete(id);
+  }
+}
+
+export function renameSavedDiagram(
+  storage: DataModelStorageService,
+  id: string,
+  name: string
+) {
+  if (deletedDiagrams.has(id)) return Promise.resolve(false);
+  return queueDiagramWrite(id, async () => {
+    const diagram = await storage.load(id);
+    return diagram
+      ? await storage.save({
+          ...diagram,
+          name,
+          updatedAt: new Date().toISOString(),
+        })
+      : false;
+  });
+}
+
 /**
  * Not intended to be called directly, only exported for testing.
  */
 export function applyEdit(
-  rawEdit: EditAction
+  rawEdit: EditAction,
+  save = true
 ): DataModelingThunkAction<boolean, ApplyEditAction | RevertFailedEditAction> {
-  return (dispatch, getState, { dataModelStorage, openToast }) => {
+  return (dispatch, getState, { openToast }) => {
     const edit = {
       ...rawEdit,
       id: new UUID().toString(),
@@ -651,7 +901,7 @@ export function applyEdit(
     const { result, errors } = validateEdit(edit);
     let isValid = result;
     if (!result) {
-      handleError(openToast, 'Could not apply changes', errors);
+      if (save) handleError(openToast, 'Could not apply changes', errors);
       return isValid;
     }
     dispatch({
@@ -663,15 +913,17 @@ export function applyEdit(
     try {
       selectCurrentModelFromState(getState());
     } catch (e) {
-      handleError(openToast, 'Could not apply changes', [
-        'Something went wrong when applying the changes.',
-        (e as Error).message,
-      ]);
+      if (save) {
+        handleError(openToast, 'Could not apply changes', [
+          'Something went wrong when applying the changes.',
+          (e as Error).message,
+        ]);
+      }
       dispatch({ type: DiagramActionTypes.REVERT_FAILED_EDIT });
       isValid = false;
     }
 
-    void dataModelStorage.save(getCurrentDiagramFromState(getState()));
+    if (save) void dispatch(saveOpenDiagram());
     return isValid;
   };
 }
@@ -694,7 +946,7 @@ export function deleteDiagram(
     if (!confirmed) {
       return;
     }
-    void dataModelStorage.delete(id);
+    await deleteSavedDiagram(dataModelStorage, id);
     dispatch({ type: DiagramActionTypes.DELETE_DIAGRAM, id });
   };
 }
@@ -724,7 +976,7 @@ export function showDiagramRenameModal(
         return;
       }
       dispatch({ type: DiagramActionTypes.RENAME_DIAGRAM, id, name: newName });
-      void dataModelStorage.save({ ...diagram, name: newName });
+      await renameSavedDiagram(dataModelStorage, id, newName);
     } catch {
       // TODO log
     }
@@ -753,7 +1005,7 @@ export function openDiagramFromFile(
       };
       dispatch(openDiagram(diagram));
       track('Data Modeling Diagram Imported', {});
-      void dataModelStorage.save(diagram);
+      void dispatch(saveOpenDiagram());
     } catch (error) {
       handleError(openToast, 'Error opening diagram', [
         (error as Error).message,
@@ -984,13 +1236,13 @@ export function addCollection(
 
 export function applySetModelEdit(
   model: Extract<Edit, { type: 'SetModel' }>['model']
-): DataModelingThunkAction<void, ApplyEditAction> {
+): DataModelingThunkAction<boolean, ApplyEditAction | RevertFailedEditAction> {
   const edit: Omit<Extract<Edit, { type: 'SetModel' }>, 'id' | 'timestamp'> = {
     type: 'SetModel',
     model,
   };
 
-  return applyEdit(edit);
+  return applyEdit(edit, false);
 }
 
 /**

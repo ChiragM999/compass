@@ -22,18 +22,17 @@ export const stepReducer: Reducer<StepState> = (
   ) {
     return 'ANALYZING';
   }
-  if (isAction(action, AnalysisProcessActionTypes.ANALYSIS_FAILED)) {
-    return 'ANALYSIS_FAILED';
-  }
-  if (isAction(action, AnalysisProcessActionTypes.ANALYSIS_CANCELED)) {
-    return 'ANALYSIS_CANCELED';
+  if (isAction(action, AnalysisProcessActionTypes.ANALYSIS_UPDATED)) {
+    if (action.log.outcome === 'running') return state;
+    if (action.log.mode === 'add' || action.log.outcome === 'finished')
+      return 'EDITING';
+    return action.log.outcome === 'canceled'
+      ? 'ANALYSIS_CANCELED'
+      : 'ANALYSIS_FAILED';
   }
   if (
     isAction(action, AnalysisProcessActionTypes.ANALYSIS_FINISHED) ||
-    isAction(action, DiagramActionTypes.OPEN_DIAGRAM) ||
-    isAction(action, AnalysisProcessActionTypes.REDO_ANALYSIS_FINISHED) ||
-    isAction(action, AnalysisProcessActionTypes.REDO_ANALYSIS_FAILED) ||
-    isAction(action, AnalysisProcessActionTypes.REDO_ANALYSIS_CANCELED)
+    isAction(action, DiagramActionTypes.OPEN_DIAGRAM)
   ) {
     return 'EDITING';
   }

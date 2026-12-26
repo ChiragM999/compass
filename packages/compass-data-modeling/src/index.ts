@@ -6,6 +6,7 @@ import { telemetryLocator } from '@mongodb-js/compass-telemetry/provider';
 import { createLoggerLocator } from '@mongodb-js/compass-logging/provider';
 import type { WorkspacePlugin } from '@mongodb-js/workspace-info';
 import { mongoDBInstancesManagerLocator } from '@mongodb-js/compass-app-stores/provider';
+import { workspacesServiceLocator } from '@mongodb-js/compass-workspaces/provider';
 import DataModelingComponent from './components/data-modeling';
 import { dataModelStorageServiceLocator } from './provider';
 import { activateDataModelingStore } from './store';
@@ -26,6 +27,7 @@ const CompassDataModelingPluginProvider = registerCompassPlugin(
     dataModelStorage: dataModelStorageServiceLocator,
     track: telemetryLocator,
     logger: createLoggerLocator('COMPASS-DATA-MODELING'),
+    workspaces: workspacesServiceLocator,
   }
 );
 

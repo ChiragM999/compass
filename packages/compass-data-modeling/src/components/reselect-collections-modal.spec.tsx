@@ -36,10 +36,17 @@ const MOCK_DATABASES = [
   {
     _id: 'flights',
     name: 'flights',
-    collections: MOCK_COLLECTIONS.map((name) => ({
-      _id: `flights.${name}`,
-      name: `flights.${name}`,
-    })),
+    collections: [
+      ...MOCK_COLLECTIONS.map((name) => ({
+        _id: `flights.${name}`,
+        name: `flights.${name}`,
+      })),
+      {
+        _id: 'flights.airlineSummary',
+        name: 'flights.airlineSummary',
+        type: 'view',
+      },
+    ],
   },
   { _id: 'test', name: 'test', collections: [] },
 ];
@@ -213,6 +220,16 @@ describe('ReselectCollectionsModal', function () {
         expect(checkboxInput.ariaDisabled).to.equal('true');
       }
     });
+    it('shows the omitted-view count and keeps views out of the selection', async function () {
+      const { store, connectionsStore } = renderReselectCollectionsModal({});
+      await connectionsStore.actions.connect(MOCK_CONNECTIONS[1]);
+      await store.dispatch(reselectCollections());
+
+      expect(screen.queryByRole('checkbox', { name: 'airlineSummary' })).not.to
+        .exist;
+      expect(screen.getByText('1 view is not included')).to.be.visible;
+    });
+
     it('shows already new collections as selectable', async function () {
       const { store, connectionsStore } = renderReselectCollectionsModal({});
       await connectionsStore.actions.connect(MOCK_CONNECTIONS[1]);
@@ -326,36 +343,46 @@ describe('ReselectCollectionsModal', function () {
       await screen.findByText('Diagram settings');
     }
 
-    it('shows sample size input with default value of 100', async function () {
+    it('defaults to Automatic with a 500-document maximum', async function () {
       const { store, connectionsStore } = renderReselectCollectionsModal({});
       await navigateToDiagramSettingsStep(store, connectionsStore);
 
-      const sampleSizeInput = await screen.findByRole('spinbutton', {
-        name: 'Sample size',
-      });
-      expect(sampleSizeInput).to.have.value('100');
+      expect(
+        screen.getByRole('radio', { name: 'Automatic (recommended)' })
+      ).to.have.property('checked', true);
+      expect(
+        screen.getByRole('spinbutton', {
+          name: 'Maximum documents per collection',
+        })
+      ).to.have.value('500');
     });
 
     it('allows user to change sample size', async function () {
       const { store, connectionsStore } = renderReselectCollectionsModal({});
       await navigateToDiagramSettingsStep(store, connectionsStore);
 
+      userEvent.click(screen.getByRole('radio', { name: 'Fixed number' }));
       const sampleSizeInput = await screen.findByRole('spinbutton', {
         name: 'Sample size',
       });
 
-      // The TextInput is nested inside a Radio component's Label, which
-      // intercepts click events from userEvent. We use type() with skipClick
-      // and manually position the cursor to type over the existing value.
-      sampleSizeInput.focus();
-      // Move cursor to end and delete existing content
-      userEvent.type(sampleSizeInput, '{backspace}{backspace}{backspace}50', {
-        skipClick: true,
-      });
+      userEvent.clear(sampleSizeInput);
+      userEvent.type(sampleSizeInput, '50');
 
       await waitFor(() => {
         expect(sampleSizeInput).to.have.value('50');
       });
+
+      userEvent.click(
+        screen.getByRole('radio', { name: 'Automatic (recommended)' })
+      );
+      expect(screen.queryByRole('spinbutton', { name: 'Sample size' })).not.to
+        .exist;
+      expect(
+        screen.getByRole('spinbutton', {
+          name: 'Maximum documents per collection',
+        })
+      ).to.have.value('500');
     });
 
     it('navigates back to SELECT_COLLECTIONS when Back is clicked', async function () {

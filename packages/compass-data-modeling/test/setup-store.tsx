@@ -5,7 +5,10 @@ import { createActivateHelpers } from '@mongodb-js/compass-app-registry';
 import { createNoopTrack } from '@mongodb-js/compass-telemetry/provider';
 import { createNoopLogger } from '@mongodb-js/compass-logging/provider';
 import { TestMongoDBInstanceManager } from '@mongodb-js/compass-app-stores/provider';
-import type { ConnectionInfo } from '@mongodb-js/compass-connections/provider';
+import type {
+  ConnectionInfo,
+  DataService,
+} from '@mongodb-js/compass-connections/provider';
 import { Provider } from 'react-redux';
 import { openToast as _openToast } from '@mongodb-js/compass-components';
 import { activateDataModelingStore } from '../src/store';
@@ -138,7 +141,11 @@ export const testConnections = [
 export const setupStore = (
   services: Partial<DataModelingStoreServices> = {},
   connections: ConnectionInfoWithMockData[] = testConnections,
-  openToast: typeof _openToast = _openToast
+  openToast: typeof _openToast = _openToast,
+  analysis?: Pick<DataService, 'sample' | 'isConnected'> &
+    Partial<
+      Pick<DataService, 'estimatedCount' | 'sampleCursor' | 'find' | 'indexes'>
+    >
 ) => {
   return activateDataModelingStore(
     {
@@ -174,6 +181,7 @@ export const setupStore = (
                 conn.databases.find((x) => x._id === database)?.collections
               );
             },
+            isConnected: () => true,
             sample: () => {
               return new Promise((resolve) =>
                 setTimeout(
@@ -187,12 +195,14 @@ export const setupStore = (
                 )
               );
             },
+            ...analysis,
           };
         },
       } as any,
       preferences: {} as any,
       instanceManager: new TestMongoDBInstanceManager(),
       dataModelStorage: inMemoryStorage,
+      workspaces: {},
       ...services,
     },
     createActivateHelpers()

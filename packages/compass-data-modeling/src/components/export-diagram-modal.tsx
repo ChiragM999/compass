@@ -15,8 +15,11 @@ import {
   SpinLoader,
   PngIcon,
   useDiagram,
+  useDarkMode,
 } from '@mongodb-js/compass-components';
 import { connect } from 'react-redux';
+import type { CurrentDiagramPngView } from '../services/export-current-diagram-view';
+import { LARGE_DIAGRAM_LIMIT } from '../utils/diagram-navigation';
 import type { ExportDiagramFormat } from '../store/export-diagram';
 import {
   closeExportModal,
@@ -53,7 +56,13 @@ type ExportDiagramModalProps = {
   isModalOpen: boolean;
   isExporting: boolean;
   exportFormat?: ExportDiagramFormat;
-  onExportDiagram: (diagramInstance: DiagramInstance) => void;
+  collectionCount: number;
+  getPngView: (diagram: DiagramInstance) => CurrentDiagramPngView | undefined;
+  onExportDiagram: (
+    diagramInstance: DiagramInstance,
+    getPngView: () => CurrentDiagramPngView | undefined,
+    dark: boolean
+  ) => void;
   onSelectFormat: (format: ExportDiagramFormat) => void;
   onCloseClick: () => void;
 };
@@ -62,11 +71,14 @@ const ExportDiagramModal = ({
   isModalOpen,
   isExporting,
   exportFormat,
+  collectionCount,
+  getPngView,
   onExportDiagram,
   onSelectFormat,
   onCloseClick,
 }: ExportDiagramModalProps) => {
   const diagram = useDiagram();
+  const dark = useDarkMode();
 
   return (
     <Modal
@@ -100,7 +112,11 @@ const ExportDiagramModal = ({
                 aria-label="PNG"
                 onClick={() => onSelectFormat('png')}
                 size="small"
-                description="Shareable image for documentation or presentations."
+                description={
+                  collectionCount > LARGE_DIAGRAM_LIMIT
+                    ? `Saves the current view. All ${collectionCount} collections do not fit in one picture.`
+                    : 'Shareable image for documentation or presentations.'
+                }
               >
                 PNG
               </Radio>
@@ -131,7 +147,9 @@ const ExportDiagramModal = ({
         </Button>
         <Button
           variant="primary"
-          onClick={() => onExportDiagram(diagram)}
+          onClick={() =>
+            onExportDiagram(diagram, () => getPngView(diagram), !!dark)
+          }
           data-testid="export-button"
           disabled={!exportFormat}
           loadingIndicator={<SpinLoader />}

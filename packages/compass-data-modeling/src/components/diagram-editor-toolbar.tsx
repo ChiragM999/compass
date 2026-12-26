@@ -16,6 +16,8 @@ import {
   useHotkeys,
   Menu,
   MenuItem,
+  SegmentedControl,
+  SegmentedControlOption,
 } from '@mongodb-js/compass-components';
 import {
   useIsActiveWorkspaceTab,
@@ -27,6 +29,7 @@ import { redoEdit, undoEdit } from '../store/diagram';
 import type { DataModelingState } from '../store/reducer';
 import { dualSourceHandlerDebounce } from '../utils/utils';
 import { reselectCollections } from '../store/reselect-collections-wizard';
+import { DIAGRAM_VIEWS, type DiagramView } from '../utils/diagram-navigation';
 import AddCollection from './icons/add-collection';
 
 const breadcrumbsStyles = css({
@@ -58,8 +61,30 @@ const toolbarGroupStyles = css({
   display: 'flex',
 });
 
+const toolbarWithViewsStyles = css({
+  flexWrap: 'wrap',
+  gap: spacing[100],
+});
+
+const viewOptionStyles = css({ textTransform: 'none' });
+
+const quietButtonStyles = css({
+  background: 'transparent',
+  borderColor: 'transparent',
+  boxShadow: 'none',
+});
+
+const toolbarEndGroupStyles = css({
+  alignItems: 'center',
+  gap: spacing[200],
+});
+
 export const DiagramEditorToolbar: React.FunctionComponent<{
   step: DataModelingState['step'];
+  onShowAnalysisLog?: () => void;
+  view?: DiagramView;
+  viewContentId?: string;
+  onViewChange?: (view: DiagramView) => void;
   diagramName?: string;
   hasUndo: boolean;
   hasRedo: boolean;
@@ -73,6 +98,10 @@ export const DiagramEditorToolbar: React.FunctionComponent<{
   onAddCollectionsFromDatabaseClick: () => void;
 }> = ({
   step,
+  onShowAnalysisLog,
+  view,
+  viewContentId,
+  onViewChange,
   diagramName,
   hasUndo,
   onUndoClick,
@@ -140,9 +169,36 @@ export const DiagramEditorToolbar: React.FunctionComponent<{
     <div>
       <Breadcrumbs className={breadcrumbsStyles} items={breadcrumbItems} />
       <div
-        className={cx(editorToolbarStyles, darkmode && editorToolbarDarkStyles)}
+        className={cx(
+          editorToolbarStyles,
+          darkmode && editorToolbarDarkStyles,
+          view && toolbarWithViewsStyles
+        )}
         data-testid="diagram-editor-toolbar"
       >
+        {view && (
+          <SegmentedControl
+            size="small"
+            name="Diagram view"
+            aria-controls={viewContentId}
+            value={view}
+            onChange={(value) => {
+              const next = DIAGRAM_VIEWS.find((name) => name === value);
+              if (next) onViewChange?.(next);
+            }}
+          >
+            {DIAGRAM_VIEWS.map((name) => (
+              <SegmentedControlOption
+                className={viewOptionStyles}
+                key={name}
+                value={name}
+                data-testid={`diagram-view-option-${name.toLowerCase().replace(' ', '-')}`}
+              >
+                {name}
+              </SegmentedControlOption>
+            ))}
+          </SegmentedControl>
+        )}
         <div className={toolbarGroupStyles}>
           <Tooltip
             trigger={
@@ -228,16 +284,39 @@ export const DiagramEditorToolbar: React.FunctionComponent<{
             Add a relationship by dragging from one collection to another
           </Tooltip>
         </div>
-        <div className={toolbarGroupStyles}>
-          <Tooltip
-            trigger={
-              <Button size="xsmall" aria-label="Export" onClick={onExportClick}>
-                <Icon glyph="Export"></Icon>
-              </Button>
-            }
-          >
-            Export data model
-          </Tooltip>
+        <div className={cx(toolbarGroupStyles, toolbarEndGroupStyles)}>
+          {onShowAnalysisLog && (
+            <Button
+              size="small"
+              className={view && quietButtonStyles}
+              onClick={onShowAnalysisLog}
+            >
+              Analysis log
+            </Button>
+          )}
+          {view ? (
+            <Button
+              size="small"
+              className={quietButtonStyles}
+              onClick={onExportClick}
+            >
+              Export
+            </Button>
+          ) : (
+            <Tooltip
+              trigger={
+                <Button
+                  size="small"
+                  aria-label="Export"
+                  onClick={onExportClick}
+                >
+                  <Icon glyph="Export"></Icon>
+                </Button>
+              }
+            >
+              Export data model
+            </Tooltip>
+          )}
         </div>
       </div>
     </div>

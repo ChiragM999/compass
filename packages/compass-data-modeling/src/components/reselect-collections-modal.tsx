@@ -28,6 +28,7 @@ const SelectCollectionsStep = connect(
   (state: DataModelingState) => {
     const {
       databaseCollections,
+      excludedViews,
       selectedCollections,
       error,
       automaticallyInferRelations,
@@ -36,6 +37,7 @@ const SelectCollectionsStep = connect(
     } = state.reselectCollections;
     return {
       collections: databaseCollections,
+      excludedViewCount: excludedViews.length,
       selectedCollections: [...newSelectedCollections, ...selectedCollections],
       disabledCollections: selectedCollections,
       automaticallyInferRelationships: automaticallyInferRelations,

@@ -1,5 +1,5 @@
 import type { DataService } from '@mongodb-js/compass-connections/provider';
-import type { ObjectId, Document } from 'bson';
+import { Binary, BSONValue, EJSON, type Document } from 'bson';
 import { chunk, isEqual } from 'lodash';
 import type { MongoDBJSONSchema } from '@mongodb-js/mongodb-schema';
 import type { Relationship } from '../services/data-model-storage';
@@ -97,15 +97,20 @@ export function getValuesFromPath(doc: Document, path: string[]): Document[] {
   return getValuesFromPath(slice, restPath);
 }
 
-// Checks the BSON tag rather than the class, so values created by another copy of
-// the bson package still take the batched lookup instead of one count per path.
-function isObjectId(value: unknown): value is ObjectId {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    '_bsontype' in value &&
-    value._bsontype === 'ObjectId'
-  );
+// Equal for values that MongoDB finds equal as an _id, also when one of them was
+// turned into a JavaScript number
+function getLookupKey(value: unknown): string {
+  if (typeof value === 'string') return `string ${value}`;
+  const type =
+    typeof value === 'object' && value !== null && '_bsontype' in value
+      ? String(value._bsontype)
+      : typeof value;
+  if (type === 'ObjectId') return String(value);
+  // Numbers above 2^53 stay a Long and would lose digits as a number
+  if (type === 'Long') return `number ${String(value)}`;
+  return ['number', 'Int32', 'Double'].includes(type)
+    ? `number ${Number(String(value))}`
+    : EJSON.stringify(value, { relaxed: false });
 }
 
 /**
@@ -138,35 +143,211 @@ export async function mapWithLimit<T, R>(
   return results;
 }
 
-// Only ObjectId relationships use an "any match" rule. One indexed lookup
-// can answer multiple paths while retaining which paths matched.
-async function findMatchingObjectIds(
-  dataService: DataService,
-  ns: string,
-  values: Document[],
-  abortSignal?: AbortSignal
-): Promise<Set<string> | undefined> {
-  if (!values.length || !values.every(isObjectId)) {
-    return;
+type SampleValues = {
+  path: string[];
+  schema: MongoDBJSONSchema;
+  values: Document[];
+};
+
+export type AnalyzedSample = {
+  ns: string;
+  schema: MongoDBJSONSchema;
+  sampleValues: SampleValues[];
+};
+
+type RelationshipCandidate = { ns: string; path: string[]; values: Document[] };
+
+type Lookup = { value: Document; candidates: RelationshipCandidate[] };
+
+export type RelationshipCandidates = {
+  idSchema: MongoDBJSONSchema;
+  candidates: RelationshipCandidate[];
+  // Every sampled value once
+  lookups: Map<string, Lookup>;
+  // The part of them that is looked up first in collections too large to read
+  // their ids
+  probes: Map<string, Lookup>;
+}[];
+
+const MAX_VALUES_PER_PATH = 100;
+
+const MAX_PROBES_PER_PATH = 20;
+
+const MAX_IDS_PER_QUERY = 1_600;
+
+const SMALL_COLLECTION_SIZE = 2_000;
+
+const BSON_LOOKUP_TYPES = new Map([
+  ['ObjectId', 'objectId'],
+  ['Double', 'double'],
+  ['Int32', 'int'],
+  ['Long', 'long'],
+  ['Decimal128', 'decimal'],
+  ['Timestamp', 'timestamp'],
+]);
+
+function getLookupType(value: unknown): string | undefined {
+  if (typeof value === 'string')
+    return value.length <= 1_000 ? 'string' : undefined;
+  if (typeof value === 'number') return 'double';
+  if (typeof value === 'boolean') return 'bool';
+  if (value instanceof Date) return 'date';
+  if (value instanceof Binary) {
+    return value.sub_type === Binary.SUBTYPE_UUID ||
+      value.sub_type === Binary.SUBTYPE_UUID_OLD
+      ? 'binData'
+      : undefined;
   }
-  try {
-    const matches = await dataService.find(
-      ns,
-      { _id: { $in: values } },
-      { projection: { _id: 1 }, hint: { _id: 1 }, maxTimeMS: 10_000 },
-      { abortSignal, fallbackReadPreference: 'secondaryPreferred' }
-    );
-    const ids = new Set<string>();
-    for (const { _id } of matches) {
-      if (!isObjectId(_id)) return;
-      ids.add(_id.toHexString());
+  if (value instanceof BSONValue) return BSON_LOOKUP_TYPES.get(value._bsontype);
+}
+
+export function collectSampleValues(
+  sample: Document[],
+  schema: MongoDBJSONSchema
+): SampleValues[] {
+  const values = new RelationshipSampleValues();
+  values.add(sample, schema);
+  return values.forSchema(schema);
+}
+
+export class RelationshipSampleValues {
+  private readonly values = new Map<
+    string,
+    Map<string, Map<string, Document>>
+  >();
+
+  add(sample: Document[], schema: MongoDBJSONSchema) {
+    const paths = new Map<
+      string,
+      { path: string[]; types: Map<string, Map<string, Document>> }
+    >();
+    for (const {
+      path,
+      schema: { bsonType },
+    } of traverseMongoDBJSONSchema(schema)) {
+      if (
+        !path.length ||
+        typeof bsonType !== 'string' ||
+        bsonType === 'object' ||
+        bsonType === 'array'
+      )
+        continue;
+      const key = JSON.stringify(path);
+      const stored =
+        this.values.get(key) ?? new Map<string, Map<string, Document>>();
+      const matching = stored.get(bsonType) ?? new Map<string, Document>();
+      if (matching.size >= MAX_VALUES_PER_PATH) continue;
+      stored.set(bsonType, matching);
+      this.values.set(key, stored);
+      const pending = paths.get(key) ?? {
+        path,
+        types: new Map<string, Map<string, Document>>(),
+      };
+      pending.types.set(bsonType, matching);
+      paths.set(key, pending);
     }
-    return ids;
-  } catch {
-    // Fall back to individual counts so one failed batch cannot hide other matches.
-    abortSignal?.throwIfAborted();
-    return;
+    for (const { path, types } of paths.values()) {
+      for (const doc of sample) {
+        for (const value of getValuesFromPath(doc, path)) {
+          const type = getLookupType(value);
+          if (!type) continue;
+          const values = types.get(type);
+          if (!values) continue;
+          values.set(getLookupKey(value), value);
+          if (values.size >= MAX_VALUES_PER_PATH) types.delete(type);
+        }
+        if (!types.size) break;
+      }
+    }
   }
+
+  forSchema(schema: MongoDBJSONSchema): SampleValues[] {
+    const result: SampleValues[] = [];
+    for (const field of traverseMongoDBJSONSchema(schema)) {
+      const type = field.schema.bsonType;
+      if (typeof type !== 'string') continue;
+      const values = this.values.get(JSON.stringify(field.path))?.get(type);
+      if (values?.size)
+        result.push({
+          path: field.path,
+          schema: field.schema,
+          values: [...values.values()],
+        });
+    }
+    return result;
+  }
+}
+
+/**
+ * Finds the fields that could point to another collection, once for every
+ * distinct type of _id instead of once for every collection.
+ */
+export async function collectRelationshipCandidates(
+  collections: AnalyzedSample[],
+  abortSignal?: AbortSignal,
+  progress?: {
+    start: (ns: string) => AbortSignal;
+    end: (ns: string) => void;
+  }
+): Promise<RelationshipCandidates> {
+  const result: RelationshipCandidates = [];
+  for (const { schema } of collections) {
+    const idSchema = schema.properties?._id;
+    if (
+      idSchema &&
+      !result.some((entry) => isEqual(entry.idSchema, idSchema))
+    ) {
+      result.push({
+        idSchema,
+        candidates: [],
+        lookups: new Map(),
+        probes: new Map(),
+      });
+    }
+  }
+  for (const collection of collections) {
+    abortSignal?.throwIfAborted();
+    const { ns, sampleValues } = collection;
+    const signal = progress?.start(ns) ?? abortSignal;
+    // Give the window a turn between collections so Skip can interrupt queued work.
+    await new Promise((resolve) => setTimeout(resolve));
+    abortSignal?.throwIfAborted();
+    if (!signal?.aborted) {
+      for (const { path, schema, values } of sampleValues) {
+        for (const { idSchema, candidates } of result) {
+          if (isEqual(schema, idSchema)) candidates.push({ ns, path, values });
+        }
+      }
+    }
+    collection.sampleValues = [];
+    progress?.end(ns);
+  }
+  let processed = 0;
+  for (const { idSchema, candidates, lookups, probes } of result) {
+    for (const candidate of candidates) {
+      if (++processed % 128 === 0) {
+        await new Promise((resolve) => setTimeout(resolve));
+        abortSignal?.throwIfAborted();
+      }
+      // Any ObjectId that is found confirms a field. Other types need all values
+      // to be found, so when the first one is missing the rest does not matter
+      const step =
+        idSchema.bsonType === 'objectId'
+          ? Math.ceil(candidate.values.length / MAX_PROBES_PER_PATH)
+          : candidate.values.length;
+      candidate.values.forEach((value, i) => {
+        const key = getLookupKey(value);
+        let lookup = lookups.get(key);
+        if (!lookup) {
+          lookup = { value, candidates: [] };
+          lookups.set(key, lookup);
+        }
+        lookup.candidates.push(candidate);
+        if (i % step === 0) probes.set(key, lookup);
+      });
+    }
+  }
+  return result;
 }
 
 /**
@@ -190,9 +371,8 @@ async function findMatchingObjectIds(
  * @param foreignNamespace collection that is assumed "foreign" in the
  * relationship
  * @param foreignSchema schema of the "foreign" collection
- * @param _sampleDocs
- * @param collections list of all collections that will be checked for matching
- * relationships
+ * @param relationshipCandidates fields of all collections that will be checked
+ * for matching relationships
  * @param dataService dataService instance
  * @param abortSignal signal to cancel the inferring process
  * @param onError callback that will be called if inference fails with an error
@@ -201,23 +381,30 @@ async function findMatchingObjectIds(
 export async function inferForeignToLocalRelationshipsForCollection(
   foreignNamespace: string,
   foreignSchema: MongoDBJSONSchema,
-  _sampleDocs: Document[],
-  collections: { ns: string; schema: MongoDBJSONSchema; sample: Document[] }[],
-  dataService: DataService,
+  relationshipCandidates: RelationshipCandidates,
+  dataService: Pick<DataService, 'count' | 'find'> & {
+    indexes: (
+      ...args: Parameters<DataService['indexes']>
+    ) => Promise<{ fields: { field: string }[] }[]>;
+  },
   abortSignal?: AbortSignal,
-  onError?: (err: any) => void
+  onError?: (err: unknown, operation: 'indexes' | 'lookup') => void,
+  maxTimeMS = 60_000
 ): Promise<Relationship['relationship'][]> {
   const idSchema = foreignSchema.properties?._id;
-  if (!idSchema) {
+  const entry = relationshipCandidates.find((entry) =>
+    isEqual(entry.idSchema, idSchema)
+  );
+  if (!idSchema || !entry?.candidates.length) {
     return [];
   }
   const indexes = await dataService
-    .indexes(foreignNamespace, { full: false })
-    .catch(() => {
-      // If this fails for any reason, assume there are no indexes. DataService
-      // will log the error, so we are not logging it here
+    .indexes(foreignNamespace, { full: false, maxTimeMS }, { abortSignal })
+    .catch((err: unknown) => {
+      onError?.(err, 'indexes');
       return [];
     });
+  abortSignal?.throwIfAborted();
   const hasIdIndex = indexes.some((definition) => {
     return (
       definition.fields.length === 1 && definition.fields[0].field === '_id'
@@ -226,77 +413,131 @@ export async function inferForeignToLocalRelationshipsForCollection(
   if (!hasIdIndex) {
     return [];
   }
-  const candidates = collections.flatMap((local) => {
-    if (local.ns === foreignNamespace) {
-      return [];
-    }
-    return findPropertyPathsMatchingSchema(local.schema, idSchema).map(
-      (path) => ({ local, path })
-    );
-  });
   const isObjectIdKey = idSchema.bsonType === 'objectId';
-  // At most 1,600 ObjectIds in a lookup and 4 lookups (or 64 fallback counts) in
-  // flight per collection.
-  const batches = await mapWithLimit(
-    chunk(candidates, 16),
-    4,
-    async (batch) => {
-      abortSignal?.throwIfAborted();
-      const samples = batch.map(({ local, path }) => {
-        const values: Document[] = [];
-        for (const doc of local.sample) {
-          for (const value of getValuesFromPath(doc, path)) {
-            if (value !== undefined && value !== null) values.push(value);
-            if (values.length === 100) break;
-          }
-          if (values.length === 100) break;
-        }
-        return values;
-      });
-      const matches = isObjectIdKey
-        ? await findMatchingObjectIds(
-            dataService,
-            foreignNamespace,
-            samples.flat(),
-            abortSignal
-          )
-        : undefined;
-      const confirmed = await Promise.all(
-        samples.map(async (values) => {
-          if (!values.length) return false;
-          if (matches) {
-            return values.some(
-              (value) => isObjectId(value) && matches.has(value.toHexString())
-            );
-          }
-          try {
-            const expectedCount = isObjectIdKey ? 1 : values.length;
-            const filter: Document = { _id: { $in: values } };
-            const count = await dataService.count(
-              foreignNamespace,
-              filter,
-              { hint: { _id: 1 }, maxTimeMS: 10_000, limit: expectedCount },
-              { abortSignal, fallbackReadPreference: 'secondaryPreferred' }
-            );
-            return count === expectedCount;
-          } catch (err) {
-            onError?.(err);
-            return false;
-          }
-        })
+  const isOther = ({ ns }: RelationshipCandidate) => ns !== foreignNamespace;
+  const confirmed = new Set<RelationshipCandidate>();
+  // Fields with all their values checked in a query of their own
+  const counted = new Set<RelationshipCandidate>();
+
+  const checkWithCount = async (candidate: RelationshipCandidate) => {
+    abortSignal?.throwIfAborted();
+    if (confirmed.has(candidate) || counted.has(candidate)) return;
+    counted.add(candidate);
+    try {
+      const expectedCount = isObjectIdKey ? 1 : candidate.values.length;
+      const filter: Document = { _id: { $in: candidate.values } };
+      const count = await dataService.count(
+        foreignNamespace,
+        filter,
+        { hint: { _id: 1 }, maxTimeMS: 10_000, limit: expectedCount },
+        { abortSignal, fallbackReadPreference: 'secondaryPreferred' }
       );
-      return batch.flatMap(
-        ({ local, path }, i): Relationship['relationship'][] =>
-          confirmed[i]
-            ? [
-                [
-                  { ns: local.ns, fields: path, cardinality: 1 },
-                  { ns: foreignNamespace, fields: ['_id'], cardinality: 1 },
-                ],
-              ]
-            : []
-      );
+      if (count === expectedCount) confirmed.add(candidate);
+    } catch (err) {
+      onError?.(err, 'lookup');
     }
-  );
-  return batches.flat();
+  };
+
+  const toResult = () =>
+    entry.candidates
+      .filter((candidate) => isOther(candidate) && confirmed.has(candidate))
+      .map(({ ns, path }): Relationship['relationship'] => [
+        { ns, fields: path, cardinality: 1 },
+        { ns: foreignNamespace, fields: ['_id'], cardinality: 1 },
+      ]);
+
+  // Other types have only one probe per field, and the collation of the collection
+  // can make different texts equal, which only the server knows
+  if (isObjectIdKey && entry.lookups.size > MAX_IDS_PER_QUERY) {
+    // Most collections are small: reading their ids is one query instead of many
+    const ids = await dataService
+      .find(
+        foreignNamespace,
+        {},
+        {
+          projection: { _id: 1 },
+          hint: { _id: 1 },
+          limit: SMALL_COLLECTION_SIZE + 1,
+          maxTimeMS: 10_000,
+        },
+        { abortSignal, fallbackReadPreference: 'secondaryPreferred' }
+      )
+      .catch(() => undefined);
+    abortSignal?.throwIfAborted();
+    if (ids && ids.length <= SMALL_COLLECTION_SIZE) {
+      for (const { _id } of ids) {
+        const lookup = entry.lookups.get(getLookupKey(_id));
+        for (const candidate of lookup?.candidates ?? []) {
+          confirmed.add(candidate);
+        }
+      }
+      return toResult();
+    }
+  }
+
+  // One indexed lookup answers for all fields its values were found in
+  const checkBatch = async (batch: [string, Lookup][]) => {
+    abortSignal?.throwIfAborted();
+    const byKey = new Map(batch);
+    let found: Lookup[];
+    try {
+      const filter: Document = {
+        _id: { $in: batch.map(([, { value }]) => value) },
+      };
+      const matches = await dataService.find(
+        foreignNamespace,
+        filter,
+        { projection: { _id: 1 }, hint: { _id: 1 }, maxTimeMS: 10_000 },
+        { abortSignal, fallbackReadPreference: 'secondaryPreferred' }
+      );
+      const lookupsOfMatches = matches.map(({ _id }) =>
+        byKey.get(getLookupKey(_id))
+      );
+      found = lookupsOfMatches.filter((lookup) => lookup !== undefined);
+      // With a collation the _id can differ from the value that found it
+      if (found.length !== matches.length) found = [...byKey.values()];
+      else if (isObjectIdKey) {
+        for (const { candidates } of found) {
+          for (const candidate of candidates) confirmed.add(candidate);
+        }
+        return;
+      }
+    } catch {
+      // One failed lookup must not hide the matches of all its fields
+      abortSignal?.throwIfAborted();
+      found = [...byKey.values()];
+    }
+    await mapWithLimit(
+      [...new Set(found.flatMap(({ candidates }) => candidates))].filter(
+        isOther
+      ),
+      16,
+      checkWithCount
+    );
+  };
+  const isOpen = (candidate: RelationshipCandidate) =>
+    isOther(candidate) && !confirmed.has(candidate) && !counted.has(candidate);
+  const checkLookups = async (
+    lookups: Map<string, Lookup>,
+    alreadyChecked?: Map<string, Lookup>
+  ) => {
+    const open: [string, Lookup][] = [];
+    for (const [key, lookup] of lookups) {
+      if (!alreadyChecked?.has(key) && lookup.candidates.some(isOpen))
+        open.push([key, lookup]);
+    }
+    await mapWithLimit(chunk(open, MAX_IDS_PER_QUERY), 4, checkBatch);
+  };
+
+  if (!isObjectIdKey) {
+    await checkLookups(entry.probes);
+  } else if (entry.lookups.size <= MAX_IDS_PER_QUERY) {
+    await checkLookups(entry.lookups);
+  } else {
+    await checkLookups(entry.probes);
+    // One of the other ids can still confirm a field without a hit so far
+    await checkLookups(entry.lookups, entry.probes);
+  }
+
+  return toResult();
 }

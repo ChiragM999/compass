@@ -2,7 +2,12 @@ import type { Reducer } from 'redux';
 import { openToast } from '@mongodb-js/compass-components';
 import type { DiagramInstance } from '@mongodb-js/compass-components';
 import { exportToJson, exportToPng } from '../services/export-diagram';
+import {
+  exportCurrentViewToPng,
+  type CurrentDiagramPngView,
+} from '../services/export-current-diagram-view';
 import { downloadDiagram } from '../services/open-and-download-diagram';
+import { LARGE_DIAGRAM_LIMIT } from '../utils/diagram-navigation';
 import { selectCurrentModelFromState } from './diagram';
 import type { DataModelingThunkAction } from './reducer';
 import { isAction } from './util';
@@ -96,7 +101,9 @@ export const exportDiagramReducer: Reducer<ExportDiagramState> = (
 };
 
 export function exportDiagram(
-  diagramInstance: DiagramInstance
+  diagramInstance: DiagramInstance,
+  getPngView: () => CurrentDiagramPngView | undefined,
+  dark: boolean
 ): DataModelingThunkAction<
   Promise<void>,
   ExportStartedAction | ExportCompletedAction
@@ -122,11 +129,23 @@ export function exportDiagram(
         const model = selectCurrentModelFromState(getState());
         exportToJson(diagram.name, model);
       } else if (exportFormat === 'png') {
-        await exportToPng(
-          diagram.name,
-          diagramInstance,
-          cancelController.signal
-        );
+        const model = selectCurrentModelFromState(getState());
+        if (model.collections.length > LARGE_DIAGRAM_LIMIT) {
+          const view = getPngView();
+          if (!view) throw new Error('The current diagram view is unavailable');
+          await exportCurrentViewToPng(
+            diagram.name,
+            view,
+            dark,
+            cancelController.signal
+          );
+        } else {
+          await exportToPng(
+            diagram.name,
+            diagramInstance,
+            cancelController.signal
+          );
+        }
       } else if (exportFormat === 'diagram') {
         downloadDiagram(diagram.name, diagram.edits.current, diagram.database);
       } else {

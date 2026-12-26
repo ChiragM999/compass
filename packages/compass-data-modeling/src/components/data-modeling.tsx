@@ -3,6 +3,7 @@ import { connect } from 'react-redux';
 import { Button, css, DiagramProvider } from '@mongodb-js/compass-components';
 import { useOpenWorkspace } from '@mongodb-js/compass-workspaces/provider';
 import type { DataModelingState } from '../store/reducer';
+import { selectIsSaveFailed } from '../store/diagram';
 import { useDataModelSavedItems } from '../provider';
 import DiagramEditor from './diagram-editor';
 import SavedDiagramsList from './saved-diagrams-list';
@@ -13,6 +14,7 @@ import ReselectCollectionsModal from './reselect-collections-modal';
 type DataModelingProps = {
   showList: boolean;
   currentDiagramId?: string;
+  keepDraftOpen: boolean;
 };
 
 const deletedDiagramContainerStyles = css({
@@ -43,14 +45,16 @@ const DeletedDiagramInfo: React.FunctionComponent = () => {
 const DataModeling: React.FunctionComponent<DataModelingProps> = ({
   showList,
   currentDiagramId,
+  keepDraftOpen,
 }) => {
   const dataModels = useDataModelSavedItems();
   const showDeletedInfo = useMemo(() => {
     return (
+      !keepDraftOpen &&
       currentDiagramId &&
       !dataModels.items.some((item) => item.id === currentDiagramId)
     );
-  }, [dataModels.items, currentDiagramId]);
+  }, [dataModels.items, currentDiagramId, keepDraftOpen]);
   return (
     <>
       {showList ? (
@@ -58,7 +62,7 @@ const DataModeling: React.FunctionComponent<DataModelingProps> = ({
       ) : showDeletedInfo ? (
         <DeletedDiagramInfo />
       ) : (
-        <DiagramProvider fitView>
+        <DiagramProvider>
           <DiagramEditor />
           <DiagramEditorSidePanel />
         </DiagramProvider>
@@ -73,5 +77,12 @@ export default connect((state: DataModelingState) => {
   return {
     showList: state.step === 'NO_DIAGRAM_SELECTED',
     currentDiagramId: state.diagram?.id,
+    keepDraftOpen:
+      selectIsSaveFailed(state) ||
+      (!!state.analysisProgress.log &&
+        (state.analysisProgress.log.diagramId === state.diagram?.id ||
+          (state.analysisProgress.log.mode === 'create' &&
+            state.analysisProgress.log.outcome === 'running')) &&
+        state.analysisProgress.log.save !== 'saved'),
   };
 })(DataModeling);

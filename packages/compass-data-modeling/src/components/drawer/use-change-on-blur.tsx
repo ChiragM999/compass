@@ -25,8 +25,12 @@ export function useChangeOnBlur(
       onChange(_value);
     },
     onKeyDown: (evt) => {
-      if (evt.key === 'Enter' && !evt.shiftKey) {
-        (evt.target as HTMLInputElement | HTMLTextAreaElement).blur?.();
+      if (
+        evt.key === 'Enter' &&
+        !evt.shiftKey &&
+        evt.target instanceof HTMLElement
+      ) {
+        evt.target.blur();
       }
     },
   };
