@@ -1075,16 +1075,16 @@ function deserializeObject(buffer, index, options, isArray = false) {`,
                   '}(t,n)},[t,n]);return g(r)}',
                   '};return{get position(){return c||(c=f(t,n))}}},[t,n])}',
                 ],
-                ['referenceElPos:bt}', 'referenceElPos:bt.position}'],
+                ['referenceElPos:xt}', 'referenceElPos:xt.position}'],
                 [
                   // Closed tooltips also kept the whole positioning engine
                   // running. Until the first opening only the placeholder
                   // is needed
-                  'kt.displayName="Popover";',
-                  'kt.displayName="Popover";var lazyPopover=t.forwardRef(function(n,e){var r=t.useRef(!1);return n.active&&(r.current=!0),r.current?t.createElement(kt,Object.assign({},n,{ref:e})):t.createElement("span",{className:At})});lazyPopover.displayName="Popover";',
+                  'Ft.displayName="Popover";',
+                  'Ft.displayName="Popover";var lazyPopover=t.forwardRef(function(n,e){var r=t.useRef(!1);return n.active&&(r.current=!0),r.current?t.createElement(Ft,Object.assign({},n,{ref:e})):t.createElement("span",{className:At})});lazyPopover.displayName="Popover";',
                 ],
-                ['kt as Popover,', 'lazyPopover as Popover,'],
-                ['kt as default,', 'lazyPopover as default,'],
+                ['Ft as Popover,', 'lazyPopover as Popover,'],
+                ['Ft as default,', 'lazyPopover as default,'],
               ],
             },
           },

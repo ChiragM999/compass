@@ -1369,8 +1369,9 @@ const BaseEditor = React.forwardRef<EditorRef, ViewProps>(function BaseEditor(
         readOnlyExtension,
         EditorView.updateListener.of((update) => {
           updateEditorContentHeight();
+
           if (update.docChanged) {
-            const editorText = update.state.sliceDoc();
+            const editorText = editor.state.sliceDoc() ?? '';
             if (
               !update.transactions.some((tr) => tr.annotation(textPropSync))
             ) {
