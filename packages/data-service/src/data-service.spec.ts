@@ -1109,6 +1109,23 @@ describe('DataService', function () {
         expect(count).to.equal(2);
       });
 
+      it('ends the owned session after a successful cancellable count', async function () {
+        const count = sandbox.spy(
+          Collection.prototype,
+          'estimatedDocumentCount'
+        );
+        const controller = new AbortController();
+
+        expect(
+          await dataService.estimatedCount(
+            testNamespace,
+            {},
+            { abortSignal: controller.signal }
+          )
+        ).to.equal(2);
+        expect(count.firstCall.args[0]?.session?.hasEnded).to.be.true;
+      });
+
       it('cancels the long running estimated count', async function () {
         const abortController = new AbortController();
         const abortSignal = abortController.signal;
@@ -1499,6 +1516,38 @@ describe('DataService', function () {
         );
         await iterator.return?.(undefined);
         expect(closeSpy).to.have.been.called;
+      });
+
+      it('closes the cursor and kills its session when canceled during getMore', async function () {
+        const client = dataService['_initializedClient']('CRUD');
+        const aggregate = sandbox.spy(Collection.prototype, 'aggregate');
+        const commands = sandbox.spy(Db.prototype, 'command');
+        const controller = new AbortController();
+        const iterator = dataService.sampleCursor(
+          testNamespace,
+          { size: 2 },
+          { batchSize: 1 },
+          { abortSignal: controller.signal }
+        );
+        await iterator.next();
+        const session = aggregate.firstCall.args[1]?.session;
+        assert(session);
+        const id = session.id;
+        const abortOnGetMore = ({ commandName }: { commandName: string }) => {
+          if (commandName === 'getMore') controller.abort();
+        };
+        client.on('commandStarted', abortOnGetMore);
+        try {
+          await expect(iterator.next()).to.be.rejectedWith(
+            'This operation was aborted'
+          );
+          expect(aggregate.firstCall.returnValue.closed).to.be.true;
+          expect(commands).to.have.been.calledWith({ killSessions: [id] });
+          expect(session.hasEnded).to.be.true;
+        } finally {
+          client.off('commandStarted', abortOnGetMore);
+          await iterator.return(undefined);
+        }
       });
 
       it('always sets default sample size and allowDiskUse: true', async function () {
@@ -2075,12 +2124,7 @@ describe('DataService', function () {
 
         // cancellable explain
         const promise = dataService
-          .explainAggregate(
-            testNamespace,
-            pipeline,
-            {},
-            executionOptions as any
-          )
+          .explainAggregate(testNamespace, pipeline, {}, executionOptions)
           .catch((err) => err);
         // cancel the operation
         abortController.abort();
@@ -2128,7 +2172,7 @@ describe('DataService', function () {
 
         // cancellable explain
         const promise = dataService
-          .explainFind(testNamespace, filter, {}, executionOptions as any)
+          .explainFind(testNamespace, filter, {}, executionOptions)
           .catch((err) => err);
         // cancel the operation
         abortController.abort();

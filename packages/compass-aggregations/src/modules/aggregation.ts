@@ -329,7 +329,19 @@ export const runAggregation = (): PipelineBuilderThunkAction<Promise<void>> => {
     if (!state.collationString.isParsing && !state.collationString.isValid) {
       return;
     }
-    const pipeline = await getPipelineFromBuilderState(state, pipelineBuilder);
+    let pipeline;
+    try {
+      pipeline = await getPipelineFromBuilderState(state, pipelineBuilder);
+    } catch (error) {
+      dispatch({
+        type: ActionTypes.AggregationFailed,
+        error: getAggregationError(
+          error instanceof Error ? error : new Error(String(error))
+        ),
+        page: 1,
+      });
+      return;
+    }
 
     if (
       !(await confirmWriteOperationIfNeeded({

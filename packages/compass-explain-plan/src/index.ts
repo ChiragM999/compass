@@ -2,6 +2,7 @@ import { registerCompassPlugin } from '@mongodb-js/compass-app-registry';
 import { compassAssistantServiceLocator } from '@mongodb-js/compass-assistant';
 import {
   connectionInfoRefLocator,
+  connectionsLocator,
   dataServiceLocator,
 } from '@mongodb-js/compass-connections/provider';
 import { createLoggerLocator } from '@mongodb-js/compass-logging/provider';
@@ -20,6 +21,7 @@ export const ExplainPlanModalPlugin = registerCompassPlugin(
     logger: createLoggerLocator('EXPLAIN-PLAN-MODAL-UI'),
     track: telemetryLocator,
     connectionInfoRef: connectionInfoRefLocator,
+    connections: connectionsLocator,
     dataService: dataServiceLocator<
       'explainAggregate' | 'explainFind' | 'isCancelError'
     >,

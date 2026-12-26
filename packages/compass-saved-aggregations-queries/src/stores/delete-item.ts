@@ -31,9 +31,8 @@ export const confirmDeleteItem = (
       return;
     }
 
-    const title = `Are you sure you want to delete your ${
-      item.type === 'query' ? 'query' : 'aggregation'
-    }?`;
+    const kind = item.type === 'updatemany' ? 'update' : item.type;
+    const title = `Are you sure you want to delete your ${kind}?`;
     const confirmed = await showConfirmation({
       title,
       description: 'This action can not be undone.',

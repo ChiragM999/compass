@@ -1,3 +1,4 @@
+import { rewriteObjectIdDates } from '@mongodb-js/compass-field-store';
 import babelGenerate from '@babel/generator';
 import type { Node } from '@babel/types';
 import { parse, ParseMode } from '@mongodb-js/shell-bson-parser';
@@ -24,6 +25,10 @@ export class PipelineParserError extends SyntaxError {
   }
 }
 
+/** The server would otherwise get the rewritten ID written into a collection */
+export const OUTPUT_DATES_ERROR =
+  "Dates in ObjectId() can't be used with $out or $merge";
+
 /**
  * Generates source that is only going to be parsed again. Formatting takes
  * several times longer than generating and parsing, use `generate` only for
@@ -45,13 +50,19 @@ export function generate(ast: Node, formatOptions?: FormatOptions) {
  * @param source expression source (object or array expression with optional
  *               leading / trailing comments)
  */
-export async function parseShellBSON<T = unknown>(source: string): Promise<T> {
+export async function parseShellBSON<T = unknown>(
+  source: string,
+  allowObjectIdDates = true
+): Promise<T> {
   try {
-    return await parse(source, {
-      mode: ParseMode.Strict,
-      allowComments: true,
-      allowMethods: true,
-    });
+    return await parse(
+      allowObjectIdDates ? rewriteObjectIdDates(source).source : source,
+      {
+        mode: ParseMode.Strict,
+        allowComments: true,
+        allowMethods: true,
+      }
+    );
   } catch (error) {
     const { loc, pos } = error as { loc?: ErrorLoc; pos?: number };
     throw new PipelineParserError(

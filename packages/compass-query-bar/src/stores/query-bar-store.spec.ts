@@ -60,6 +60,7 @@ describe('createQueryWithHistoryAutocompleter', function () {
       {
         on: () => {},
         cleanup: () => {},
+        addCleanup: () => {},
       } as any
     );
   }
@@ -71,6 +72,81 @@ describe('createQueryWithHistoryAutocompleter', function () {
     expect(
       store.getState().queryBar.lastAppliedQuery.query.crud?.filter
     ).to.deep.equal({ _id: 42 });
+  });
+
+  it('keeps the time limit only of a query that runs at once', async function () {
+    const query = { filter: { a: 1 }, maxTimeMS: 5000 };
+    const { store } = activate({ query, applyQuery: true });
+    expect(
+      store.getState().queryBar.lastAppliedQuery.query.crud?.maxTimeMS
+    ).to.equal(5000);
+    await waitFor(() =>
+      expect(store.getState().queryBar.fields.maxTimeMS.value).to.equal(5000)
+    );
+    expect(
+      activate({ query }).store.getState().queryBar.fields.maxTimeMS.string
+    ).to.equal('');
+  });
+
+  it('drops removed Recents without reading any files', async function () {
+    let removed: ((id?: string) => void) | undefined;
+    Object.assign(preferences, {
+      queryHistory: {
+        onRecentsRemoved(listener: (id?: string) => void) {
+          removed = listener;
+          return () => {};
+        },
+        onSizeChanged() {
+          throw new Error('Tabs must not follow the size of the history');
+        },
+      },
+    });
+    const recents = ['1', '2'].map((_id) => ({
+      _id,
+      _ns: 'test.coll',
+      _lastExecuted: new Date(),
+      filter: { _id },
+    }));
+    loadAllStub.resolves(recents);
+    const { store } = activate({});
+    const ids = () =>
+      store.getState().queryBar.recentQueries.map(({ _id }) => _id);
+    await waitFor(() => expect(ids()).to.deep.equal(['1', '2']));
+    loadAllStub.resetHistory();
+    removed?.('1');
+    expect(ids()).to.deep.equal(['2']);
+    removed?.();
+    expect(ids()).to.deep.equal([]);
+    expect(loadAllStub).not.to.have.been.called;
+  });
+
+  it('reads Recents again when they were removed during a load', async function () {
+    let removed: (() => void) | undefined;
+    Object.assign(preferences, {
+      queryHistory: {
+        onRecentsRemoved(listener: () => void) {
+          removed = listener;
+          return () => {};
+        },
+      },
+    });
+    let finishFirst: ((recents: unknown[]) => void) | undefined;
+    loadAllStub.resolves([]);
+    loadAllStub.onFirstCall().returns(
+      new Promise((resolve) => {
+        finishFirst = resolve;
+      })
+    );
+    const { store } = activate({});
+    removed?.();
+    finishFirst?.([
+      { _id: '1', _ns: 'test.coll', _lastExecuted: new Date(), filter: {} },
+    ]);
+    await waitFor(
+      () =>
+        expect(store.getState().queryBar.recentQueryRequestId).to.be.undefined
+    );
+    expect(store.getState().queryBar.recentQueries).to.deep.equal([]);
   });
 
   it('initializes query text before validation and fetches saved queries on activation', async function () {

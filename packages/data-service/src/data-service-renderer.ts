@@ -249,6 +249,17 @@ class DataServiceRenderer implements DataService {
     return unpackBatches(this._client.iterate('findCursorBatches', ...args));
   }
 
+  async *findCursorBatches(...args: Parameters<DataService['findCursor']>) {
+    for await (const batch of this._client.iterate(
+      'findCursorBatches',
+      ...args
+    )) {
+      yield batch.kind === 'documents'
+        ? batch.documents
+        : unpackDocuments(batch);
+    }
+  }
+
   sampleCursor(
     ...args: Parameters<DataService['sampleCursor']>
   ): ReturnType<DataService['sampleCursor']> {

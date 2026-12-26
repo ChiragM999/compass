@@ -34,7 +34,10 @@ import {
   CompassSidebarPlugin,
 } from '@mongodb-js/compass-sidebar';
 import CompassQueryBarPlugin from '@mongodb-js/compass-query-bar';
-import { CompassDocumentsPlugin } from '@mongodb-js/compass-crud';
+import {
+  CompassDocumentsPlugin,
+  QueryElsewherePlugin,
+} from '@mongodb-js/compass-crud';
 import { ImportPlugin, ExportPlugin } from '@mongodb-js/compass-import-export';
 import {
   CompassAggregationsPlugin,
@@ -346,6 +349,7 @@ function CompassWorkspace({
         modals={[
           ExplainPlanCollectionTabModal,
           ExportToLanguageCollectionTabModal,
+          QueryElsewherePlugin,
         ]}
       >
         <div

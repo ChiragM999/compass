@@ -1,4 +1,8 @@
 'use strict';
+import EventEmitter from 'eventemitter3';
+import { EJSON, UUID } from 'bson';
+import { toJSString } from '@mongodb-js/shell-bson-parser';
+import type { Binary, MongoServerError } from 'mongodb';
 import type { Element, ElementEventsType } from './element';
 import {
   copyUntouchedSource,
@@ -8,10 +12,6 @@ import {
   isValueExpandable,
 } from './element';
 import { getEditorByType } from './editor';
-import EventEmitter from 'eventemitter3';
-import { EJSON, UUID } from 'bson';
-import { toJSString } from '@mongodb-js/shell-bson-parser';
-import type { Binary, MongoServerError } from 'mongodb';
 import type {
   KeyInclusionOptions,
   ObjectGeneratorOptions,
@@ -74,7 +74,7 @@ export class Document extends EventEmitter<
   markedForDeletion = false;
   isJSONEditing = false;
   writePending = false;
-  updateBlockedReason?: 'conflict' | 'guard-unavailable';
+  updateBlockedReason?: 'conflict' | 'guard-unavailable' | 'deleted';
   // This is used to store the changed EJSON string when the document is modified
   // via the JSONEditor.
   modifiedEJSONString: string | null = null;
@@ -196,6 +196,10 @@ export class Document extends EventEmitter<
    */
   generateOriginalObject(options?: ObjectGeneratorOptions): BSONObject {
     return ObjectGenerator.generateOriginal(this.elements, options);
+  }
+
+  getUpdatePaths() {
+    return ObjectGenerator.getUpdatePaths(this);
   }
 
   /**
@@ -694,7 +698,7 @@ export class Document extends EventEmitter<
     this.finishEditing();
   }
 
-  onUpdateBlocked(reason: 'conflict' | 'guard-unavailable' = 'conflict') {
+  onUpdateBlocked(reason: Document['updateBlockedReason'] = 'conflict') {
     this.writePending = false;
     this.updateBlockedReason = reason;
     this.emit(DocumentEvents.UpdateBlocked);

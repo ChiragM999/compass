@@ -12,6 +12,12 @@ import {
 } from '@mongodb-js/testing-library-compass';
 import HadronDocument, { ElementEvents } from '@mongodb-js/hadron-document';
 import Document from './document';
+import { DocumentFieldsContext } from './document-fields-context';
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const reactCompiler = require('@mongodb-js/mocha-config-compass/react-compiler');
+
+const CompiledDocument: typeof Document =
+  reactCompiler.requireWithReactCompiler(require.resolve('./document')).default;
 
 const EditableDoc = ({ doc }: { doc: HadronDocument }) => {
   const [editing, setEditing] = useState(false);
@@ -45,6 +51,74 @@ describe('Document', function () {
   });
 
   afterEach(cleanup);
+
+  for (const [build, DocumentComponent] of [
+    ['source', Document],
+    ['React Compiler', CompiledDocument],
+  ] as const) {
+    it(`keeps hidden fields in the document and shows them during edits or on request (${build})`, function () {
+      const value = new HadronDocument({
+        _id: 1,
+        visible: 'chosen',
+        hidden: 'other',
+      });
+      const View = ({ editing = false }: { editing?: boolean }) => {
+        const [revealed, setRevealed] = useState(false);
+        const layout = {
+          fields: ['visible'],
+          only: true,
+          canPin: true,
+          toggle() {},
+          revealed: new Set(revealed ? [value] : []),
+          setRevealed(document: HadronDocument, next: boolean) {
+            if (document === value) setRevealed(next);
+          },
+        };
+        return (
+          <DocumentFieldsContext.Provider value={layout}>
+            <DocumentComponent value={value} editable editing={editing} />
+          </DocumentFieldsContext.Provider>
+        );
+      };
+      const { rerender } = render(<View />);
+      expect(screen.queryByText('hidden')).to.equal(null);
+      fireEvent.click(screen.getByRole('button', { name: '2 more fields' }));
+      expect(screen.getByText('hidden')).to.exist;
+      fireEvent.click(screen.getByRole('button', { name: 'Fewer fields' }));
+      expect(screen.queryByText('hidden')).to.equal(null);
+      rerender(<View editing />);
+      expect(screen.getByDisplayValue('hidden')).to.exist;
+      expect(Object.keys(value.generateObject())).to.deep.equal([
+        '_id',
+        'visible',
+        'hidden',
+      ]);
+    });
+  }
+
+  it('uses the singular label when one field is hidden', function () {
+    render(
+      <DocumentFieldsContext.Provider
+        value={{
+          fields: ['_id'],
+          only: true,
+          canPin: true,
+          toggle() {},
+          setRevealed() {},
+        }}
+      >
+        <Document value={new HadronDocument({ _id: 1, hidden: 'other' })} />
+      </DocumentFieldsContext.Provider>
+    );
+    expect(screen.getByRole('button', { name: '1 more field' })).to.exist;
+  });
+
+  it('shows the timestamp hint from the compact List renderer', function () {
+    render(<Document value={new HadronDocument({ time: 1764547200000 })} />);
+    const value = screen.getByTitle("Long('1764547200000')");
+    fireEvent.pointerOver(value);
+    expect(value.title).to.include('If this is a time: December 1, 2025');
+  });
 
   it('should render HadronDocument keys and values', function () {
     render(<Document value={doc}></Document>);

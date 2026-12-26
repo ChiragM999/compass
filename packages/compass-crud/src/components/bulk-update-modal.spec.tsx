@@ -56,6 +56,17 @@ describe('BulkUpdateModal Component', function () {
     cleanup();
   });
 
+  it('disables the write and shows the reason when filter conditions change', function () {
+    const reason =
+      'Filter conditions changed. Close this dialog and reopen it after running Find.';
+    renderBulkUpdateModal({ writeBlockedReason: reason });
+    expect(screen.getByTestId('update-button')).to.have.attribute(
+      'aria-disabled',
+      'true'
+    );
+    expect(screen.getByText(reason)).to.be.visible;
+  });
+
   it('does not render if closed', function () {
     renderBulkUpdateModal({ isOpen: false });
     expect(screen.queryByText(/Update/)).to.not.exist;

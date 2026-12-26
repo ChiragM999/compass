@@ -67,7 +67,7 @@
         },
         {
           "implicitChangeType": "unchanged",
-          "index": 1,
+          "index": 0,
           "delta": null,
           "changeType": "unchanged",
           "left": {
@@ -77,7 +77,7 @@
             }
           },
           "right": {
-            "path": ["foo", 1],
+            "path": ["foo", 0],
             "value": {
               "bar": "baz"
             }
@@ -93,7 +93,7 @@
                 "value": "baz"
               },
               "right": {
-                "path": ["foo", 1, "bar"],
+                "path": ["foo", 0, "bar"],
                 "value": "baz"
               }
             }

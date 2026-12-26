@@ -131,6 +131,19 @@ describe('CompassMenu', function () {
       expect(menu).not.to.include('Check for updates');
     });
 
+    for (const platform of ['linux', 'win32']) {
+      it(`includes the close-window accelerator on ${platform}`, function () {
+        sinon.stub(process, 'platform').value(platform);
+        const connections = CompassMenu.getTemplate(0).find(
+          (item) => item.label === '&Connections'
+        );
+        expect(serializable(connections?.submenu)).to.deep.include({
+          label: 'Close Window',
+          accelerator: 'CmdOrCtrl+Shift+W',
+        });
+      });
+    }
+
     it('should generate a menu template for darwin', function () {
       sinon.stub(process, 'platform').value('darwin');
       expect(serializable(CompassMenu.getTemplate(0))).to.deep.equal([
@@ -202,7 +215,7 @@ describe('CompassMenu', function () {
           submenu: [
             { label: 'New &Window', accelerator: 'CmdOrCtrl+N' },
             { label: 'Minimize', accelerator: 'Command+M', role: 'minimize' },
-            { label: 'Close', accelerator: 'Command+Shift+W', role: 'close' },
+            { label: 'Close Window', accelerator: 'CmdOrCtrl+Shift+W' },
             { type: 'separator' },
             { label: 'Bring All to Front', role: 'front' },
           ],

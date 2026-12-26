@@ -1,5 +1,4 @@
-import { isCollationReady } from '../../../modules/collation-string';
-import React, { useCallback, useMemo } from 'react';
+import React, { useCallback, useEffect, useMemo } from 'react';
 import { connect } from 'react-redux';
 import {
   Button,
@@ -17,8 +16,10 @@ import {
   useIsAIFeatureEnabled,
   usePreferences,
 } from '@mongodb-js/compass-preferences-model/provider';
+import { useLocalAppRegistry } from '@mongodb-js/compass-app-registry';
 import { useAssistantActions } from '@mongodb-js/compass-assistant';
 import { useSearchActivationProgramP2 } from '@mongodb-js/compass-telemetry/provider';
+import { isCollationReady } from '../../../modules/collation-string';
 import type { RootState } from '../../../modules';
 import { runAggregation } from '../../../modules/aggregation';
 import { updateView } from '../../../modules/update-view';
@@ -143,6 +144,44 @@ export const PipelineActions: React.FunctionComponent<PipelineActionsProps> = ({
     },
     [onExplainAggregation]
   );
+
+  const registry = useLocalAppRegistry();
+  const canRun = showRunButton && !showUpdateViewButton && !isRunButtonDisabled;
+  const canExplain =
+    showExplainButton &&
+    !isExplainButtonDisabled &&
+    !isSearchActivationProgramP2Loading;
+  useEffect(() => {
+    function collect(
+      accept: (commands: {
+        run?: () => void;
+        explain?: () => void;
+        refresh?: () => void;
+      }) => void
+    ) {
+      accept({
+        run: canRun ? onRunAggregation : undefined,
+        explain: canExplain
+          ? () =>
+              onExplainAggregation(
+                hasSearchStage ? 'raw-output' : 'visual-tree'
+              )
+          : undefined,
+        refresh: canRun ? onRunAggregation : undefined,
+      });
+    }
+    registry.on('get-aggregation-commands', collect);
+    return () => {
+      registry.removeListener('get-aggregation-commands', collect);
+    };
+  }, [
+    registry,
+    canRun,
+    canExplain,
+    hasSearchStage,
+    onRunAggregation,
+    onExplainAggregation,
+  ]);
 
   return (
     <div className={containerStyles}>

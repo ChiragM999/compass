@@ -103,6 +103,7 @@ const darkThemeStyles = css({
 });
 
 type WorkspaceContainerProps = {
+  overlay?: React.ReactNode;
   toolbar?: React.ReactNode | (() => React.ReactNode);
   toolbarRef?: React.Ref<HTMLDivElement>;
   scrollableContainerRef?: React.Ref<HTMLDivElement>;
@@ -114,6 +115,7 @@ function WorkspaceContainer({
   className,
   children,
   toolbar,
+  overlay,
   toolbarRef,
   scrollableContainerRef,
   initialTopInView = true,
@@ -175,6 +177,7 @@ function WorkspaceContainer({
             ></div>
           </div>
         )}
+        {overlay}
         <div ref={scrollableContainerRef} className={workspaceContentStyles}>
           {typeof children === 'function' ? (
             children(attachSentinel)

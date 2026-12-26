@@ -15,7 +15,11 @@ import {
 import type { CollectionTabPluginMetadata } from '@mongodb-js/compass-collection';
 import { useAssistantActions } from '@mongodb-js/compass-assistant';
 import type { ExplainPlanModalState } from '../stores/explain-plan-modal-store';
-import { closeExplainPlanModal } from '../stores/explain-plan-modal-store';
+import {
+  closeExplainPlanModal,
+  keepBaseline,
+  removeBaseline,
+} from '../stores/explain-plan-modal-store';
 import { ExplainPlanView } from './explain-plan-view';
 
 export type ExplainPlanModalProps = Partial<
@@ -28,10 +32,14 @@ export type ExplainPlanModalProps = Partial<
     | 'error'
     | 'operationType'
     | 'initialViewType'
+    | 'baseline'
+    | 'currentSummary'
   >
 > &
   Pick<CollectionTabPluginMetadata, 'namespace' | 'isDataLake'> & {
-    onModalClose(): void;
+    onModalClose: () => void;
+    onKeepBaseline?: () => void;
+    onRemoveBaseline?: () => void;
   };
 
 const explainPlanModalContentStyles = css({
@@ -83,6 +91,14 @@ const tooltipTriggerStyles = css({
   justifyContent: 'center',
 });
 
+const footerActionsStyles = css({
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'flex-end',
+  flexWrap: 'wrap',
+  gap: spacing[200],
+});
+
 const loaderContainerStyles = css({
   height: '100%',
   display: 'flex',
@@ -110,6 +126,10 @@ export const ExplainPlanModal: React.FunctionComponent<
   operationType,
   initialViewType = 'tree',
   onModalClose,
+  baseline,
+  currentSummary,
+  onKeepBaseline,
+  onRemoveBaseline,
 }) => {
   const { interpretExplainPlan } = useAssistantActions();
 
@@ -186,14 +206,31 @@ export const ExplainPlanModal: React.FunctionComponent<
             rawExplainPlan={rawExplainPlan}
             error={error}
             initialViewType={initialViewType}
+            baseline={baseline === currentSummary ? null : baseline}
+            currentSummary={currentSummary}
           ></ExplainPlanView>
         )}
       </div>
 
       <ModalFooter>
-        <Button onClick={onModalClose} data-testid="explain-close-button">
-          {status === 'loading' ? 'Cancel' : 'Close'}
-        </Button>
+        <div className={footerActionsStyles}>
+          {baseline && (
+            <>
+              <span role="status">
+                {baseline === currentSummary || !currentSummary
+                  ? 'Baseline kept. Run another Explain to compare.'
+                  : 'Baseline kept'}
+              </span>
+              <Button onClick={onRemoveBaseline}>Remove</Button>
+            </>
+          )}
+          {!baseline && status === 'ready' && currentSummary && (
+            <Button onClick={onKeepBaseline}>Keep for comparison</Button>
+          )}
+          <Button onClick={onModalClose} data-testid="explain-close-button">
+            {status === 'loading' ? 'Cancel' : 'Close'}
+          </Button>
+        </div>
       </ModalFooter>
     </Modal>
   );
@@ -209,10 +246,14 @@ const ConnectedExplainPlanModal = connect(
       error: state.error,
       operationType: state.operationType,
       initialViewType: state.initialViewType,
+      baseline: state.baseline,
+      currentSummary: state.currentSummary,
     };
   },
   {
     onModalClose: closeExplainPlanModal,
+    onKeepBaseline: keepBaseline,
+    onRemoveBaseline: removeBaseline,
   }
 )(ExplainPlanModal);
 

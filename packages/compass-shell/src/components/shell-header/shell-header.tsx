@@ -7,7 +7,6 @@ import {
   palette,
   SpinLoader,
   withDarkMode,
-  useHotkeys,
 } from '@mongodb-js/compass-components';
 import React from 'react';
 
@@ -100,14 +99,6 @@ export const ShellHeader = ({
 }: {
   darkMode: boolean | undefined;
 } & ShellHeaderProps) => {
-  useHotkeys(
-    'ctrl + `',
-    onShellToggleClicked ??
-      (() => {
-        // noop
-      })
-  );
-
   const showCollapseExpandChevron = !!onShellToggleClicked;
   const renderPlainHeaderText = !onShellToggleClicked;
 

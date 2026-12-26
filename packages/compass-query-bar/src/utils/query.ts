@@ -1,6 +1,9 @@
 import { toJSString } from '@mongodb-js/shell-bson-parser';
 import type { UserPreferences } from '@mongodb-js/compass-preferences-model';
-import { isEqual } from 'lodash';
+import { isEqual, isPlainObject } from 'lodash';
+import { ObjectId } from 'bson';
+import type { Document } from 'mongodb';
+import { convertFilterObjectIds } from '@mongodb-js/compass-field-store';
 import { prettify } from '@mongodb-js/compass-editor';
 
 import {
@@ -31,6 +34,80 @@ export function mapFormFieldsToQuery(fields: QueryFormFields): BaseQuery {
           return typeof value !== 'undefined';
         })
     ),
+  };
+}
+
+function isFilterDocument(value: unknown): value is Document {
+  return isPlainObject(value);
+}
+
+function valuesAtPath(value: unknown, path: string[]): unknown[] {
+  if (path.length === 0) return [value];
+  const [key, ...rest] = path;
+  if (Array.isArray(value)) {
+    const nested = value.flatMap((item: unknown) => valuesAtPath(item, path));
+    if (/^(0|[1-9]\d*)$/.test(key) && Object.hasOwn(value, key)) {
+      return [
+        ...nested.filter((entry) => entry !== undefined),
+        ...valuesAtPath(value[Number(key)], rest),
+      ];
+    }
+    return nested.length ? nested : [undefined];
+  }
+  if (!isPlainObject(value) || !value || !Object.hasOwn(value, key))
+    return [undefined];
+  return valuesAtPath(Reflect.get(value, key), rest);
+}
+
+export function convertQueryForFind(
+  fields: QueryFormFields,
+  readLoadedDocuments?: () => Document[],
+  // Types of _id seen in this collection, also when nothing is loaded now
+  readKnownIdTypes?: () => string[]
+) {
+  const query = mapFormFieldsToQuery(fields);
+  const fieldValues = new Map<string, unknown[]>();
+  let documents: Document[] | undefined;
+  function getValues(path: string) {
+    const known = fieldValues.get(path);
+    if (known) return known;
+    documents ??= readLoadedDocuments?.() ?? [];
+    const keys = path.split('.');
+    const values = documents.flatMap((document) =>
+      valuesAtPath(document, keys)
+    );
+    fieldValues.set(path, values);
+    return values;
+  }
+
+  const { filter, convertedDates, convertedText, conversionPaths } =
+    convertFilterObjectIds(
+      query.filter,
+      (path) =>
+        getValues(path)
+          .flat(Infinity)
+          .flatMap((value: unknown) => {
+            if (value === undefined || Array.isArray(value)) return [];
+            if (value instanceof ObjectId) return ['ObjectId'];
+            return [typeof value === 'string' ? 'String' : 'Other'];
+          }),
+      (hex) => new ObjectId(hex),
+      (path) => {
+        const values = getValues(path);
+        const known = path === '_id' ? (readKnownIdTypes?.() ?? []) : [];
+        if (known.some((type) => type !== 'ObjectId')) return false;
+        const loaded = values.filter((value) => value !== undefined);
+        return loaded.length || path !== '_id'
+          ? values.length > 0 &&
+              values.every((value) => value instanceof ObjectId)
+          : known.length > 0;
+      }
+    );
+  return {
+    query: isFilterDocument(filter) ? { ...query, filter } : query,
+    convertedDates,
+    convertedText,
+    conversionPaths,
   };
 }
 

@@ -2,6 +2,7 @@ import type { ComponentProps } from 'react';
 import React from 'react';
 import {
   cleanup,
+  fireEvent,
   render,
   userEvent,
 } from '@mongodb-js/testing-library-compass';
@@ -27,38 +28,41 @@ describe('FocusModeModalHeader', function () {
     props: Partial<ComponentProps<typeof FocusModeModalHeader>> = {}
   ) {
     return render(
-      <FocusModeModalHeader
-        isEnabled
-        env={'on-prem'}
-        isSearchIndexesSupported={false}
-        onCreateSearchIndex={noop}
-        stage={{} as any}
-        stageIndex={0}
-        stages={[
-          {
-            idxInStore: 0,
-            stageOperator: '$match',
-          },
-          {
-            idxInStore: 1,
-            stageOperator: '$limit',
-          },
-          {
-            idxInStore: 2,
-            stageOperator: '$project',
-          },
-        ]}
-        isRerankFirstStage={false}
-        hasSearchIndex={false}
-        isSearchIndexesLoading={false}
-        onRefreshSearchIndexes={noop}
-        onAddSearchStageBefore={noop}
-        onAddStageClick={noop}
-        onStageSelect={noop}
-        onStageDisabledToggleClick={noop}
-        onCloseFocusMode={noop}
-        {...props}
-      ></FocusModeModalHeader>
+      <div data-testid="focus-mode-modal">
+        <div role="textbox" contentEditable />
+        <FocusModeModalHeader
+          isEnabled
+          env={'on-prem'}
+          isSearchIndexesSupported={false}
+          onCreateSearchIndex={noop}
+          stage={{} as any}
+          stageIndex={0}
+          stages={[
+            {
+              idxInStore: 0,
+              stageOperator: '$match',
+            },
+            {
+              idxInStore: 1,
+              stageOperator: '$limit',
+            },
+            {
+              idxInStore: 2,
+              stageOperator: '$project',
+            },
+          ]}
+          isRerankFirstStage={false}
+          hasSearchIndex={false}
+          isSearchIndexesLoading={false}
+          onRefreshSearchIndexes={noop}
+          onAddSearchStageBefore={noop}
+          onAddStageClick={noop}
+          onStageSelect={noop}
+          onStageDisabledToggleClick={noop}
+          onCloseFocusMode={noop}
+          {...props}
+        />
+      </div>
     );
   }
 
@@ -80,6 +84,25 @@ describe('FocusModeModalHeader', function () {
         'aria-disabled'
       )
     ).to.equal('true');
+  });
+
+  it('adds a stage before the current one when focus is in an editor', function () {
+    const onAddStageClick = sandbox.spy();
+    const context = renderFocusModeModalHeader({
+      stageIndex: 1,
+      onAddStageClick,
+    });
+    const editor = context.getByRole('textbox');
+    const mac = navigator.userAgent.includes('Mac');
+    fireEvent.keyDown(editor, {
+      key: 'Enter',
+      code: 'Enter',
+      ctrlKey: !mac,
+      metaKey: mac,
+      shiftKey: true,
+    });
+    fireEvent.keyUp(editor, { key: 'Enter', code: 'Enter' });
+    expect(onAddStageClick).to.be.calledOnceWithExactly(0);
   });
 
   it('calls onAddStageClick with correct index when "Add stage before" clicked', async function () {

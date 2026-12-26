@@ -102,7 +102,28 @@ const tooltipContentItemStyles = css({
 const PREVIOUS_STAGE_HOTKEY = 'mod+shift+9';
 const NEXT_STAGE_HOTKEY = 'mod+shift+0';
 const ADD_STAGE_AFTER_HOTKEY = 'mod+shift+a';
-const ADD_STAGE_BEFORE_HOTKEY = 'mod+shift+b';
+const ADD_STAGE_BEFORE_HOTKEY = 'mod+shift+enter';
+
+const hotkeyOptions = {
+  enableOnContentEditable: true,
+  enableOnFormTags: true,
+};
+
+function handleHotkey(action: () => void) {
+  return (event: KeyboardEvent) => {
+    if (
+      event.defaultPrevented ||
+      event.isComposing ||
+      event.keyCode === 229 ||
+      event.getModifierState('AltGraph') ||
+      !(event.target instanceof Element) ||
+      !event.target.closest('[data-testid="focus-mode-modal"]')
+    )
+      return;
+    event.preventDefault();
+    if (!event.repeat) action();
+  };
+}
 
 export const FocusModeModalHeader: React.FunctionComponent<
   FocusModeModalHeaderProps
@@ -210,10 +231,22 @@ export const FocusModeModalHeader: React.FunctionComponent<
     setMenuOpen(false);
   };
 
-  useHotkeys(PREVIOUS_STAGE_HOTKEY, onPreviousStage);
-  useHotkeys(NEXT_STAGE_HOTKEY, onNextStage);
-  useHotkeys(ADD_STAGE_AFTER_HOTKEY, onAddStageAfter);
-  useHotkeys(ADD_STAGE_BEFORE_HOTKEY, onAddStageBefore);
+  useHotkeys(
+    PREVIOUS_STAGE_HOTKEY,
+    handleHotkey(onPreviousStage),
+    hotkeyOptions
+  );
+  useHotkeys(NEXT_STAGE_HOTKEY, handleHotkey(onNextStage), hotkeyOptions);
+  useHotkeys(
+    ADD_STAGE_AFTER_HOTKEY,
+    handleHotkey(onAddStageAfter),
+    hotkeyOptions
+  );
+  useHotkeys(
+    ADD_STAGE_BEFORE_HOTKEY,
+    handleHotkey(onAddStageBefore),
+    hotkeyOptions
+  );
 
   const stageSelectLabels = stages.map(
     ({ stageOperator, idxInStore }, index) => {

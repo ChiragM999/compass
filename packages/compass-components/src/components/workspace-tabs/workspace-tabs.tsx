@@ -483,7 +483,14 @@ function WorkspaceTabs({
       priorFocus.current?.focus({ preventScroll: true });
     };
     const down = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey || target)) return;
+      if (
+        e.defaultPrevented ||
+        e.isComposing ||
+        e.keyCode === 229 ||
+        e.getModifierState('AltGraph') ||
+        !(e.ctrlKey || e.metaKey || target)
+      )
+        return;
       if (hasOpenWorkspaceDialog()) {
         setTarget(null);
         return;
@@ -555,11 +562,12 @@ function WorkspaceTabs({
     const down = (event: KeyboardEvent) => handlers.current?.down(event);
     const up = (event: KeyboardEvent) => handlers.current?.up(event);
     const cancel = () => handlers.current?.cancel();
-    window.addEventListener('keydown', down, true);
+    // Window capture gives the workspace leader first refusal.
+    document.addEventListener('keydown', down, true);
     window.addEventListener('keyup', up, true);
     window.addEventListener('blur', cancel);
     return () => {
-      window.removeEventListener('keydown', down, true);
+      document.removeEventListener('keydown', down, true);
       window.removeEventListener('keyup', up, true);
       window.removeEventListener('blur', cancel);
     };

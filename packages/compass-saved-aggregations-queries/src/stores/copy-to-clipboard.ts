@@ -1,6 +1,16 @@
-import { EJSON } from 'bson';
+import { EJSON, Long, Timestamp } from 'bson';
 import type { FavoriteQuery } from '@mongodb-js/my-queries-storage';
+import { mapValues } from '@mongodb-js/my-queries-storage/provider';
 import type { SavedQueryAggregationThunkAction } from './index';
+
+// Relaxed EJSON rounds a Long that a JavaScript number cannot hold.
+function keepLargeLong(value: unknown): unknown {
+  return value instanceof Long &&
+    !(value instanceof Timestamp) &&
+    !Number.isSafeInteger(value.toNumber())
+    ? { $numberLong: value.toString() }
+    : value;
+}
 
 function formatQuery(query: FavoriteQuery) {
   const {
@@ -15,17 +25,20 @@ function formatQuery(query: FavoriteQuery) {
     update,
   } = query;
   return EJSON.stringify(
-    {
-      collation,
-      filter,
-      ...(hint != null && { hint }),
-      limit,
-      ...(maxTimeMS != null && { maxTimeMS }),
-      project,
-      skip,
-      sort,
-      ...(update != null && { update }),
-    },
+    mapValues(
+      {
+        collation,
+        filter,
+        ...((hint ?? null) !== null && { hint }),
+        limit,
+        ...((maxTimeMS ?? null) !== null && { maxTimeMS }),
+        project,
+        skip,
+        sort,
+        ...((update ?? null) !== null && { update }),
+      },
+      keepLargeLong
+    ),
     undefined,
     2
   );

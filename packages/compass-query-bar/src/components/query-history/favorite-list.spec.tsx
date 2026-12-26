@@ -6,6 +6,7 @@ import {
   screen,
   cleanup,
   userEvent,
+  within,
 } from '@mongodb-js/testing-library-compass';
 
 import { FavoriteList } from './favorite-list';
@@ -16,6 +17,7 @@ function renderFavoriteList(
   return render(
     <FavoriteList
       onApply={props?.onApply || Sinon.spy()}
+      onOpenElsewhere={props?.onOpenElsewhere || Sinon.spy()}
       onDelete={props?.onDelete || Sinon.spy()}
       onUpdateFavoriteChoosen={props?.onUpdateFavoriteChoosen || Sinon.spy()}
       queries={props?.queries || []}
@@ -47,6 +49,7 @@ describe('Favorite List [Component]', function () {
               _id: 1,
               filter: { a: 1 },
               update: { $set: { a: 2 } },
+              _lastExecuted: new Date(),
             } as any,
           ],
         });
@@ -54,7 +57,7 @@ describe('Favorite List [Component]', function () {
 
       it('does nothing when clicked', function () {
         const queryItem = screen.getByTestId('favorite-query-list-item');
-        userEvent.click(queryItem);
+        userEvent.click(within(queryItem).getAllByRole('button')[0]);
 
         expect(onApplySpy).to.not.be.called;
       });
@@ -73,6 +76,7 @@ describe('Favorite List [Component]', function () {
               _id: 1,
               filter: { a: 1 },
               update: { $set: { a: 2 } },
+              _lastExecuted: new Date(),
             } as any,
           ],
         });
@@ -80,7 +84,7 @@ describe('Favorite List [Component]', function () {
 
       it('calls on apply when clicked', function () {
         const queryItem = screen.getByTestId('favorite-query-list-item');
-        userEvent.click(queryItem);
+        userEvent.click(within(queryItem).getAllByRole('button')[0]);
 
         expect(onApplySpy).to.have.been.called;
         expect(onUpdateFavoriteChoosenSpy).to.have.been.called;

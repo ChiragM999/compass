@@ -15,15 +15,64 @@ import {
   BSONSymbol,
   Decimal128,
 } from 'bson';
+import sinon from 'sinon';
 import { expect } from 'chai';
-import { render, cleanup, screen } from '@mongodb-js/testing-library-compass';
+import {
+  render,
+  cleanup,
+  fireEvent,
+  screen,
+} from '@mongodb-js/testing-library-compass';
 import BSONValue, {
   formatBSONCellText,
   renderBSONCellValue,
 } from './bson-value';
 import { BSONDisplayOptionsProvider } from './document-list/bson-display-options-context';
 
+import { numberDateTitle } from './document-list/number-date';
+
 describe('BSONValue', function () {
+  it('shows a possible date for a number only on hover', function () {
+    render(
+      <BSONDisplayOptionsProvider timezone="America/New_York">
+        <BSONValue type="Double" value={new Double(1764547200000)} />
+        <BSONValue type="Double" value={new Double(9876543210)} />
+      </BSONDisplayOptionsProvider>
+    );
+    const possible = screen.getByTitle('1764547200000');
+    const phone = screen.getByTitle('9876543210');
+    fireEvent.mouseEnter(possible);
+    fireEvent.mouseEnter(phone);
+    expect(possible.title).to.include('If this is a time: November 30, 2025');
+    expect(phone.title).to.equal('9876543210');
+  });
+
+  it('recognizes exact Unix seconds and milliseconds in range', function () {
+    expect(numberDateTitle('Int32', new Int32(1000000000), 'UTC')).to.include(
+      'September 9, 2001'
+    );
+    expect(
+      numberDateTitle('Int64', Long.fromString('1764547200000'), 'UTC')
+    ).to.include('December 1, 2025');
+    expect(numberDateTitle('Int64', 1764547200n, 'UTC')).to.include(
+      'December 1, 2025'
+    );
+    for (const value of [
+      999999999,
+      4102444800,
+      4102444800000,
+      '1764547200',
+      -1764547200,
+      1764547200.5,
+      Long.MAX_VALUE,
+    ]) {
+      expect(numberDateTitle('Int64', value, 'UTC')).to.equal(undefined);
+    }
+    expect(numberDateTitle('Decimal128', 1764547200, 'UTC')).to.equal(
+      undefined
+    );
+  });
+
   it('shares cell labels and titles while leaving rich values to their renderers', function () {
     const id = new ObjectId();
     const text = formatBSONCellText('ObjectId', id);
@@ -39,6 +88,17 @@ describe('BSONValue', function () {
       'MinKey()'
     );
     expect(formatBSONCellText('Date', new Date())).to.be.undefined;
+  });
+
+  it('computes the creation time in a fast cell only on hover', function () {
+    const id = new ObjectId('692cda800000000000000000');
+    const getTimestamp = sinon.spy(id, 'getTimestamp');
+    render(renderBSONCellValue('ObjectId', id));
+    const value = screen.getByTitle(id.toHexString());
+    expect(getTimestamp).not.to.have.been.called;
+    fireEvent.mouseEnter(value);
+    expect(getTimestamp).to.have.been.calledOnce;
+    expect(value.title).to.include('Created ');
   });
 
   const valuesToRender = [

@@ -135,7 +135,7 @@ const TopStore = Reflux.createStore({
       const times = response?.times;
       const doc = times ?? response?.totals ?? {};
       const numCores = this.mongoDBInstance.host.cpu_cores;
-      // Microseconds since the last sample. Polling pauses while the window is hidden
+      // Microseconds since the last sample. Polling can pause while the window is hidden
       const cadence = (now - this.sampledAt) * 1000;
       this.sampledAt = now;
       let incomplete = false;
@@ -243,6 +243,8 @@ const TopStore = Reflux.createStore({
       totals = this.allOps[this.endPause];
       error = this.errored[this.endPause];
     } else {
+      // Only the last xLength samples are ever shown. Not trimmed while paused,
+      // because endPause is an index into these lists
       if (this.allOps.length > this.xLength * 2) {
         this.allOps = this.allOps.slice(-this.xLength);
         this.errored = this.errored.slice(-this.xLength);

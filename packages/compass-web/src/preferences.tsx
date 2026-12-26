@@ -33,6 +33,8 @@ export const DEFAULT_COMPASS_WEB_PREFERENCES = {
   enableAtlasSignIn: false,
   enablePerformanceAdvisorBanner: true,
   enableMyQueries: false,
+  enableFieldValueFile: false,
+  enableQueryHistory: false,
   maximumNumberOfActiveConnections: 10,
   trackUsageStatistics: true,
   enableShell: false,

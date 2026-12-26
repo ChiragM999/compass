@@ -20,7 +20,8 @@ type Row = {
 const CurrentOpComponent: React.FunctionComponent<{
   store: any;
   interval: number;
-}> = ({ store, interval }) => {
+  pollInBackground: boolean;
+}> = ({ store, interval, pollInBackground }) => {
   const [state, setState] = useState<{
     error: Error | null;
     data: Row[];
@@ -57,10 +58,10 @@ const CurrentOpComponent: React.FunctionComponent<{
 
   useEffect(() => {
     const timerInterval = timer.interval(() => {
-      if (!document.hidden) Actions.currentOp();
+      if (pollInBackground || !document.hidden) Actions.currentOp();
     }, interval);
     return () => timerInterval.stop();
-  }, [interval, store]);
+  }, [interval, pollInBackground, store]);
 
   const track = useTelemetry();
   const connectionInfoRef = useConnectionInfoRef();

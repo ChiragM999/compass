@@ -11,18 +11,18 @@ import type {
   CollectionTabInfo,
 } from '@mongodb-js/workspace-info';
 import { useSyncAssistantGlobalState } from '@mongodb-js/compass-assistant';
+import { usePreference } from '@mongodb-js/compass-preferences-model/provider';
 import {
   getActiveTab,
   type WorkspacesState,
   type OpenWorkspaceOptions,
 } from '../stores/workspaces';
 
-import GoToLauncher from './go-to-launcher';
-import { isModKey, TOGGLE_SIDEBAR_EVENT } from './commands';
-import { usePreference } from '@mongodb-js/compass-preferences-model/provider';
 import { rememberCollection } from '../stores/collection-navigation';
 import { connect } from '../stores/context';
 import { WorkspacesServiceProvider } from '../provider';
+import GoToLauncher from './go-to-launcher';
+import { TOGGLE_SIDEBAR_EVENT } from './commands';
 import Workspaces from './workspaces';
 
 type WorkspacesWithSidebarProps = {
@@ -136,19 +136,8 @@ const WorkspacesWithSidebar: React.FunctionComponent<
   const [sidebarHidden, setSidebarHidden] = useState(false);
   useEffect(() => {
     const toggle = () => setSidebarHidden((hidden) => !hidden);
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.code === 'KeyB' && isModKey(event) && !event.shiftKey) {
-        event.preventDefault();
-        event.stopPropagation();
-        if (!event.repeat) {
-          toggle();
-        }
-      }
-    };
-    window.addEventListener('keydown', onKeyDown, true);
     window.addEventListener(TOGGLE_SIDEBAR_EVENT, toggle);
     return () => {
-      window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener(TOGGLE_SIDEBAR_EVENT, toggle);
     };
   }, []);

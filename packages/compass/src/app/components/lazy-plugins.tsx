@@ -1,3 +1,4 @@
+import { useConnectionsList } from '@mongodb-js/compass-connections/provider';
 import React, {
   Suspense,
   lazy,
@@ -439,7 +440,9 @@ function preloadOnFeatureIntent({ target }: Event) {
   }
   if (target.closest('[aria-label="Data Modeling"]')) {
     DataModelingWorkspaceTab.preload();
-  } else if (target.closest('[data-testid="crud-export-to-language-button"]')) {
+  } else if (
+    target.closest('[data-testid="crud-export-collection-show-actions"]')
+  ) {
     void loadExportToLanguagePlugin().catch(() => {
       // Opening the modal will surface a load failure.
     });
@@ -494,6 +497,20 @@ export const MyQueriesWorkspace = workspace(
 export const CompassSettingsPlugin = modal(
   useGlobalAppRegistry,
   ['open-compass-settings'],
-  async () =>
-    (await import('@mongodb-js/compass-settings')).CompassSettingsPlugin
+  async () => {
+    const { CompassSettingsPlugin: Plugin, FieldValueConnectionsProvider } =
+      await import('@mongodb-js/compass-settings');
+    return function SettingsWithConnections() {
+      const connections = useConnectionsList(
+        ({ info }) => !!info.savedConnectionType
+      );
+      return (
+        <FieldValueConnectionsProvider
+          value={connections.map(({ info, title }) => ({ id: info.id, title }))}
+        >
+          <Plugin />
+        </FieldValueConnectionsProvider>
+      );
+    };
+  }
 );

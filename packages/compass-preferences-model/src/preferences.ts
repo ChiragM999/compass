@@ -1,4 +1,9 @@
+import type {
+  QueryHistoryTransport,
+  createFieldValueCatalog,
+} from '@mongodb-js/compass-user-data';
 import { type Logger } from '@mongodb-js/compass-logging';
+import { isEqual } from 'lodash';
 
 import type { ParsedGlobalPreferencesResult } from './global-config';
 import type {
@@ -11,12 +16,15 @@ import type {
   CompassRunningEnvironment,
 } from './preferences-schema';
 import { getAllPreferencesProps } from './preferences-schema';
+import { validateDateShortcuts } from './date-shortcuts';
 import { InMemoryStorage } from './preferences-in-memory-storage';
 import type { PreferencesStorage } from './preferences-storage';
 import type { FeatureFlags } from './feature-flags';
 import type { getActiveUser } from '.';
 
 export interface PreferencesAccess {
+  queryHistory?: QueryHistoryTransport;
+  fieldValues?: ReturnType<typeof createFieldValueCatalog>;
   savePreferences(
     attributes: Partial<UserPreferences>
   ): Promise<AllPreferences>;
@@ -160,6 +168,11 @@ export class Preferences {
     if (Object.keys(attributes).length === 0) {
       return originalPreferences;
     }
+    if (attributes.dateShortcuts !== undefined) {
+      const dateShortcuts = validateDateShortcuts(attributes.dateShortcuts);
+      if (!dateShortcuts) throw new Error('Invalid date shortcuts');
+      attributes = { ...attributes, dateShortcuts };
+    }
     try {
       await this._preferencesStorage.updatePreferences(attributes);
     } catch (err) {
@@ -186,9 +199,10 @@ export class Preferences {
     newPreferences: AllPreferences
   ): void {
     const changedPreferences = Object.fromEntries(
-      Object.entries(newPreferences).filter(
-        ([key, value]) =>
-          value !== originalPreferences[key as keyof AllPreferences]
+      Object.entries(newPreferences).filter(([key, value]) =>
+        key === 'dateShortcuts'
+          ? !isEqual(value, originalPreferences.dateShortcuts)
+          : value !== originalPreferences[key as keyof AllPreferences]
       )
     );
     if (Object.keys(changedPreferences).length > 0) {

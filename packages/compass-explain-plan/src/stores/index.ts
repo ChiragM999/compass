@@ -6,6 +6,7 @@ import type AppRegistry from '@mongodb-js/compass-app-registry';
 import type { CollectionTabPluginMetadata } from '@mongodb-js/compass-collection';
 import type {
   ConnectionInfoRef,
+  ConnectionsService,
   DataService,
 } from '@mongodb-js/compass-connections/provider';
 import type { Logger } from '@mongodb-js/compass-logging/provider';
@@ -17,6 +18,7 @@ import {
   INITIAL_STATE,
   openExplainPlanModal,
   openExplainPlanForInterpret,
+  resetExplainPlan,
 } from './explain-plan-modal-store';
 
 type ExplainPlanInput =
@@ -55,6 +57,7 @@ export type ExplainPlanModalServices = {
   logger: Logger;
   track: TrackFunction;
   connectionInfoRef: ConnectionInfoRef;
+  connections: Pick<ConnectionsService, 'on' | 'removeListener'>;
   preferences: PreferencesAccess;
   localAppRegistry: AppRegistry;
   compassAssistant: CompassAssistantService;
@@ -63,7 +66,7 @@ export type ExplainPlanModalServices = {
 export function activatePlugin(
   { namespace, isDataLake }: ExplainPlanModalConfigureStoreOptions,
   services: ExplainPlanModalServices,
-  { on, cleanup }: ActivateHelpers
+  { on, cleanup, addCleanup }: ActivateHelpers
 ) {
   const store = createStore(
     reducer,
@@ -82,6 +85,15 @@ export function activatePlugin(
       openExplainPlanForInterpret(event as OpenExplainPlanForInterpretEvent)
     );
   });
+
+  const { id: connectionId } = services.connectionInfoRef.current;
+  on(services.connections, 'disconnected', (disconnectedId: string) => {
+    if (disconnectedId === connectionId) {
+      store.dispatch(resetExplainPlan());
+    }
+  });
+
+  addCleanup(() => store.dispatch(resetExplainPlan()));
 
   return { store, deactivate: cleanup };
 }

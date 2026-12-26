@@ -3,6 +3,8 @@ import { expect } from 'chai';
 import sinon from 'sinon';
 import {
   act,
+  fireEvent,
+  render,
   screen,
   within,
   userEvent,
@@ -17,9 +19,12 @@ import {
   type DocumentCommands,
   IsVisibleWorkspaceTabContext,
 } from '@mongodb-js/compass-workspaces/provider';
-import { renderWithQueryBar } from '../../test/render-with-query-bar';
-import { CrudToolbar } from './crud-toolbar';
 import { ConfirmationModalArea } from '@mongodb-js/compass-components';
+import { renderWithQueryBar } from '../../test/render-with-query-bar';
+import { useChosenFields } from '../hooks/use-chosen-fields';
+import { resetChosenFields } from '../utils/chosen-fields';
+import { CrudToolbar } from './crud-toolbar';
+import { FieldsMenu } from './fields-menu';
 
 const noop = () => {
   /* noop */
@@ -44,7 +49,6 @@ describe('CrudToolbar Component', function () {
         count={55}
         end={20}
         getPage={noop}
-        lastCountRunMaxTimeMS={12345}
         insertDataHandler={noop}
         loadingCount={false}
         onStopLoading={noop}
@@ -83,6 +87,63 @@ describe('CrudToolbar Component', function () {
 
   beforeEach(async function () {
     preferences = await createSandboxFromDefaultPreferences();
+  });
+
+  it('chooses fields and restores the layout for the same collection name', async function () {
+    const namespace = 'staging.chosen-fields-toolbar-test';
+    const otherNamespace = 'production.chosen-fields-toolbar-test';
+    const docs = [{ _id: 1, status: 'open', total: 500 }];
+    function Menu({ ns }: { ns: string }) {
+      return (
+        <FieldsMenu
+          namespace={ns}
+          docs={docs}
+          view="List"
+          choice={useChosenFields(ns)}
+          hasProjection={false}
+          hasUnsavedEdits={() => false}
+        />
+      );
+    }
+
+    const view = render(<Menu ns={namespace} />);
+    try {
+      fireEvent.click(screen.getByRole('button', { name: 'Fields' }));
+      fireEvent.click(screen.getByRole('checkbox', { name: 'status' }));
+      fireEvent.click(screen.getByRole('radio', { name: 'Only chosen' }));
+      const button = screen.getByRole('button', { name: 'Fields' });
+      expect(button.textContent).to.equal('2 fields');
+      fireEvent.click(screen.getByRole('checkbox', { name: 'status' }));
+      expect(button.textContent).to.equal('1 field');
+      fireEvent.click(screen.getByRole('checkbox', { name: 'status' }));
+      view.unmount();
+      render(<Menu ns={otherNamespace} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Fields' }));
+      expect(screen.getByRole('checkbox', { name: 'status' })).to.have.property(
+        'checked',
+        true
+      );
+      expect(
+        screen.getByRole('radio', { name: 'Only chosen' })
+      ).to.have.property('checked', true);
+      fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
+      expect(screen.getByRole('checkbox', { name: 'status' })).to.have.property(
+        'checked',
+        false
+      );
+      const fields = screen.getByRole('button', { name: 'Fields' });
+      for (const role of ['radio', 'checkbox']) {
+        const input = screen.getAllByRole(role)[0];
+        input.focus();
+        expect(document.activeElement).to.equal(input);
+        fireEvent.keyDown(input, { key: 'Escape' });
+        expect(fields).to.have.attribute('aria-expanded', 'false');
+        await waitFor(() => expect(document.activeElement).to.equal(fields));
+        fireEvent.click(fields);
+      }
+    } finally {
+      act(() => resetChosenFields(namespace));
+    }
   });
 
   it('offers its commands only while it is visible', function () {
@@ -341,7 +402,7 @@ describe('CrudToolbar Component', function () {
     });
 
     expect(screen.getByTestId('crud-document-count-display')).to.have.text(
-      '5 – 25 of 200'
+      '5–25 of 200'
     );
   });
 
@@ -361,11 +422,33 @@ describe('CrudToolbar Component', function () {
     });
 
     expect(exportSpy.called).to.be.false;
-    userEvent.click(screen.getByText('Export Data'));
-    userEvent.click(screen.getByText('Export the full collection'));
+    userEvent.click(screen.getByRole('button', { name: 'Export' }));
+    userEvent.click(screen.getByText('Export the full collection…'));
 
     expect(exportSpy.calledOnce).to.be.true;
     expect(exportSpy.firstCall.args[0]).to.be.true;
+  });
+
+  it('offers code export when file export is disabled', async function () {
+    await preferences.savePreferences({ enableImportExport: false });
+    const onOpenExportToLanguage = sinon.spy();
+    renderCrudToolbar({ onOpenExportToLanguage });
+
+    userEvent.click(screen.getByRole('button', { name: 'Export' }));
+    expect(screen.queryByText('Export query results…')).not.to.exist;
+    userEvent.click(screen.getByText('Export query as code…'));
+    expect(onOpenExportToLanguage).to.have.been.calledOnce;
+  });
+
+  it('sends the query to the dialog for another connection', function () {
+    const { localAppRegistry } = renderCrudToolbar();
+    const onOpen = sinon.spy();
+    localAppRegistry.on('open-query-elsewhere', onOpen);
+
+    userEvent.click(screen.getByRole('button', { name: 'Export' }));
+    userEvent.click(screen.getByText('Open query in another connection…'));
+    expect(onOpen).to.have.been.calledOnce;
+    expect(onOpen.firstCall.args[0]).to.have.nested.property('query.filter');
   });
 
   describe('bulk actions menu', function () {
@@ -393,6 +476,16 @@ describe('CrudToolbar Component', function () {
       ).to.equal('true');
     });
 
+    it('disables Bulk and explains when filter conditions block writes', async function () {
+      const reason =
+        'Finish editing the filter conditions and run Find to enable bulk writes.';
+      renderCrudToolbar({ bulkWriteBlockedReason: reason });
+      const bulk = screen.getByRole('button', { name: 'Bulk' });
+      expect(bulk).to.have.attribute('aria-disabled', 'true');
+      userEvent.hover(bulk);
+      expect(await screen.findByText(reason)).to.be.visible;
+    });
+
     it('should propagate bulk update click events', function () {
       const onUpdateButtonClickedSpy = sinon.spy();
 
@@ -414,15 +507,22 @@ describe('CrudToolbar Component', function () {
     });
   });
 
-  describe('Output Options', function () {
+  describe('Page options', function () {
     describe('table view', function () {
       it('should be disabled', function () {
         renderCrudToolbar({
           activeDocumentView: 'Table',
         });
 
-        expect(screen.getByTitle('Output Options')).to.have.attribute(
-          'aria-disabled',
+        userEvent.click(screen.getByTitle('Page options'));
+        expect(
+          screen.getByRole('menuitem', { name: 'Expand all documents' })
+        ).to.have.attribute('aria-disabled', 'true');
+        expect(
+          screen.getByRole('menuitem', { name: 'Collapse all documents' })
+        ).to.have.attribute('aria-disabled', 'true');
+        expect(screen.getByRole('menuitem', { name: '25' })).to.have.attribute(
+          'aria-current',
           'true'
         );
       });
@@ -436,7 +536,7 @@ describe('CrudToolbar Component', function () {
           onExpandAllClicked,
         });
 
-        userEvent.click(screen.getByTitle('Output Options'));
+        userEvent.click(screen.getByTitle('Page options'));
         const expandAllBtn = screen.getByText('Expand all documents');
         expect(expandAllBtn).to.be.visible;
         userEvent.click(expandAllBtn);
@@ -450,7 +550,7 @@ describe('CrudToolbar Component', function () {
           onCollapseAllClicked,
         });
 
-        userEvent.click(screen.getByTitle('Output Options'));
+        userEvent.click(screen.getByTitle('Page options'));
         const collapseAllBtn = screen.getByText('Collapse all documents');
         expect(collapseAllBtn).to.be.visible;
         userEvent.click(collapseAllBtn);
@@ -529,31 +629,27 @@ describe('CrudToolbar Component', function () {
     });
   });
 
-  describe('when there is an operation timed out error', function () {
-    beforeEach(function () {
-      renderCrudToolbar({
-        error: {
-          name: 'MongoServerError',
-          message: 'pineapple',
-          code: {
-            value: 50,
-          },
-        },
-      });
+  it('offers a longer retry and Explain after a Find times out', function () {
+    const onRetryFind = sinon.spy();
+    const onExplainFind = sinon.spy();
+    const error = Object.assign(new Error('timeout'), {
+      name: 'MongoServerError',
+      code: 50,
     });
+    renderCrudToolbar({ error, onRetryFind, onExplainFind });
 
-    it('should render the message', function () {
-      expect(screen.queryByText('pineapple')).to.not.exist;
-      expect(
-        screen.getByText(
-          'Operation exceeded time limit. Please try increasing the maxTimeMS for the query in the expanded filter options.'
-        )
-      ).to.be.visible;
-    });
+    expect(screen.getByText('Operation exceeded time limit.')).to.be.visible;
+    userEvent.click(
+      screen.getByRole('button', { name: 'Try again with 5 minutes' })
+    );
+    expect(onRetryFind).to.have.been.calledOnce;
+    const buttons = screen.getAllByRole('button', { name: 'Explain' });
+    userEvent.click(buttons[buttons.length - 1]);
+    expect(onExplainFind).to.have.been.calledOnce;
   });
 
-  describe('documents per page select', function () {
-    it('should render a select to update documents fetched per page', async function () {
+  describe('documents per page', function () {
+    it('should render a button for page options', async function () {
       renderCrudToolbar();
 
       await waitFor(
@@ -561,7 +657,7 @@ describe('CrudToolbar Component', function () {
       );
     });
 
-    it('should call updateDocumentsPerPage when select value changes', async function () {
+    it('should call updateDocumentsPerPage when a page size is selected', async function () {
       const stub = sinon.stub();
       renderCrudToolbar({
         updateMaxDocumentsPerPage: stub,
@@ -579,10 +675,29 @@ describe('CrudToolbar Component', function () {
         expect(stub).to.be.calledWithExactly(size);
       }
     });
+
+    it('reopens with one click while the new page is loading', function () {
+      const updateMaxDocumentsPerPage = sinon.spy();
+      const { rerender } = renderCrudToolbar({ updateMaxDocumentsPerPage });
+
+      const range = screen.getByTestId(testDocumentsPerPageId);
+      userEvent.click(range);
+      userEvent.click(screen.getByTestId('crud-page-size-50'));
+      expect(updateMaxDocumentsPerPage).to.have.been.calledOnceWithExactly(50);
+      expect(range).to.have.attribute('aria-expanded', 'false');
+
+      rerender(getCrudToolbar({ docsPerPage: 50, isFetching: true }));
+      userEvent.click(range);
+      expect(range).to.have.attribute('aria-expanded', 'true');
+      expect(screen.getByTestId('crud-page-size-50')).to.have.attribute(
+        'aria-current',
+        'true'
+      );
+    });
   });
 
-  describe('when count the count is unavailable', function () {
-    it('shows N/A with the count maxTimeMS', async function () {
+  describe('when the count is unavailable', function () {
+    it('shows N/A with an explanation', async function () {
       renderCrudToolbar({
         count: undefined,
       });
@@ -602,8 +717,38 @@ describe('CrudToolbar Component', function () {
       );
 
       const tooltipText = screen.getByRole('tooltip').textContent;
-      expect(tooltipText).to.include('maxTimeMS of 12345.');
+      expect(tooltipText).to.include('Counting may have failed');
     });
+  });
+
+  it('shows the estimated total and query facts while the count is pending', function () {
+    renderCrudToolbar({
+      count: undefined,
+      estimatedCount: 12_300_000,
+      loadingCount: true,
+      queryTimeMS: 38,
+      queryIndex: 'status_1',
+    });
+    expect(screen.getByText('about 12.3 M')).to.be.visible;
+    expect(screen.getByText('38 ms · index status_1')).to.be.visible;
+    expect(screen.getByTitle('38 ms · index status_1')).to.exist;
+  });
+
+  it('keeps the full scan facts available when the warning is shortened', function () {
+    renderCrudToolbar({ queryTimeMS: 38, queryCollectionScan: 'all' });
+    const facts = screen.getByTitle('38 ms · whole collection scanned');
+    expect(facts.textContent).to.include('whole collection scanned');
+    expect(within(facts).getByText('full scan')).to.exist;
+  });
+
+  it('offers Count again in the unavailable count popover', async function () {
+    const onRetryCount = sinon.spy();
+    renderCrudToolbar({ count: undefined, onRetryCount });
+    userEvent.click(
+      screen.getByRole('button', { name: 'Document count unavailable' })
+    );
+    userEvent.click(await screen.findByRole('button', { name: 'Count again' }));
+    expect(onRetryCount).to.have.been.calledOnce;
   });
 
   describe('context menu', function () {

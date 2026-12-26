@@ -1,4 +1,4 @@
-import { promises as fs } from 'node:fs';
+import { constants, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { createLogger } from '@mongodb-js/compass-logging';
 import type { z } from 'zod';
@@ -17,6 +17,7 @@ const { log, mongoLogId } = createLogger('COMPASS-USER-STORAGE');
 
 const validUserDataTypes = [
   'RecentQueries',
+  'QueryHistory',
   'FavoriteQueries',
   'SavedPipelines',
   'DataModelDescriptions',
@@ -71,6 +72,7 @@ export type FileUserDataOptions<Input> = {
   onReadError?: (filename: string) => void;
   serialize?: SerializeContent<Input>;
   deserialize?: DeserializeContent;
+  maxFileBytes?: number;
 };
 
 export type AtlasUserDataOptions<Type extends UserDataType, Input> = {
@@ -132,7 +134,23 @@ export abstract class IUserData<
   ): Promise<boolean>;
 }
 
+async function statIfPresent(filePath: string) {
+  try {
+    return await fs.stat(filePath);
+  } catch (error) {
+    if (
+      error &&
+      typeof error === 'object' &&
+      'code' in error &&
+      error.code === 'ENOENT'
+    )
+      return;
+    throw error;
+  }
+}
+
 export class FileUserData<T extends z.ZodType> extends IUserData<T> {
+  private readonly maxFileBytes?: number;
   private readonly basePath?: string;
   private readonly includeFile?: (filename: string) => boolean;
   private readonly onReadError?: (filename: string) => void;
@@ -143,6 +161,7 @@ export class FileUserData<T extends z.ZodType> extends IUserData<T> {
     dataType: UserDataType,
     {
       basePath,
+      maxFileBytes,
       includeFile,
       onReadError,
       serialize,
@@ -151,6 +170,7 @@ export class FileUserData<T extends z.ZodType> extends IUserData<T> {
   ) {
     super(validator, dataType, { serialize, deserialize });
     this.basePath = basePath;
+    this.maxFileBytes = maxFileBytes;
     this.includeFile = includeFile;
     this.onReadError = onReadError;
   }
@@ -260,7 +280,36 @@ export class FileUserData<T extends z.ZodType> extends IUserData<T> {
     let release: (() => void) | undefined = undefined;
     try {
       release = await this.semaphore.waitForRelease();
-      data = await fs.readFile(absolutePath, 'utf-8');
+      if (this.maxFileBytes === undefined) {
+        data = await fs.readFile(absolutePath, 'utf-8');
+      } else {
+        const handle = await fs.open(
+          absolutePath,
+          constants.O_RDONLY | constants.O_NONBLOCK
+        );
+        try {
+          const stat = await handle.stat();
+          if (!stat.isFile() || stat.size > this.maxFileBytes) return;
+          const buffer = Buffer.alloc(
+            Math.min(stat.size, this.maxFileBytes) + 1
+          );
+          let offset = 0;
+          while (offset < buffer.length) {
+            const { bytesRead } = await handle.read(
+              buffer,
+              offset,
+              buffer.length - offset,
+              null
+            );
+            if (!bytesRead) break;
+            offset += bytesRead;
+          }
+          if (offset > stat.size) return;
+          data = buffer.toString('utf8', 0, offset);
+        } finally {
+          await handle.close();
+        }
+      }
     } catch (error) {
       if (options.ignoreErrors) {
         // A missing record isn't worth logging; it's the normal state for one never written.
@@ -323,6 +372,7 @@ export class FileUserData<T extends z.ZodType> extends IUserData<T> {
     try {
       await writeFile(absolutePath, this.serialize(content), {
         encoding: 'utf-8',
+        ...(this.dataType === 'QueryHistory' ? { mode: 0o600 } : {}),
       });
       return true;
     } catch (error) {
@@ -359,6 +409,45 @@ export class FileUserData<T extends z.ZodType> extends IUserData<T> {
       );
       return false;
     }
+  }
+
+  async fileInfo(id: string) {
+    const absolutePath = await this.getFileAbsolutePath(this.getFileName(id));
+    const stat = await statIfPresent(absolutePath);
+    return stat?.isFile()
+      ? { bytes: stat.size, modified: stat.mtimeMs }
+      : undefined;
+  }
+
+  async listRecordInfo() {
+    const root = await this.getFileAbsolutePath();
+    const filenames = (await fs.readdir(root)).filter((name) =>
+      this.isRecordFileName(name)
+    );
+    const results: { id: string; bytes: number; modified: number }[] = [];
+    for (let offset = 0; offset < filenames.length; offset += 64) {
+      const batch = await Promise.all(
+        filenames.slice(offset, offset + 64).map(async (name) => {
+          const stat = await statIfPresent(path.join(root, name));
+          return stat?.isFile()
+            ? {
+                id: name.slice(0, -5),
+                bytes: stat.size,
+                modified: stat.mtimeMs,
+              }
+            : undefined;
+        })
+      );
+      results.push(...batch.filter((record) => record !== undefined));
+    }
+    return results;
+  }
+
+  async listIds(): Promise<string[]> {
+    const root = await this.getFileAbsolutePath();
+    return (await fs.readdir(root))
+      .filter((name) => this.isRecordFileName(name))
+      .map((name) => name.slice(0, -5));
   }
 
   async readAll(

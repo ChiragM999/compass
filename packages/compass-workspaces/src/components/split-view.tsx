@@ -125,8 +125,8 @@ export function focusSide(
   const target =
     previous && element.contains(previous)
       ? previous
-      : element.querySelector<HTMLElement>('[contenteditable="true"]') ??
-        element;
+      : (element.querySelector<HTMLElement>('[contenteditable="true"]') ??
+        element);
   target.focus({ preventScroll: true });
 }
 
@@ -426,8 +426,16 @@ export const SplitHotkeys = React.memo(function SplitHotkeys({
   useHotkeys(
     'ctrl + alt + right, ctrl + alt + left',
     (evt) => {
-      if (hasOpenWorkspaceDialog()) return;
+      if (
+        evt.defaultPrevented ||
+        evt.isComposing ||
+        evt.keyCode === 229 ||
+        evt.getModifierState('AltGraph') ||
+        hasOpenWorkspaceDialog()
+      )
+        return;
       evt.preventDefault();
+      if (evt.repeat) return;
       const side = evt.key === 'ArrowRight' ? 'right' : 'left';
       onMove(side);
       rafraf(() => focusSide(containerRef.current, side));
@@ -438,8 +446,16 @@ export const SplitHotkeys = React.memo(function SplitHotkeys({
   useHotkeys(
     'mod + backslash',
     (evt) => {
-      if (hasOpenWorkspaceDialog()) return;
+      if (
+        evt.defaultPrevented ||
+        evt.isComposing ||
+        evt.keyCode === 229 ||
+        evt.getModifierState('AltGraph') ||
+        hasOpenWorkspaceDialog()
+      )
+        return;
       evt.preventDefault();
+      if (evt.repeat) return;
       onToggleSplit();
     },
     HOTKEY_OPTIONS,
@@ -448,8 +464,16 @@ export const SplitHotkeys = React.memo(function SplitHotkeys({
   useHotkeys(
     'mod + 1, mod + 2',
     (evt) => {
-      if (hasOpenWorkspaceDialog()) return;
+      if (
+        evt.defaultPrevented ||
+        evt.isComposing ||
+        evt.keyCode === 229 ||
+        evt.getModifierState('AltGraph') ||
+        hasOpenWorkspaceDialog()
+      )
+        return;
       evt.preventDefault();
+      if (evt.repeat) return;
       const side = evt.code.endsWith('1') ? 'left' : 'right';
       onSelectSide(side);
       // The side can't take the focus before it is shown

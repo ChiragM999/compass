@@ -1,7 +1,13 @@
 import React from 'react';
 import type HadronDocument from '@mongodb-js/hadron-document';
-import { css, KeylineCard, useMergeRefs } from '@mongodb-js/compass-components';
+import {
+  css,
+  cx,
+  KeylineCard,
+  useMergeRefs,
+} from '@mongodb-js/compass-components';
 import type { JSONEditorProps } from './json-editor';
+import { documentCardStyles } from './document-card-styles';
 import ScrolledJSONEditor from './scrolled-json-editor';
 import { useDocumentItemContextMenu } from './use-document-item-context-menu';
 
@@ -44,6 +50,8 @@ const DocumentJsonViewItem: React.FC<DocumentJsonViewItemProps> = ({
   const contextMenuRef = useDocumentItemContextMenu({
     doc,
     isEditable,
+    isJSONView: true,
+    isTimeSeries,
     copyToClipboard,
     openInsertDocumentDialog,
   });
@@ -51,7 +59,12 @@ const DocumentJsonViewItem: React.FC<DocumentJsonViewItemProps> = ({
   const mergedRef = useMergeRefs([docRef, contextMenuRef]);
 
   return (
-    <KeylineCard className={keylineCardStyles} ref={mergedRef}>
+    <KeylineCard
+      className={cx(documentCardStyles, keylineCardStyles)}
+      ref={mergedRef}
+      data-loaded-search-json
+      data-id={doc.uuid}
+    >
       {scrollTriggerRef && docIndex === 0 && <div ref={scrollTriggerRef} />}
       <ScrolledJSONEditor
         doc={doc}

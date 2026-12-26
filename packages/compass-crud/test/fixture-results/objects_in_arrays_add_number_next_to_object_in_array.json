@@ -77,7 +77,7 @@
             }
           },
           "right": {
-            "path": ["foo", 0],
+            "path": ["foo", 1],
             "value": {
               "bar": "baz"
             }
@@ -93,7 +93,7 @@
                 "value": "baz"
               },
               "right": {
-                "path": ["foo", 0, "bar"],
+                "path": ["foo", 1, "bar"],
                 "value": "baz"
               }
             }

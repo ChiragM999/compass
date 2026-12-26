@@ -1,8 +1,4 @@
 import { openToast } from '@mongodb-js/compass-components';
-import {
-  getCollectionCommands,
-  isCollectionWriteBlocked,
-} from './collection-commands';
 import type { useConnectionActions } from '@mongodb-js/compass-connections/provider';
 import type { useStore } from '../stores/context';
 import {
@@ -16,17 +12,27 @@ import {
   openWorkspace,
   reopenClosedTab,
   splitTab,
+  selectTab,
   selectSide,
   swapSides,
   toggleSplit,
 } from '../stores/workspaces';
+import {
+  getCollectionCommands,
+  isCollectionWriteBlocked,
+} from './collection-commands';
 
 export const TOGGLE_SIDEBAR_EVENT = 'compass:toggle-sidebar';
 
 const isMac = navigator.userAgent.includes('Mac');
 
 export function isModKey(event: KeyboardEvent) {
-  return event.metaKey === isMac && event.ctrlKey !== isMac && !event.altKey;
+  return (
+    event.metaKey === isMac &&
+    event.ctrlKey !== isMac &&
+    !event.altKey &&
+    !event.getModifierState('AltGraph')
+  );
 }
 
 export type Command = {
@@ -36,10 +42,82 @@ export type Command = {
   run(this: void): void;
 };
 
+type Store = ReturnType<typeof useStore>;
+
+export function getDisconnectTarget(
+  store: Store,
+  focus: Element | null = document.activeElement
+) {
+  const tab = getActiveTab(store.getState());
+  const connectionId =
+    focus
+      ?.closest('[role="treeitem"]')
+      ?.querySelector('[data-connection-id]')
+      ?.getAttribute('data-connection-id') ??
+    (tab && 'connectionId' in tab ? tab.connectionId : undefined);
+  const { instancesManager } = store.dispatch(
+    (_dispatch, _getState, services) => services
+  );
+  return connectionId &&
+    instancesManager.listMongoDBInstances().has(connectionId)
+    ? connectionId
+    : undefined;
+}
+
+export function getShellCommand(store: Store) {
+  const tab = getActiveTab(store.getState());
+  if (!tab || !('connectionId' in tab)) return;
+  const { instancesManager, preferences } = store.dispatch(
+    (_dispatch, _getState, services) => services
+  );
+  const { connectionId } = tab;
+  if (
+    !preferences.getPreferences().enableShell ||
+    !instancesManager.listMongoDBInstances().has(connectionId)
+  )
+    return;
+  return () => {
+    const { tabs } = store.getState();
+    const index = tabs.findIndex(
+      (item) => item.type === 'Shell' && item.connectionId === connectionId
+    );
+    if (index >= 0) {
+      store.dispatch(selectTab(index));
+    } else {
+      store.dispatch(
+        openWorkspace({ type: 'Shell', connectionId }, { newTab: true })
+      );
+    }
+  };
+}
+
+function getCloseOtherTabsCommand(store: Store) {
+  const state = store.getState();
+  if (state.tabs.length < 2 || !getActiveTab(state)) return;
+  return {
+    group: 'Tab',
+    label: 'Close other tabs',
+    key: 'W',
+    run: () => {
+      const state = store.getState();
+      const index = state.tabs.findIndex(({ id }) => id === state.activeTabId);
+      if (index >= 0) void store.dispatch(closeAllOtherTabs(index));
+    },
+  };
+}
+
+export function getLeaderCommands(store: Store) {
+  const commands = getCollectionCommands(store);
+  const closeOthers = getCloseOtherTabsCommand(store);
+  if (closeOthers) commands.push(closeOthers);
+  return commands;
+}
+
 /** Only what works for the current tab */
 export function getCommands(
   store: ReturnType<typeof useStore>,
-  connectionActions: ReturnType<typeof useConnectionActions>
+  connectionActions: ReturnType<typeof useConnectionActions>,
+  focus?: Element | null
 ): Command[] {
   const { globalAppRegistry, preferences, instancesManager } = store.dispatch(
     (_dispatch, _getState, services) => services
@@ -48,8 +126,7 @@ export function getCommands(
   const { tabs, split, collectionInfo } = state;
   const tab = getActiveTab(state);
   const tabIndex = tabs.findIndex(({ id }) => id === tab?.id);
-  const { readOnly, enableShell, compactDocuments, theme } =
-    preferences.getPreferences();
+  const { readOnly, compactDocuments, theme } = preferences.getPreferences();
   const commands: Command[] = [];
   const mod = isMac ? '\u2318' : 'Ctrl+';
   function save(changes: Parameters<typeof preferences.savePreferences>[0]) {
@@ -105,22 +182,25 @@ export function getCommands(
     instancesManager.listMongoDBInstances().has(tab.connectionId)
   ) {
     const { connectionId } = tab;
-    if (enableShell) {
-      add('Connection', 'Open MongoDB shell', () => {
-        store.dispatch(
-          openWorkspace({ type: 'Shell', connectionId }, { newTab: true })
-        );
-      });
-    }
     add('Connection', 'Show databases', () => {
       store.dispatch(openWorkspace({ type: 'Databases', connectionId }));
     });
     add('Connection', 'Show performance', () => {
       store.dispatch(openWorkspace({ type: 'Performance', connectionId }));
     });
-    add('Connection', 'Disconnect', () => {
-      void connectionActions.disconnect(connectionId);
-    });
+  }
+  const shell = getShellCommand(store);
+  if (shell) add('Connection', 'Open MongoDB shell', shell, '`');
+  const disconnectTarget = getDisconnectTarget(store, focus);
+  if (disconnectTarget) {
+    add(
+      'Connection',
+      'Disconnect',
+      () => {
+        void connectionActions.disconnect(disconnectTarget);
+      },
+      'Shift+D'
+    );
   }
 
   add('Tab', 'New tab', () => store.dispatch(openTabFromCurrent()), 'T');
@@ -136,11 +216,8 @@ export function getCommands(
       'Shift+T'
     );
   }
-  if (tab && tabs.length > 1) {
-    add('Tab', 'Close other tabs', () => {
-      void store.dispatch(closeAllOtherTabs(tabIndex));
-    });
-  }
+  const closeOthers = getCloseOtherTabsCommand(store);
+  if (closeOthers) commands.push({ ...closeOthers, shortcut: `${mod}K W` });
   if (tabs.length) {
     add(
       'View',

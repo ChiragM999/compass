@@ -50,6 +50,21 @@ describe('Renderer IPC', function () {
     });
   });
 
+  it('serves all history listeners with one IPC listener per message', function () {
+    const channel = 'compass:query-history-removed';
+    const calls: [number, string | undefined][] = [];
+    const stops = Array.from({ length: 12 }, (_, tab) =>
+      preferencesIpc.queryHistory.onRecentsRemoved?.((id) =>
+        calls.push([tab, id])
+      )
+    );
+    expect(ipcMock.listenerCount(channel)).to.equal(1);
+    ipcMock.emit(channel, null, 'id');
+    expect(calls).to.deep.equal(stops.map((_, tab) => [tab, 'id']));
+    for (const stop of stops) stop?.();
+    expect(ipcMock.listenerCount(channel)).to.equal(0);
+  });
+
   it('should be able to listen with onPreferenceValueChanged', function () {
     const calls: any[] = [];
     const unsubscribe = preferencesIpc.onPreferenceValueChanged(

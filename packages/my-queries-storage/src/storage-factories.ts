@@ -1,8 +1,20 @@
-import { EJSON } from 'bson';
-import { AtlasUserData, FileUserData } from '@mongodb-js/compass-user-data';
+import { EJSON, UUID } from 'bson';
+import {
+  AtlasUserData,
+  FileUserData,
+  MAX_RECENT_QUERY_BYTES,
+} from '@mongodb-js/compass-user-data';
+import type { QueryHistoryTransport, z } from '@mongodb-js/compass-user-data';
 import type { AtlasService } from '@mongodb-js/atlas-service/provider';
+import type { RecentQueryStorage } from './query-storage';
 import { RecentQuerySchema, FavoriteQuerySchema } from './query-storage-schema';
 import { PipelineSchema } from './pipeline-storage-schema';
+import {
+  serializeExactQuery,
+  deserializeExactQuery,
+  hasExactValues,
+} from './exact-query-codec';
+import { QueryTooLargeError } from './query-too-large-error';
 import {
   BaseCompassRecentQueryStorage,
   BaseCompassFavoriteQueryStorage,
@@ -55,14 +67,55 @@ export type ElectronStorageOptions = {
 };
 
 export function createElectronRecentQueryStorage(
-  options: ElectronStorageOptions = {}
-) {
+  options: ElectronStorageOptions & {
+    history?: QueryHistoryTransport;
+    showRecents?: () => boolean;
+  } = {}
+): RecentQueryStorage {
+  const { history, showRecents } = options;
   const userData = new FileUserData(RecentQuerySchema, 'RecentQueries', {
     basePath: options.basepath,
-    serialize: (content) => EJSON.stringify(content, undefined, 2),
-    deserialize: (content: string) => EJSON.parse(content),
+    maxFileBytes: history ? MAX_RECENT_QUERY_BYTES : undefined,
+    onReadError: history ? () => {} : undefined,
+    serialize: serializeExactQuery,
+    deserialize: deserializeExactQuery,
   });
-  return new BaseCompassRecentQueryStorage(userData);
+  const storage = new BaseCompassRecentQueryStorage(userData);
+  if (!history?.writeRecent || !history.removeRecent) return storage;
+
+  const writeRecent = async (
+    query: z.input<typeof RecentQuerySchema>,
+    existing: boolean
+  ) => {
+    // The archive shows such a query, but it cannot be used again.
+    if (!hasExactValues(query)) return false;
+    const record = serializeExactQuery(query);
+    if (new TextEncoder().encode(record).length > MAX_RECENT_QUERY_BYTES) {
+      throw new QueryTooLargeError();
+    }
+    return (await history.writeRecent?.(query._id, record, existing)) ?? false;
+  };
+  return {
+    loadAll: (namespace) =>
+      showRecents?.() === false
+        ? Promise.resolve([])
+        : storage.loadAll(namespace),
+    delete: (id) => history.removeRecent?.(id) ?? Promise.resolve(false),
+    async saveQuery(data) {
+      if (showRecents?.() === false) return;
+      await writeRecent(
+        { ...data, _id: new UUID().toString(), _lastExecuted: new Date() },
+        false
+      );
+    },
+    async updateAttributes(id, data) {
+      if (showRecents?.() === false) return false;
+      const existing = await userData.readOne(id);
+      if (!existing) return false;
+      const next = RecentQuerySchema.parse({ ...existing, ...data, _id: id });
+      return writeRecent(next, true);
+    },
+  };
 }
 
 export function createElectronFavoriteQueryStorage(
@@ -70,8 +123,8 @@ export function createElectronFavoriteQueryStorage(
 ) {
   const userData = new FileUserData(FavoriteQuerySchema, 'FavoriteQueries', {
     basePath: options.basepath,
-    serialize: (content) => EJSON.stringify(content, undefined, 2),
-    deserialize: (content: string) => EJSON.parse(content),
+    serialize: serializeExactQuery,
+    deserialize: deserializeExactQuery,
   });
   return new BaseCompassFavoriteQueryStorage(userData);
 }

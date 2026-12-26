@@ -66,6 +66,18 @@ describe('SettingsModal', function () {
     expect(screen.getByTestId('settings-modal')).to.be.closed;
   });
 
+  it('blocks Save while the date shortcut draft is invalid', function () {
+    renderSettingsModal({
+      isOpen: true,
+      hasChangedSettings: true,
+      hasInvalidDateShortcuts: true,
+    });
+    const save = screen.getByRole('button', { name: 'Save' });
+    expect(save.getAttribute('aria-disabled')).to.equal('true');
+    userEvent.click(save);
+    expect(onSaveSpy.called).to.equal(false);
+  });
+
   it('modal footer actions', async function () {
     renderSettingsModal({ isOpen: true, hasChangedSettings: true });
     expect(onSaveSpy.callCount).to.equal(0);
@@ -81,6 +93,23 @@ describe('SettingsModal', function () {
       expect(onSaveSpy.calledOnce).to.be.true;
     });
   });
+
+  for (const { label, deleteHistory } of [
+    { label: 'Keep history', deleteHistory: false },
+    { label: 'Delete history', deleteHistory: true },
+  ]) {
+    it(`asks whether to ${label.toLowerCase()} when disabling query history`, async function () {
+      renderSettingsModal({
+        isOpen: true,
+        hasChangedSettings: true,
+        isTurningOffQueryHistory: true,
+      });
+      userEvent.click(screen.getByRole('button', { name: 'Save' }));
+      expect(onSaveSpy.callCount).to.equal(0);
+      userEvent.click(await screen.findByRole('button', { name: label }));
+      expect(onSaveSpy.calledOnceWithExactly(deleteHistory)).to.equal(true);
+    });
+  }
 
   it('shows a spinner and disables the save button while saving', function () {
     renderSettingsModal({

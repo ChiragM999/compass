@@ -34,7 +34,12 @@ import { useSafeIntegerLinter } from '@mongodb-js/compass-editor';
 import type { Extension, EditorRef } from '@mongodb-js/compass-editor';
 import { useConnectionInfoRef } from '@mongodb-js/compass-connections/provider';
 import type { InsertDocumentView, WriteError } from '../stores/crud-store';
-import { parseInsertEJSON, toInsertHadronDocument } from '../stores/crud-store';
+import {
+  isShellExtendedJSON,
+  parseInsertEJSON,
+  parseShellExtendedJSON,
+  toInsertHadronDocument,
+} from '../stores/crud-store';
 import { convertEJSONToShellSyntax } from '../utils/ejson-conversion';
 import { useDocumentEditsTelemetry } from '../hooks/use-document-edits-telemetry';
 import { InsertDocumentDialogBanner } from './insert-document-dialog-banner';
@@ -58,7 +63,10 @@ function validateInsertValue(result: { value: unknown; error: Error | null }): {
     toInsertHadronDocument(result.value);
     return result;
   } catch (error) {
-    return { value: null, error: error as Error };
+    return {
+      value: null,
+      error: error instanceof Error ? error : new Error(String(error)),
+    };
   }
 }
 
@@ -267,34 +275,48 @@ const InsertDocumentDialog: React.FC<InsertDocumentDialogProps> = ({
   // either the parsed value or the error, so the text is only parsed once per
   // change here. In the list view the editor text is not the source of truth,
   // so there is nothing to parse.
+  const shellExtendedJSON =
+    insertView === 'shell' && isShellExtendedJSON(editorText);
   const shellParse = useParsedShellValue(
-    insertView === 'shell' ? editorText : ''
+    insertView === 'shell' && !shellExtendedJSON ? editorText : ''
   );
   const ejsonParse = useMemo(() => {
-    if (insertView !== 'json') {
+    if (insertView !== 'json' && !shellExtendedJSON) {
       return NOT_PARSED;
     }
     try {
-      return { value: parseInsertEJSON(editorText), error: null };
+      return {
+        value: shellExtendedJSON
+          ? parseShellExtendedJSON(editorText)
+          : parseInsertEJSON(editorText),
+        error: null,
+      };
     } catch (error) {
       return { value: null, error: error as Error };
     }
-  }, [insertView, editorText]);
+  }, [insertView, shellExtendedJSON, editorText]);
 
   const parseResult = useMemo(() => {
     if (insertView === 'list') {
       return NOT_PARSED;
     }
-    if (insertView === 'json') {
+    if (insertView === 'json' || shellExtendedJSON) {
       return validateInsertValue(ejsonParse);
     }
     return validateInsertValue({
       value: shellParse.value ?? null,
       error: shellParse.error ?? null,
     });
-  }, [insertView, ejsonParse, shellParse.value, shellParse.error]);
+  }, [
+    insertView,
+    shellExtendedJSON,
+    ejsonParse,
+    shellParse.value,
+    shellParse.error,
+  ]);
 
-  const isTextParsePending = insertView === 'shell' && shellParse.pending;
+  const isTextParsePending =
+    insertView === 'shell' && !shellExtendedJSON && shellParse.pending;
 
   // The visual editor can only represent a single document, so disable it when
   // the editor holds an array.

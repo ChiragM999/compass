@@ -4,6 +4,8 @@ import type {
   PreferenceStateInformation,
   UserConfigurablePreferences,
 } from '@mongodb-js/compass-preferences-model';
+import { validateDateShortcuts } from '@mongodb-js/compass-preferences-model/provider';
+import type { DateShortcut } from '@mongodb-js/compass-preferences-model/provider';
 import type { SettingsThunkAction } from '.';
 
 export type SettingsTabId =
@@ -16,9 +18,28 @@ export type SettingsTabId =
   | 'ai'
   | 'preview';
 
+export type DateShortcutDraft = Omit<DateShortcut, 'start' | 'end'> & {
+  id: number;
+  start: string;
+  end: string;
+};
+
+export function validateDateShortcutDraft(rows: DateShortcutDraft[]) {
+  return validateDateShortcuts({
+    version: 1,
+    items: rows.map(({ name, unit, start, end }) => ({
+      name,
+      unit,
+      start: /^-?\d+$/.test(start) ? Number(start) : NaN,
+      end: /^-?\d+$/.test(end) ? Number(end) : NaN,
+    })),
+  });
+}
+
 export type State = {
   isModalOpen: boolean;
   isSaving: boolean;
+  dateShortcutDraft?: DateShortcutDraft[];
   tab: undefined | SettingsTabId;
 } & (
   | {
@@ -50,6 +71,7 @@ export const ActionTypes = {
   // different groups of actions, not one
   SettingsFetchedStart: 'compass-settings/SettingsFetchedStart',
   SettingsFetched: 'compass-settings/settingsFetched',
+  ChangeDateShortcutDraft: 'compass-settings/ChangeDateShortcutDraft',
   ChangeFieldValue: 'compass-settings/ChangeFieldValue',
   FieldUpdated: 'compass-settings/settingsFieldUpdated',
   SettingsSaved: 'compass-settings/settingsUpdated',
@@ -103,6 +125,18 @@ type ChangeFieldValueAction<K extends keyof UserConfigurablePreferences> = {
   value: UserConfigurablePreferences[K];
 };
 
+type ChangeDateShortcutDraftAction = {
+  type: typeof ActionTypes.ChangeDateShortcutDraft;
+  rows: DateShortcutDraft[];
+};
+
+export const changeDateShortcutDraft = (
+  rows: DateShortcutDraft[]
+): ChangeDateShortcutDraftAction => ({
+  type: ActionTypes.ChangeDateShortcutDraft,
+  rows,
+});
+
 export function isAction<A extends AnyAction>(
   action: AnyAction,
   type: A['type']
@@ -146,7 +180,16 @@ export const reducer: Reducer<State, Action> = (
     return {
       ...state,
       isModalOpen: false,
+      dateShortcutDraft: undefined,
     };
+  }
+  if (
+    isAction<ChangeDateShortcutDraftAction>(
+      action,
+      ActionTypes.ChangeDateShortcutDraft
+    )
+  ) {
+    return { ...state, dateShortcutDraft: action.rows };
   }
   if (
     isAction<ChangeFieldValueAction<keyof UserConfigurablePreferences>>(
@@ -176,6 +219,7 @@ export const reducer: Reducer<State, Action> = (
     return {
       ...state,
       isModalOpen: false,
+      dateShortcutDraft: undefined,
     };
   }
   if (
@@ -300,7 +344,9 @@ export const closeModal = (): SettingsThunkAction<
   };
 };
 
-export const saveSettings = (): SettingsThunkAction<
+export const saveSettings = (
+  deleteHistory = false
+): SettingsThunkAction<
   Promise<void>,
   SaveSettingsAction | SaveSettingsStartedAction | SaveSettingsFinishedAction
 > => {
@@ -309,15 +355,23 @@ export const saveSettings = (): SettingsThunkAction<
     getState,
     { preferencesSandbox: sandbox, logger }
   ): Promise<void> => {
-    const { loadingState } = getState().settings;
+    const { loadingState, dateShortcutDraft } = getState().settings;
     if (loadingState === 'loading') {
       throw new Error(
         "Can't update user settings while sandbox is being set up"
       );
     }
+    const dateShortcuts =
+      dateShortcutDraft && validateDateShortcutDraft(dateShortcutDraft);
+    if (dateShortcutDraft && !dateShortcuts) return;
     try {
       dispatch({ type: ActionTypes.SaveSettingsStarted });
-      await sandbox.applySandboxChangesToPreferences();
+      await sandbox.applySandboxChangesToPreferences(
+        dateShortcuts ? { dateShortcuts } : undefined
+      );
+      if (deleteHistory) {
+        await dispatch(clearQueryHistory());
+      }
       dispatch({
         type: ActionTypes.SettingsSaved,
       });
@@ -335,6 +389,19 @@ export const saveSettings = (): SettingsThunkAction<
       });
     } finally {
       dispatch({ type: ActionTypes.SaveSettingsFinished });
+    }
+  };
+};
+
+export const clearQueryHistory = (): SettingsThunkAction<Promise<void>> => {
+  return async (_dispatch, _getState, { preferences }) => {
+    try {
+      await preferences.queryHistory?.clear();
+    } catch {
+      openToast('failed-to-clear-query-history', {
+        title: 'Failed to clear query history',
+        variant: 'warning',
+      });
     }
   };
 };

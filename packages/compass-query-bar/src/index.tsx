@@ -10,6 +10,7 @@ import {
 } from '@mongodb-js/compass-app-stores/provider';
 import { preferencesLocator } from '@mongodb-js/compass-preferences-model/provider';
 import { createLoggerLocator } from '@mongodb-js/compass-logging/provider';
+import { fieldStoreServiceLocator } from '@mongodb-js/compass-field-store';
 import { atlasAiServiceLocator } from '@mongodb-js/compass-generative-ai/provider';
 import {
   favoriteQueryStorageAccessLocator,
@@ -24,6 +25,7 @@ import {
   useChangeQueryBarQuery,
   useQueryBarQuery,
   useGetQueryBarFilter,
+  useFilterDraftIssue,
   useLastAppliedQuery,
   useIsLastAppliedQueryOutdated,
   queryBarServiceLocator,
@@ -65,6 +67,7 @@ const QueryBarPlugin = registerCompassPlugin(
     favoriteQueryStorageAccess: favoriteQueryStorageAccessLocator,
     recentQueryStorageAccess: recentQueryStorageAccessLocator,
     collection: collectionModelLocator,
+    fieldStore: fieldStoreServiceLocator,
   }
 );
 
@@ -86,9 +89,12 @@ export {
   useChangeQueryBarQuery,
   useQueryBarQuery,
   useGetQueryBarFilter,
+  useFilterDraftIssue,
   useLastAppliedQuery,
   useIsLastAppliedQueryOutdated,
   queryBarServiceLocator,
 };
 export type { QueryBarService };
 export type { BaseQuery as Query } from './constants/query-properties';
+
+export type { PageValueSource } from './stores/query-bar-store';

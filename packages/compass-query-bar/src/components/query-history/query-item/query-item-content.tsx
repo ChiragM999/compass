@@ -1,41 +1,75 @@
 import React from 'react';
-import { Body, Code, css, spacing } from '@mongodb-js/compass-components';
+import {
+  css,
+  cx,
+  fontFamilies,
+  useDarkMode,
+} from '@mongodb-js/compass-components';
 import { formatQuery } from '../../../utils';
-import { type BaseQuery } from '../../../constants/query-properties';
+import { mutedDarkStyles, mutedLightStyles } from './styles';
 
-const queryLabelStyles = css({
-  textTransform: 'capitalize',
-  fontWeight: 'bold',
-  margin: `${spacing[200]}px 0`,
+const codeStyles = css({
+  fontFamily: fontFamilies.code,
+  fontSize: 12.5,
 });
+const nextPartStyles = css({ marginInlineStart: 10 });
 
-const queryCodeStyles = css({
-  maxHeight: '30vh',
-});
+type Query = Readonly<Record<string, unknown>>;
+type Display = Readonly<Record<string, string>>;
+
+const partOrder = [
+  'filter',
+  'sort',
+  'project',
+  'skip',
+  'limit',
+  'collation',
+  'hint',
+  'maxTimeMS',
+  'update',
+];
+
+function queryParts(query: Query, display?: Display): [string, string][] {
+  return partOrder
+    .filter((key) => (query[key] ?? display?.[key] ?? null) !== null)
+    .map((key) => [key, display?.[key] ?? formatQuery(query[key])]);
+}
+
+export function querySummary(query: Query, display?: Display): string {
+  return (
+    queryParts(query, display)
+      .map(([key, text]) => (key === 'filter' ? text : `${key} ${text}`))
+      .join('\n') || '{}'
+  );
+}
 
 export const QueryItemContent: React.FunctionComponent<{
-  query: BaseQuery;
-}> = ({ query }) => {
+  query: Query;
+  display?: Display;
+}> = ({ query, display }) => {
+  const darkMode = useDarkMode();
+  const parts = queryParts(query, display);
   return (
-    <div data-testid="query-history-query-attributes">
-      {Object.entries(query).map(([key, value], index) => (
-        <div key={index} data-testid="query-history-query-attribute">
-          <Body
+    <span className={codeStyles} data-testid="query-history-query-attributes">
+      {parts.length === 0 && '{}'}
+      {parts.map(([key, text], index) => (
+        <span
+          key={key}
+          data-testid="query-history-query-attribute"
+          className={cx(index > 0 && nextPartStyles)}
+        >
+          <span
             data-testid="query-history-query-label"
-            className={queryLabelStyles}
+            hidden={key === 'filter'}
+            className={cx(darkMode ? mutedDarkStyles : mutedLightStyles)}
           >
             {key}
-          </Body>
-          <Code
-            className={queryCodeStyles}
-            data-testid="query-history-query-code"
-            language="javascript"
-            copyButtonAppearance="none"
-          >
-            {formatQuery(value)}
-          </Code>
-        </div>
+          </span>{' '}
+          <span data-testid="query-history-query-code">
+            {text.replace(/\s*\n\s*/g, ' ')}
+          </span>
+        </span>
       ))}
-    </div>
+    </span>
   );
 };

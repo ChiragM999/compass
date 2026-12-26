@@ -7,16 +7,14 @@ import {
   useDarkMode,
 } from '@mongodb-js/compass-components';
 import type { MenuAction } from '@mongodb-js/compass-components';
-import { usePreference } from '@mongodb-js/compass-preferences-model/provider';
-import { getIconBreakpoint } from '../constants/document-narrow-icon-breakpoint';
+import {
+  compactActionGlyphStyles,
+  quietButtonStyles,
+} from './crud-toolbar-styles';
 
 const tooltipContainerStyles = css({
   display: 'flex',
   alignItems: 'center',
-});
-
-const bulkActionsMenuButtonStyles = css({
-  whiteSpace: 'nowrap',
 });
 
 type BulkActionOption = 'bulk-update' | 'bulk-delete';
@@ -37,6 +35,8 @@ function BulkActionsIcon() {
   const fill = darkMode ? palette.gray.light2 : palette.gray.base;
   return (
     <svg
+      className={compactActionGlyphStyles}
+      aria-hidden
       xmlns="http://www.w3.org/2000/svg"
       width="16"
       height="16"
@@ -56,8 +56,6 @@ function BulkActionsMenuButton({
   onUpdate,
   onDelete,
 }: BulkActionsMenuButtonProps) {
-  const isCompact = usePreference('compactDocuments');
-
   const onAction = useCallback(
     (action: BulkActionOption) => {
       if (action === 'bulk-update') {
@@ -76,12 +74,13 @@ function BulkActionsMenuButton({
       onAction={onAction}
       buttonText="Bulk"
       buttonProps={{
+        'aria-label': 'Bulk',
         size: 'xsmall',
         leftGlyph: <BulkActionsIcon />,
         disabled,
-        className: bulkActionsMenuButtonStyles,
+        className: quietButtonStyles,
       }}
-      narrowBreakpoint={getIconBreakpoint(isCompact)}
+      narrowBreakpoint="760px"
     />
   );
 }

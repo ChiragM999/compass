@@ -5,7 +5,10 @@ import {
 } from '@mongodb-js/compass-collection';
 import type { WorkspacePlugin } from '@mongodb-js/workspace-info';
 import CompassQueryBarPlugin from '@mongodb-js/compass-query-bar';
-import { CompassDocumentsPlugin } from '@mongodb-js/compass-crud';
+import {
+  CompassDocumentsPlugin,
+  QueryElsewherePlugin,
+} from '@mongodb-js/compass-crud';
 import { CompassIndexesPlugin } from '@mongodb-js/compass-indexes';
 import { CompassGlobalWritesPlugin } from '@mongodb-js/compass-global-writes';
 import {
@@ -28,6 +31,8 @@ const tabs = [
 const modals = [
   ExplainPlanCollectionTabModal,
   ExportToLanguageCollectionTabModal,
+  // Part of the documents package, which is loaded here already
+  QueryElsewherePlugin,
 ];
 
 /** The collection view with everything in it, loaded after the first screen */

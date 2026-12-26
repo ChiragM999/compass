@@ -13,15 +13,12 @@ import {
   useConnectable,
 } from '@mongodb-js/compass-connections/provider';
 import { useStore } from '../stores/context';
-import { duplicateTab, openWorkspace, selectTab } from '../stores/workspaces';
-import { getCommands } from './commands';
 import {
-  indexCommands,
-  indexDestinations,
-  indexHistory,
-  matchDestinations,
-  type Destination,
-} from './go-to-index';
+  duplicateTab,
+  getActiveTab,
+  openWorkspace,
+  selectTab,
+} from '../stores/workspaces';
 import {
   getCollectionPinConnectionId,
   getCollectionPinLocation,
@@ -30,6 +27,24 @@ import {
   sameCollection,
   toggleCollectionPin,
 } from '../stores/collection-navigation';
+import {
+  getIdSearchDatabase,
+  GoToIdSearch,
+  type IdSearchScope,
+  unwrapId,
+} from './go-to-id-search';
+import { getCommands } from './commands';
+import {
+  indexCommands,
+  indexDestinations,
+  indexHistory,
+  matchDestinations,
+  type Destination,
+} from './go-to-index';
+
+type IdSearchAction = Omit<Destination, 'target' | 'name' | 'search'> & {
+  target: { kind: 'Find ID' };
+};
 
 const dialogStyles = css({
   width: 660,
@@ -85,8 +100,10 @@ function preventOptionFocus(event: React.MouseEvent) {
 export default function GoTo({
   initialQuery,
   onClose,
+  previousFocus,
 }: {
   initialQuery: string;
+  previousFocus?: Element | null;
   onClose(this: void): void;
 }) {
   const store = useStore();
@@ -110,6 +127,19 @@ export default function GoTo({
       cliConnectionGeneration === getCollectionPinConnectionId(connectionId)
     );
   }
+  const [activeTab] = useState(() => getActiveTab(store.getState()));
+  const [idSearch, setIdSearch] = useState<{
+    id: string;
+    scope: IdSearchScope;
+  }>();
+  const scopeConnection =
+    activeTab?.type === 'Collection' || activeTab?.type === 'Collections'
+      ? connectionSnapshot.find(
+          ({ info, status }) =>
+            status === 'connected' && info.id === activeTab.connectionId
+        )
+      : undefined;
+  const scopeDatabase = getIdSearchDatabase(activeTab);
   const [query, setQuery] = useState(initialQuery);
   const [pins, setPins] = useState(getCollectionPins);
   const [selection, setSelection] = useState<string | null>(null);
@@ -204,19 +234,41 @@ export default function GoTo({
   // Same as in code editors: ">" in front switches to commands
   const isCommand = query.startsWith('>');
   const commands = useMemo(
-    () => (isCommand ? indexCommands(getCommands(store, actions)) : []),
-    [isCommand, store, actions]
-  );
-  const [showAllCommands, setShowAllCommands] = useState(false);
-  const matches = useMemo(
     () =>
       isCommand
-        ? matchDestinations(commands, query.slice(1), commands.length)
-        : !query.trim() && history.length > 0
-          ? history
-          : matchDestinations(index, query),
-    [commands, history, index, isCommand, query]
+        ? indexCommands(getCommands(store, actions, previousFocus))
+        : [],
+    [isCommand, store, actions, previousFocus]
   );
+  const [showAllCommands, setShowAllCommands] = useState(false);
+  const text = isCommand ? query.slice(1) : query;
+  const id = unwrapId(text);
+  const matches = useMemo(() => {
+    const destinations = isCommand
+      ? matchDestinations(commands, text, commands.length)
+      : !query.trim() && history.length > 0
+        ? history
+        : matchDestinations(index, query);
+    if (!id || !scopeConnection || !scopeDatabase) return destinations;
+
+    const search: IdSearchAction = {
+      label: 'Find ID in this database',
+      detail: `${scopeConnection.title} / ${scopeDatabase}`,
+      key: 'find-id-in-database',
+      target: { kind: 'Find ID' },
+    };
+    return [...destinations, search];
+  }, [
+    commands,
+    history,
+    id,
+    index,
+    isCommand,
+    query,
+    scopeConnection,
+    scopeDatabase,
+    text,
+  ]);
   const selectedIndex = selection
     ? matches.findIndex((item) => item.key === selection)
     : -1;
@@ -257,8 +309,42 @@ export default function GoTo({
     selectedRow.current?.scrollIntoView({ block: 'nearest' });
   }, [current, matches]);
 
-  function activate(item: Destination, newTab: boolean) {
+  function activate(item: Destination | IdSearchAction, newTab: boolean) {
     const { target } = item;
+    if (target.kind === 'Find ID') {
+      const tab = getActiveTab(store.getState());
+      if (
+        activeTab &&
+        scopeConnection &&
+        scopeDatabase &&
+        tab?.id === activeTab.id &&
+        getIdSearchDatabase(tab) === scopeDatabase &&
+        isCurrentConnection(scopeConnection.info.id) &&
+        connections.getConnectionById(scopeConnection.info.id)?.status ===
+          'connected'
+      ) {
+        try {
+          setIdSearch({
+            id,
+            scope: {
+              tabId: activeTab.id,
+              database: scopeDatabase,
+              connectionId: scopeConnection.info.id,
+              connectionTitle: scopeConnection.title,
+              dataService: connectionService.getDataServiceForConnection(
+                scopeConnection.info.id
+              ),
+            },
+          });
+        } catch {
+          openToast('find-id', {
+            title: 'Connection is unavailable',
+            variant: 'warning',
+          });
+        }
+      }
+      return;
+    }
     if (target.kind === 'Command') {
       onClose();
       // After the focus went back, so that a dialog can take it
@@ -329,14 +415,25 @@ export default function GoTo({
     }
   }
 
+  const modalProps = {
+    open: true,
+    setOpen: onClose,
+    'aria-labelledby': titleId,
+    className: `${dialogStyles} ${darkMode ? darkStyles : lightStyles}`,
+  };
+  if (idSearch) {
+    // LeafyGreen closes an open dialog when initialFocus changes
+    return (
+      <Modal {...modalProps} initialFocus={input}>
+        <form onSubmit={(event) => event.preventDefault()}>
+          <h2 id={titleId}>Find an ID anywhere</h2>
+          <GoToIdSearch {...idSearch} onClose={onClose} />
+        </form>
+      </Modal>
+    );
+  }
   return (
-    <Modal
-      open
-      setOpen={onClose}
-      initialFocus={input}
-      aria-labelledby={titleId}
-      className={`${dialogStyles} ${darkMode ? darkStyles : lightStyles}`}
-    >
+    <Modal {...modalProps} initialFocus={input}>
       <form onSubmit={(event) => event.preventDefault()}>
         <h2 id={titleId}>{isCommand ? 'Commands' : 'Go to'}</h2>
         <input

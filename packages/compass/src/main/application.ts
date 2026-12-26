@@ -1,8 +1,15 @@
 import './disable-node-deprecations'; // Separate module so it runs first
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
-import type { BrowserWindow, Event, ProxyConfig } from 'electron';
-import { app, dialog, safeStorage, session, utilityProcess } from 'electron';
+import type { Event, ProxyConfig } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  safeStorage,
+  session,
+  utilityProcess,
+} from 'electron';
 import { ipcMain } from '@mongodb-js/hadron-ipc';
 import type {
   ParsedGlobalPreferencesResult,
@@ -279,6 +286,18 @@ class CompassApplication {
         });
         return started;
       };
+      // Queries of a crashed window would go on. Other windows share the process
+      app.on('render-process-gone', (_event, contents, { reason }) => {
+        const windows = BrowserWindow.getAllWindows();
+        if (
+          reason !== 'clean-exit' &&
+          windows.length === 1 &&
+          windows[0].webContents === contents
+        ) {
+          child?.kill();
+          child = undefined;
+        }
+      });
       // Relay ports a renderer hands over (see src/preload/utility-ports.ts)
       ipcMain?.on(utilityPortChannel(name), (event, message) => {
         child ??= startUtility();

@@ -1,18 +1,27 @@
 import type { GlyphName } from '@mongodb-js/compass-components';
 
-function getTimezoneLongOffset(
-  timeZone: string,
-  date: Date = new Date()
-): string | undefined {
-  const parts = new Intl.DateTimeFormat('en-US', {
+// Creating the formatter is the slow part, so code that needs several offsets of
+// one timezone should create it once and pass it on
+function createOffsetFormatter(timeZone: string): Intl.DateTimeFormat {
+  return new Intl.DateTimeFormat('en-US', {
     timeZone,
     timeZoneName: 'longOffset',
-  }).formatToParts(date);
+  });
+}
+
+function getTimezoneLongOffset(
+  formatter: Intl.DateTimeFormat,
+  date: Date = new Date()
+): string | undefined {
+  const parts = formatter.formatToParts(date);
   return parts.find((p) => p.type === 'timeZoneName')?.value;
 }
 
-export function getUtcOffset(timeZone: string): string | undefined {
-  const offset = getTimezoneLongOffset(timeZone);
+export function getUtcOffset(
+  timeZone: string,
+  formatter = createOffsetFormatter(timeZone)
+): string | undefined {
+  const offset = getTimezoneLongOffset(formatter);
   return offset === 'GMT' ? 'UTC+00:00' : offset?.replace('GMT', 'UTC');
 }
 
@@ -23,14 +32,17 @@ export function getUtcOffset(timeZone: string): string | undefined {
  *
  * Using UTC dates keeps interpretation independent of the system timezone.
  */
-export function timezoneObservesDaylightSavings(timeZone: string): boolean {
+export function timezoneObservesDaylightSavings(
+  timeZone: string,
+  formatter = createOffsetFormatter(timeZone)
+): boolean {
   const year = new Date().getFullYear();
   const janOffset = getTimezoneLongOffset(
-    timeZone,
+    formatter,
     new Date(Date.UTC(year, 0, 1))
   );
   const julyOffset = getTimezoneLongOffset(
-    timeZone,
+    formatter,
     new Date(Date.UTC(year, 6, 1))
   );
   return janOffset !== julyOffset;
@@ -88,10 +100,16 @@ export type TimezoneOption = {
 };
 
 function getTimezoneOption(tz: string): TimezoneOption {
-  const observesDaylightSavings = timezoneObservesDaylightSavings(tz);
+  const formatter = createOffsetFormatter(tz);
+  const observesDaylightSavings = timezoneObservesDaylightSavings(
+    tz,
+    formatter
+  );
 
   const label =
-    tz === 'UTC' ? 'UTC+00:00' : `(${getUtcOffset(tz) ?? ''}) - ${tz}`;
+    tz === 'UTC'
+      ? 'UTC+00:00'
+      : `(${getUtcOffset(tz, formatter) ?? ''}) - ${tz}`;
   const description =
     tz === 'UTC'
       ? 'Coordinated Universal Time'

@@ -1,4 +1,3 @@
-import { getLastStageOperator, isOutputStage } from '../utils/stage';
 import type { Store } from 'redux';
 import { createStore, applyMiddleware } from 'redux';
 import thunk from 'redux-thunk';
@@ -23,6 +22,7 @@ import type {
 import type { Collection } from '@mongodb-js/compass-app-stores/provider';
 import type { TrackFunction } from '@mongodb-js/compass-telemetry';
 import type { ExperimentationServices } from '@mongodb-js/compass-telemetry/provider';
+import { getLastStageOperator, isOutputStage } from '../utils/stage';
 import type { PipelineBuilderThunkDispatch, RootState } from '../modules';
 import reducer from '../modules';
 import { refreshInputDocuments } from '../modules/input-documents';
@@ -138,7 +138,8 @@ export function activateAggregationsPlugin(
   const pipelineBuilder = new PipelineBuilder(
     dataService,
     preferences,
-    initialPipelineSource
+    initialPipelineSource,
+    editingView
   );
 
   const stages = pipelineBuilder.stages.map((stage, idx) =>

@@ -1,11 +1,10 @@
 import {
-  applyEdits,
   createScanner,
   format as formatJson,
   parse,
   SyntaxKind,
 } from 'jsonc-parser';
-import type { ParseError } from 'jsonc-parser';
+import type { Edit, ParseError } from 'jsonc-parser';
 
 export type FormatOptions = { singleQuote?: boolean };
 
@@ -42,6 +41,18 @@ function getFormatter(): CodeFormatter {
   return formatCode;
 }
 
+// `applyEdits` of the parser copies the whole text for every edit, which takes
+// half a second for 80 KB. The formatter returns its edits in order
+function applySortedEdits(code: string, edits: Edit[]): string {
+  let result = '';
+  let end = 0;
+  for (const { offset, length, content } of edits) {
+    result += code.slice(end, offset) + content;
+    end = offset + length;
+  }
+  return result + code.slice(end);
+}
+
 // The code formatter would change quotes, which JSON does not allow
 function formatStrictJson(code: string): string | null {
   const errors: ParseError[] = [];
@@ -49,7 +60,7 @@ function formatStrictJson(code: string): string | null {
   if (errors.length > 0) {
     return null;
   }
-  return applyEdits(
+  return applySortedEdits(
     code,
     formatJson(code, undefined, { tabSize: 2, insertSpaces: true, eol: '\n' })
   ).trim();

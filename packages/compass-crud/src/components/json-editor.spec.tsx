@@ -73,6 +73,19 @@ describe('JSONEditor', function () {
     });
   }
 
+  it('keeps a literal Extended JSON lookalike readable and hides JSON editing', function () {
+    const doc = new HadronDocument({
+      saved: { $numberInt: '7', extra: 'retain' },
+    });
+    doc.expanded = true;
+    render(<JSONEditor doc={doc} editable namespace="airbnb.listings" />);
+    expect(screen.getByTestId('editable-json')).to.contain.text(
+      '"extra": "retain"'
+    );
+    expect(screen.getByText(/only be edited in the List view/)).to.be.visible;
+    expect(screen.queryByRole('button', { name: 'Edit' })).not.to.exist;
+  });
+
   it('shows the stored text after edits from another view are cancelled', async function () {
     const doc = new HadronDocument({ name: 'stored' });
     doc.startEditing();

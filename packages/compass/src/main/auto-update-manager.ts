@@ -11,7 +11,6 @@ import type { PreferencesAccess } from '@mongodb-js/compass-preferences-model';
 import { getOsInfo } from '@mongodb-js/get-os-info';
 import { createIpcTrack } from '@mongodb-js/compass-telemetry';
 import type { Response } from '@mongodb-js/devtools-proxy-support';
-import dl from 'electron-dl';
 import { app, dialog, BrowserWindow, autoUpdater, shell } from 'electron';
 import type { FeedURLOptions } from 'electron';
 import { createLogger } from '@mongodb-js/compass-logging';
@@ -90,7 +89,7 @@ async function download(url: string): Promise<void> {
 
 function getMacOSDownloadUrl(channel: string, version: string): string {
   version = channel === 'dev' ? 'latest' : version;
-  return `${CompassAutoUpdateManager.autoUpdateOptions.endpoint}/api/v2/download/${version}/compass/${channel}/darwin-${getSystemArch()}`;
+  return `https://compass.mongodb.com/api/v2/download/${version}/compass/${channel}/darwin-${getSystemArch()}`;
 }
 
 type PromptForUpdateResult = 'download' | 'update' | 'cancel';
@@ -965,7 +964,9 @@ class CompassAutoUpdateManager {
     }
 
     this.autoUpdateOptions = {
-      endpoint: '',
+      endpoint:
+        process.env.HADRON_AUTO_UPDATE_ENDPOINT_OVERRIDE ??
+        process.env.HADRON_AUTO_UPDATE_ENDPOINT,
       product: product,
       channel: process.env.HADRON_CHANNEL,
       platform: process.platform,

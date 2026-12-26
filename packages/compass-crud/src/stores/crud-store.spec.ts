@@ -1,7 +1,7 @@
 import util from 'node:util';
-import React from 'react';
 import type { EventEmitter } from 'node:events';
 import { once } from 'node:events';
+import React from 'react';
 import AppRegistry, {
   createActivateHelpers,
 } from '@mongodb-js/compass-app-registry';
@@ -17,7 +17,18 @@ import type { DataService } from '@mongodb-js/mongodb-data-service';
 import sinon from 'sinon';
 import chai, { expect } from 'chai';
 import chaiAsPromised from 'chai-as-promised';
-import { Int32, Long, Double, Decimal128, ObjectId, Binary } from 'bson';
+import {
+  Int32,
+  Long,
+  Double,
+  Decimal128,
+  ObjectId,
+  Binary,
+  BSONRegExp,
+  BSONSymbol,
+  calculateObjectSize,
+  serialize,
+} from 'bson';
 import { mochaTestServer } from '@mongodb-js/compass-test-server';
 import {
   createElectronRecentQueryStorage,
@@ -34,16 +45,22 @@ import {
   type ConnectionInfoRef,
   ConnectionScopedAppRegistryImpl,
 } from '@mongodb-js/compass-connections/provider';
+import { QueryBar, useQueryBarQuery } from '@mongodb-js/compass-query-bar';
+import { setCodemirrorEditorValue } from '@mongodb-js/compass-editor';
+import { ConfirmationModalArea } from '@mongodb-js/compass-components';
 import { createNoopTrack } from '@mongodb-js/compass-telemetry/provider';
 import {
   createDefaultConnectionInfo,
+  render,
   fireEvent,
   screen,
+  waitFor,
   within,
 } from '@mongodb-js/testing-library-compass';
 import { renderWithQueryBar } from '../../test/render-with-query-bar';
 import { editCell, useTableViewport } from '../../test/document-table-helper';
 import DocumentList from '../components/document-list';
+import { setChosenFields } from '../utils/chosen-fields';
 import type { TableHeaderType } from './grid-store';
 import {
   findAndModifyWithFLEFallback,
@@ -53,6 +70,7 @@ import {
   DOCUMENT_VIEW_STORAGE_KEY,
   parseInsertDocument,
   parseInsertDocumentArray,
+  parseShellBSON,
 } from './crud-store';
 import type {
   CrudStore,
@@ -60,6 +78,16 @@ import type {
   DocumentsPluginServices,
   InsertDocumentView,
 } from './crud-store';
+
+function ParsedFilterObserver({
+  report,
+}: {
+  report: (value: unknown) => void;
+}) {
+  const { filter } = useQueryBarQuery();
+  React.useEffect(() => report(filter), [filter, report]);
+  return null;
+}
 
 const TEST_CONNECTION_INFO = createDefaultConnectionInfo();
 
@@ -174,6 +202,7 @@ const mockFieldStoreService = {
 } as unknown as FieldStoreService;
 
 const mockQueryBar = {
+  registerLoadedDocuments: () => () => undefined,
   getLastAppliedQuery: sinon.stub(),
   getCurrentQuery: sinon.stub(),
   changeQuery: sinon.stub(),
@@ -324,6 +353,33 @@ describe('store', function () {
     sinon.restore();
   });
 
+  it('supplies loaded document types from the original server values', function () {
+    const id = new ObjectId();
+    let readLoadedDocuments: (() => Document[]) | undefined;
+    const plugin = activatePlugin(
+      {},
+      {
+        queryBar: {
+          ...mockQueryBar,
+          registerLoadedDocuments: (read) => {
+            readLoadedDocuments = read;
+            return () => {};
+          },
+        },
+      }
+    );
+    deactivate = () => plugin.deactivate();
+    const doc = new HadronDocument({ _id: 1, ref: id });
+    plugin.store.setState({ docs: [doc] });
+    doc.startEditing();
+    const edited = new ObjectId();
+    doc.get('ref')?.edit(edited);
+    expect(doc.generateObject().ref).to.deep.equal(edited);
+    expect(readLoadedDocuments?.()).to.deep.equal([{ _id: 1, ref: id }]);
+    doc.cancel();
+    expect(readLoadedDocuments?.()).to.deep.equal([{ _id: 1, ref: id }]);
+  });
+
   describe('#getInitialState', function () {
     let store: CrudStore;
 
@@ -347,11 +403,18 @@ describe('store', function () {
           status: 'closed',
         },
         debouncingLoad: false,
-        lastCountRunMaxTimeMS: 5000,
         loadingCount: false,
         loadingMore: 0,
         collection: 'test',
+        conditionBulkWriteBlocked: false,
         count: null,
+        estimatedCount: undefined,
+        canRetryCount: false,
+        retryingCount: false,
+        canRetryFind: false,
+        queryTimeMS: undefined,
+        queryIndex: undefined,
+        queryCollectionScan: undefined,
         docs: [],
         docsPerPage: 25,
         end: 0,
@@ -773,33 +836,424 @@ describe('store', function () {
     });
 
     for (const size of ['large', 'deep']) {
-      it(
-        'requires confirmation for a ' + size + ' replacement',
-        async function () {
-          let value: unknown =
-            size === 'large' ? 'x'.repeat(8 * 1024 * 1024) : 1;
-          if (size === 'deep') {
-            for (let i = 0; i < 42; i++) value = { child: value };
-          }
-          const original = { _id: new ObjectId(), value };
-          const doc = new HadronDocument(original);
-          const replacement = { ...original, changed: true };
-          const write = sinon
-            .stub(dataService, 'findOneAndReplace')
-            .resolves(replacement);
-          doc.startJSONEditing();
-          await store.replaceDocument(doc, { replacement, force: false });
-          expect(write).not.to.have.been.called;
-          expect(doc.updateBlockedReason).to.equal('guard-unavailable');
-          expect(doc.writePending).to.be.false;
-          await store.replaceDocument(doc, { replacement, force: true });
-          expect(write).to.have.been.calledOnce;
+      it('saves an unchanged ' + size + ' replacement', async function () {
+        let value: unknown = size === 'large' ? 'x'.repeat(8 * 1024 * 1024) : 1;
+        if (size === 'deep') {
+          for (let i = 0; i < 42; i++) value = { child: value };
+        }
+        const original = { _id: new ObjectId(), value };
+        const read = sinon.stub(dataService, 'find').resolves([original]);
+        const doc = new HadronDocument(original);
+        const replacement = { ...original, changed: true };
+        const write = sinon
+          .stub(dataService, 'findOneAndReplace')
+          .resolves(replacement);
+        doc.startJSONEditing();
+        await store.replaceDocument(doc, { replacement, force: false });
+        if (size === 'large') {
+          expect(read).to.have.been.calledOnce;
           expect(write.firstCall.args[1]).to.deep.equal({
             _id: { $eq: original._id },
           });
+        } else {
+          expect(read).not.to.have.been.called;
+          expect(write.firstCall.args[1]).to.have.property('$and');
         }
-      );
+        expect(doc.updateBlockedReason).to.be.undefined;
+        expect(doc.writePending).to.be.false;
+        expect(write).to.have.been.calledOnce;
+      });
     }
+
+    for (const concurrentChange of [
+      undefined,
+      { 'items.0.value': new Double(1) },
+      { added: true },
+    ]) {
+      it(`guards a JSON replacement in one write (${
+        JSON.stringify(concurrentChange) ?? 'unchanged'
+      })`, async function () {
+        const ns = 'compass-crud.test';
+        const original = {
+          _id: new ObjectId(),
+          name: 'before',
+          items: [{ value: new Int32(1) }],
+        };
+        await dataService.insertOne(ns, original);
+        try {
+          if (concurrentChange) {
+            await dataService.updateOne(
+              ns,
+              { _id: original._id },
+              { $set: concurrentChange }
+            );
+          }
+          const read = sinon.spy(dataService, 'find');
+          const write = sinon.spy(dataService, 'findOneAndReplace');
+          const doc = new HadronDocument(original);
+          await store.replaceDocument(doc, {
+            replacement: { ...original, name: 'after' },
+            force: false,
+          });
+          expect(write).to.have.been.calledOnce;
+          expect(read.callCount).to.equal(concurrentChange ? 1 : 0);
+          expect(doc.updateBlockedReason).to.equal(
+            concurrentChange ? 'conflict' : undefined
+          );
+          if (concurrentChange) {
+            sinon.assert.callOrder(write, read);
+          }
+        } finally {
+          await dataService.deleteOne(ns, { _id: original._id });
+        }
+      });
+    }
+
+    for (const [place, original, reordered, edit] of [
+      ['top level', { a: 'old' }, { '2024': 5 }, ['a']],
+      ['nested', { a: 'old', map: { b: 1 } }, { 'map.7': 5 }, ['a']],
+      [
+        'list',
+        { items: [{ b: 'old' }] },
+        { 'items.0.7': 2 },
+        ['items', 0, 'b'],
+      ],
+    ] as const) {
+      describe(`with number-like field names (${place})`, function () {
+        const ns = 'compass-crud.test';
+        let source: Document;
+        let _id: ObjectId;
+
+        beforeEach(async function () {
+          _id = new ObjectId();
+          await dataService.insertOne(ns, { _id, ...original });
+          await dataService.updateOne(ns, { _id }, { $set: reordered });
+          source = await stored();
+        });
+
+        afterEach(async function () {
+          await dataService.deleteOne(ns, { _id });
+        });
+
+        async function stored() {
+          return (
+            await dataService.find(ns, { _id }, { promoteValues: false })
+          )[0];
+        }
+
+        it('saves a JSON replacement and still notices a change by others', async function () {
+          const doc = new HadronDocument(source);
+          const replacement = { ...source, note: 'mine' };
+          await store.replaceDocument(doc, { replacement, force: false });
+          expect(doc.updateBlockedReason).to.equal(undefined);
+          expect(await stored()).to.deep.equal(replacement);
+
+          const stale = new HadronDocument(source);
+          await store.replaceDocument(stale, { replacement, force: false });
+          expect(stale.updateBlockedReason).to.equal('conflict');
+        });
+
+        it('saves a field edit, and a list entry removal', async function () {
+          const doc = new HadronDocument(source);
+          doc.getChild([...edit])?.edit('new');
+          await store.updateDocument(doc);
+          expect(doc.updateBlockedReason).to.equal(undefined);
+          expect(
+            new HadronDocument(await stored()).getChild([...edit])?.currentValue
+          ).to.equal('new');
+
+          if (edit[0] !== 'items') return;
+          const next = new HadronDocument(await stored());
+          next.getChild(['items', 0, '7'])?.edit(new Int32(3));
+          await store.updateDocument(next);
+          expect((await stored()).items).to.deep.equal([
+            { '7': new Int32(3), b: 'new' },
+          ]);
+
+          const removal = new HadronDocument(await stored());
+          removal.getChild(['items', 0])?.remove();
+          await store.updateDocument(removal);
+          expect((await stored()).items).to.deep.equal([]);
+        });
+
+        it('saves after the review', async function () {
+          const doc = new HadronDocument(source);
+          await dataService.updateOne(ns, { _id }, { $set: { other: true } });
+          const replacement = { ...source, note: 'mine' };
+          await store.replaceDocument(doc, { replacement, force: false });
+          expect(doc.updateBlockedReason).to.equal('conflict');
+          render(React.createElement(ConfirmationModalArea));
+          const review = store.replaceDocument(doc, {
+            replacement,
+            force: false,
+            review: true,
+          });
+          fireEvent.click(
+            await screen.findByRole('button', { name: 'Replace document' })
+          );
+          await review;
+          expect(await stored()).to.deep.equal(replacement);
+        });
+      });
+    }
+
+    for (const note of ['note', 'note.with.dot']) {
+      it(`keeps the shard key and the ${note} guard after comparing a list locally`, async function () {
+        const ns = 'compass-crud.test';
+        const _id = new ObjectId();
+        await dataService.insertOne(ns, {
+          _id,
+          region: { '0': 'west', name: 'A' },
+          items: [{ b: 'old' }],
+          [note]: 'before',
+        });
+        try {
+          await dataService.updateOne(
+            ns,
+            { _id },
+            { $set: { 'items.0.7': 2 } }
+          );
+          const [original] = await dataService.find(
+            ns,
+            { _id },
+            { promoteValues: false }
+          );
+          store.state.shardKeys = { region: 1 };
+          const write = sinon.spy(dataService, 'findOneAndUpdate');
+          const doc = new HadronDocument(original);
+          doc.getChild(['items', 0])?.remove();
+          doc.get(note)?.edit('after');
+          await store.updateDocument(doc);
+          expect(write).to.have.been.calledOnce;
+          expect(write.firstCall.args[1]).to.deep.equal(
+            note === 'note'
+              ? { _id, region: original.region, note: 'before' }
+              : {
+                  _id,
+                  region: { $eq: original.region },
+                  $expr: {
+                    $and: [
+                      {
+                        $eq: [
+                          {
+                            $getField: {
+                              field: { $literal: note },
+                              input: '$$ROOT',
+                            },
+                          },
+                          { $literal: 'before' },
+                        ],
+                      },
+                    ],
+                  },
+                }
+          );
+          const [saved] = await dataService.find(ns, { _id });
+          expect(saved.items).to.deep.equal([]);
+          expect(saved[note]).to.equal('after');
+          expect(doc.writePending).to.be.false;
+        } finally {
+          await dataService.deleteOne(ns, { _id });
+        }
+      });
+    }
+
+    it('says why a document with number-like names in its _id cannot be saved or deleted', async function () {
+      const ns = 'compass-crud.test';
+      const _id = new Map<string, unknown>([
+        ['b', 1],
+        ['7', 2],
+      ]);
+      await dataService.insertOne(ns, { _id, a: 'old' });
+      try {
+        const [source] = await dataService.find(ns, { a: 'old' });
+        const doc = new HadronDocument(source);
+        const errors: string[] = [];
+        for (const event of [
+          DocumentEvents.UpdateError,
+          DocumentEvents.RemoveError,
+        ] as const) {
+          doc.on(event, (error: Error) => errors.push(error.message));
+        }
+        doc.get('a')?.edit('new');
+        await store.updateDocument(doc);
+        expect(doc.updateBlockedReason).to.equal(undefined);
+        await store.removeDocument(doc);
+        expect(errors).to.have.length(2);
+        for (const message of errors) {
+          expect(message).to.include('number-like field names');
+        }
+      } finally {
+        await dataService.deleteMany(ns, { a: 'old' });
+      }
+    });
+
+    it('compares a long list before saving, including changes to a value’s BSON type', async function () {
+      const ns = 'compass-crud.test';
+      const items = Array.from({ length: 2000 }, (_, id) => ({
+        id: new Int32(id),
+        name: 'name',
+      }));
+      const original = { _id: new ObjectId(), items, note: 'old' };
+      await dataService.insertOne(ns, original);
+      const replace = sinon.spy(dataService, 'findOneAndReplace');
+      const update = sinon.spy(dataService, 'findOneAndUpdate');
+      const read = sinon.spy(dataService, 'find');
+      try {
+        const replacement = { ...original, note: 'new' };
+        await store.replaceDocument(new HadronDocument(original), {
+          replacement,
+          force: false,
+        });
+        const doc = new HadronDocument(replacement);
+        doc.getChild(['items', 0])?.remove();
+        const { query } = doc.generateUpdateUnlessChangedInBackgroundQuery();
+        await store.updateDocument(doc);
+        expect(replace).to.have.been.calledOnce;
+        expect(update).to.have.been.calledOnce;
+        expect(read).to.have.been.calledTwice;
+        expect(read.firstCall.calledBefore(replace.firstCall)).to.be.true;
+        expect(read.secondCall.calledBefore(update.firstCall)).to.be.true;
+        expect(replace.firstCall.args[1]).to.deep.equal({
+          _id: { $eq: original._id },
+          $and: [{ $expr: { $eq: ['$$ROOT', { $literal: original }] } }],
+        });
+        expect(update.firstCall.args[1]).to.deep.equal({
+          ...query,
+          $and: [
+            { items: { $eq: items, $not: { $elemMatch: { $eq: items } } } },
+          ],
+        });
+        expect(replace.firstCall.args[3]).to.have.property('maxTimeMS', 60_000);
+        expect(update.firstCall.args[3]).to.have.property('maxTimeMS', 60_000);
+        const [saved] = await dataService.find(ns, { _id: original._id });
+        expect(saved.note).to.equal('new');
+        expect(saved.items).to.have.length(1999);
+
+        const stale = new HadronDocument(replacement);
+        await store.replaceDocument(stale, { replacement, force: false });
+        expect(stale.updateBlockedReason).to.equal('conflict');
+
+        const [beforeTypeChange] = await dataService.find(
+          ns,
+          { _id: original._id },
+          { promoteValues: false }
+        );
+        await dataService.updateOne(
+          ns,
+          { _id: original._id },
+          { $set: { 'items.0.id': new Double(1) } }
+        );
+        const staleType = new HadronDocument(beforeTypeChange);
+        await store.replaceDocument(staleType, {
+          replacement: { ...beforeTypeChange, note: 'my new note' },
+          force: false,
+        });
+        expect(staleType.updateBlockedReason).to.equal('conflict');
+        const removal = new HadronDocument(beforeTypeChange);
+        removal.getChild(['items', 1])?.remove();
+        const failed = onceDocumentEvent(removal, DocumentEvents.UpdateError);
+        await store.updateDocument(removal);
+        expect((await failed)[0]).to.have.property(
+          'message',
+          'This list changed in the database. Reload the document and edit again.'
+        );
+        expect(replace).to.have.been.calledOnce;
+        expect(update).to.have.been.calledOnce;
+        expect(removal.writePending).to.be.false;
+      } finally {
+        await dataService.deleteOne(ns, { _id: original._id });
+      }
+    });
+
+    it('allows a longer write when the time limit for queries is longer', async function () {
+      const limit = sinon
+        .stub(store.preferences, 'getPreferences')
+        .returns({ ...store.preferences.getPreferences(), maxTimeMS: 90_000 });
+      const update = sinon.stub(dataService, 'findOneAndUpdate').resolves(null);
+      try {
+        const doc = new HadronDocument({ _id: 1, a: 'old' });
+        doc.get('a')?.edit('new');
+        await store.updateDocument(doc);
+        expect(update.firstCall.args[3]).to.have.property('maxTimeMS', 90_000);
+      } finally {
+        limit.restore();
+      }
+    });
+
+    for (const [name, expected] of [
+      ['MongoServerError', 'Nothing was saved.'],
+      ['MongoWriteConcernError', 'waiting for replication timed out'],
+    ]) {
+      it(`reports a stopped save (${name})`, async function () {
+        const error = Object.assign(
+          new Error('waiting for replication timed out'),
+          { name, code: 50 }
+        );
+        sinon.stub(dataService, 'findOneAndUpdate').rejects(error);
+        const doc = new HadronDocument({ _id: 1, a: 'old' });
+        let message = '';
+        doc.on(DocumentEvents.UpdateError, (error: Error) => {
+          message = error.message;
+        });
+        doc.get('a')?.edit('new');
+        await store.updateDocument(doc);
+        expect(message).to.include(expected);
+        expect(doc.writePending).to.equal(false);
+      });
+    }
+
+    for (const shortened of [false, true]) {
+      it(`appends without overwriting a changed list (${
+        shortened ? 'shortened' : 'reordered'
+      })`, async function () {
+        const ns = 'compass-crud.test';
+        const original = { _id: new ObjectId(), items: ['a', 'b'] };
+        const current = shortened ? ['b'] : ['b', 'a'];
+        await dataService.insertOne(ns, { ...original, items: current });
+        try {
+          const doc = new HadronDocument(original);
+          doc.get('items')?.insertEnd(2, 'c');
+          await store.updateDocument(doc);
+          expect(doc.updateBlockedReason).to.equal(
+            shortened ? 'conflict' : undefined
+          );
+          const [stored] = await dataService.find(
+            ns,
+            { _id: original._id },
+            {}
+          );
+          expect(stored.items).to.deep.equal(
+            shortened ? current : [...current, 'c']
+          );
+        } finally {
+          await dataService.deleteOne(ns, { _id: original._id });
+        }
+      });
+    }
+
+    it('does not remove an array element if the rewrite would restore another element’s old BSON type', async function () {
+      const ns = 'compass-crud.test';
+      const original = { _id: new ObjectId(), items: ['a', new Int32(1)] };
+      await dataService.insertOne(ns, {
+        ...original,
+        items: ['a', new Double(1)],
+      });
+      try {
+        const doc = new HadronDocument(original);
+        doc.getChild(['items', 0])?.remove();
+        await store.updateDocument(doc);
+        expect(doc.updateBlockedReason).to.equal('conflict');
+        const [stored] = await dataService.find(
+          ns,
+          { _id: original._id },
+          { promoteValues: false }
+        );
+        expect(stored.items).to.deep.equal(['a', new Double(1)]);
+      } finally {
+        await dataService.deleteOne(ns, { _id: original._id });
+      }
+    });
 
     it('saves typed text with its type when the field never lost the focus', async function () {
       const doc = new HadronDocument({ _id: 1, n: Long.ONE, s: 'a' });
@@ -815,16 +1269,880 @@ describe('store', function () {
       });
     });
 
-    it('explains a replace that cannot be compared because of the key order', async function () {
-      const original = { _id: 1, map: { b: 1, 2: 1 } };
+    for (const mismatch of [
+      {
+        field: 'object parent disappeared',
+        original: { p: { x: null } },
+        path: ['p', 'x'],
+        replacement: {},
+        unset: { p: '' },
+      },
+      {
+        field: 'number type changed',
+        original: { p: { x: new Int32(7) } },
+        path: ['p', 'x'],
+        replacement: { p: { x: new Double(7) } },
+        unset: {},
+      },
+      {
+        field: 'scalar became an array',
+        original: { p: { x: 'original' } },
+        path: ['p', 'x'],
+        replacement: { p: { x: ['original'] } },
+        unset: {},
+      },
+    ]) {
+      it(`blocks a first save when the ${mismatch.field}`, async function () {
+        const ns = 'compass-crud.test';
+        const original = { _id: new ObjectId(), ...mismatch.original };
+        await dataService.insertOne(ns, original);
+        try {
+          const doc = new HadronDocument(original);
+          doc.startEditing();
+          const field = doc.getChild(mismatch.path);
+          if (!field) throw new Error('Missing editable field');
+          field.edit('my edit');
+          await dataService.updateOne(
+            ns,
+            { _id: original._id },
+            { $set: mismatch.replacement, $unset: mismatch.unset }
+          );
+          await store.updateDocument(doc);
+          expect(doc.updateBlockedReason).to.equal('conflict');
+          const stored = (
+            await dataService.find(
+              ns,
+              { _id: original._id },
+              { promoteValues: false }
+            )
+          )[0];
+          expect(stored).to.deep.equal({
+            _id: original._id,
+            ...mismatch.replacement,
+          });
+        } finally {
+          await dataService.deleteOne(ns, { _id: original._id });
+        }
+      });
+    }
+
+    it('saves three changed fields using one guard for a large array element', async function () {
+      const ns = 'compass-crud.test';
+      const original = {
+        _id: new ObjectId(),
+        items: [
+          { a: 'old', b: 'old', c: 'old', large: 'x'.repeat(6 * 1024 * 1024) },
+        ],
+      };
+      await dataService.insertOne(ns, original);
+      try {
+        const write = sinon.spy(dataService, 'findOneAndUpdate');
+        const read = sinon.spy(dataService, 'find');
+        const doc = new HadronDocument(original);
+        doc.startEditing();
+        for (const name of ['a', 'b', 'c'])
+          doc.getChild(['items', 0, name])?.edit('edited');
+        await store.updateDocument(doc);
+        expect(doc.updateBlockedReason).to.equal(undefined);
+        expect(write).to.have.been.calledOnce;
+        expect(read).not.to.have.been.called;
+        const bytes = calculateObjectSize(write.firstCall.args[1]);
+        expect(bytes).to.be.within(6 * 1024 * 1024, 7 * 1024 * 1024);
+        const stored = (
+          await dataService.find(
+            ns,
+            { _id: original._id },
+            { projection: { 'items.large': 0 } }
+          )
+        )[0];
+        expect(stored.items).to.deep.equal([
+          { a: 'edited', b: 'edited', c: 'edited' },
+        ]);
+      } finally {
+        await dataService.deleteOne(ns, { _id: original._id });
+      }
+    });
+
+    for (const moved of [false, true]) {
+      it(`reads first when an exact array guard exceeds the command limit (${
+        moved ? 'swapped' : 'unchanged'
+      })`, async function () {
+        const ns = 'compass-crud.test';
+        const first = {
+          name: 'a',
+          edited: 'before'.repeat(350000),
+          untouched: 'x'.repeat(11 * 1024 * 1024),
+        };
+        const second = { ...first, name: 'b', untouched: '' };
+        const original = { _id: new ObjectId(), items: [first, second] };
+        await dataService.insertOne(ns, original);
+        try {
+          if (moved)
+            await dataService.updateOne(
+              ns,
+              { _id: original._id },
+              { $set: { items: [second, first] } }
+            );
+          const read = sinon.spy(dataService, 'find');
+          const write = sinon.spy(dataService, 'findOneAndUpdate');
+          const doc = new HadronDocument(original);
+          doc.startEditing();
+          doc.getChild(['items', 0, 'edited'])?.edit('after'.repeat(330000));
+          const baseline =
+            doc.generateUpdateUnlessChangedInBackgroundQuery().query;
+          const failed = moved
+            ? onceDocumentEvent(doc, DocumentEvents.UpdateError)
+            : undefined;
+          await store.updateDocument(doc);
+          expect(read).to.have.been.calledOnce;
+          if (failed) {
+            expect((await failed)[0]).to.have.property(
+              'message',
+              'This list changed in the database. Reload the document and edit again.'
+            );
+            expect(write).not.to.have.been.called;
+          } else {
+            expect(write).to.have.been.calledOnce;
+            expect(write.firstCall.args[1]).to.deep.equal(baseline);
+          }
+          expect(doc.writePending).to.be.false;
+        } finally {
+          await dataService.deleteOne(ns, { _id: original._id });
+        }
+      });
+    }
+
+    it('allows an object ID with ascending numeric keys', async function () {
+      const original = { _id: { '0': 1, sku: 'abc' }, name: 'before' };
+      const write = sinon.stub(dataService, 'findOneAndUpdate').resolves(null);
       const doc = new HadronDocument(original);
-      sinon.stub(dataService, 'findOneAndReplace').resolves(null);
-      doc.startJSONEditing();
-      await store.replaceDocument(doc, {
-        replacement: { ...original, a: 1 },
+      doc.get('name')?.edit('after');
+      await store.updateDocument(doc);
+      expect(write).to.have.been.calledOnce;
+    });
+
+    it('deletes with the original shard key and falls back when it is unknown', async function () {
+      const original = { _id: new ObjectId(), warehouse: { region: 'A' } };
+      const remove = sinon.stub(dataService, 'deleteOne').resolves({
+        acknowledged: true,
+        deletedCount: 1,
+      });
+      store.state.shardKeys = { 'warehouse.region': 1 };
+      await store.removeDocument(new HadronDocument(original));
+      expect(remove.firstCall.args[1]).to.deep.equal({
+        _id: { $eq: original._id },
+        'warehouse.region': { $eq: 'A' },
+      });
+
+      const topology = instance.topologyDescription.type;
+      instance.topologyDescription.type = 'Sharded';
+      try {
+        store.state.shardKeys = null;
+        const doc = new HadronDocument(original);
+        await store.removeDocument(doc);
+        expect(remove).to.have.been.calledTwice;
+        expect(remove.secondCall.args[1]).to.deep.equal({
+          _id: { $eq: original._id },
+        });
+      } finally {
+        instance.topologyDescription.type = topology;
+      }
+    });
+
+    it('blocks writes that would rewrite BSON undefined', async function () {
+      const original = { _id: new ObjectId(), items: ['remove', undefined] };
+      const update = sinon.stub(dataService, 'findOneAndUpdate');
+      const replace = sinon.stub(dataService, 'findOneAndReplace');
+
+      const doc = new HadronDocument(original);
+      doc.startEditing();
+      doc.getChild(['items', 0])?.remove();
+      const updateFailed = onceDocumentEvent(doc, DocumentEvents.UpdateError);
+      await store.updateDocument(doc);
+      expect((await updateFailed)[0])
+        .to.have.property('message')
+        .that.includes('cannot save BSON undefined');
+
+      const json = new HadronDocument(original);
+      json.startJSONEditing();
+      const replaceFailed = onceDocumentEvent(json, DocumentEvents.UpdateError);
+      await store.replaceDocument(json, {
+        replacement: { ...original, items: ['after', null] },
         force: false,
       });
-      expect(doc.updateBlockedReason).to.equal('guard-unavailable');
+      expect((await replaceFailed)[0])
+        .to.have.property('message')
+        .that.includes('cannot save BSON undefined');
+      expect(update).not.to.have.been.called;
+      expect(replace).not.to.have.been.called;
+    });
+
+    it('can replace a document after removing a BSON undefined value', async function () {
+      const original = { _id: new ObjectId(), flag: undefined, item: null };
+      const replacement = { _id: original._id, item: null };
+      const write = sinon
+        .stub(dataService, 'findOneAndReplace')
+        .resolves(replacement);
+      sinon.stub(dataService, 'find').resolves([original]);
+      const doc = new HadronDocument(original);
+      doc.startJSONEditing();
+      await store.replaceDocument(doc, { replacement, force: false });
+      expect(write).to.have.been.calledOnce;
+      expect(write.firstCall.args[2]).to.deep.equal(replacement);
+    });
+
+    it('saves a replacement with ascending numeric keys', async function () {
+      const original = {
+        _id: new ObjectId(),
+        info: { sku: 'A', '0': 'B' },
+        name: 'before',
+      };
+      sinon.stub(dataService, 'find').resolves([original]);
+      const doc = new HadronDocument(original);
+      const write = sinon
+        .stub(dataService, 'findOneAndReplace')
+        .resolves({ ...original, name: 'after' });
+      doc.startJSONEditing();
+      await store.replaceDocument(doc, {
+        replacement: { ...original, name: 'after' },
+        force: false,
+      });
+      expect(write).to.have.been.calledOnce;
+    });
+
+    it('replaces an array after removing BSON undefined and retaining BSON null', async function () {
+      const ns = 'compass-crud.test';
+      const id = new ObjectId();
+      await dataService.insertOne(ns, { _id: id });
+      try {
+        await dataService.updateOne(ns, { _id: id }, [
+          {
+            $set: {
+              items: {
+                $function: {
+                  body: 'function () { return [undefined, null]; }',
+                  args: [],
+                  lang: 'js',
+                },
+              },
+            },
+          },
+        ]);
+        const [original] = await dataService.find(
+          ns,
+          { _id: id },
+          { promoteValues: false }
+        );
+        expect(original.items).to.deep.equal([undefined, null]);
+        const doc = new HadronDocument(original);
+        doc.startJSONEditing();
+        await store.replaceDocument(doc, {
+          replacement: { _id: id, items: [null] },
+          force: false,
+        });
+        const [saved] = await dataService.find(ns, { _id: id });
+        expect(saved.items).to.deep.equal([null]);
+      } finally {
+        await dataService.deleteOne(ns, { _id: id });
+      }
+    });
+
+    for (const scenario of ['undefined _id', 'undefined shard key']) {
+      it(`blocks writes when the identity has an ${scenario}`, async function () {
+        const original = {
+          _id:
+            scenario === 'undefined _id' ? { code: undefined } : new ObjectId(),
+          region: undefined,
+          name: 'before',
+        };
+        if (scenario !== 'undefined _id') store.state.shardKeys = { region: 1 };
+        const update = sinon.stub(dataService, 'findOneAndUpdate');
+        const remove = sinon.stub(dataService, 'deleteOne');
+        const edited = new HadronDocument(original);
+        edited.startEditing();
+        edited.get('name')?.edit('after');
+        const updateFailed = onceDocumentEvent(
+          edited,
+          DocumentEvents.UpdateError
+        );
+        await store.updateDocument(edited);
+        const removed = new HadronDocument(original);
+        const removeFailed = onceDocumentEvent(
+          removed,
+          DocumentEvents.RemoveError
+        );
+        await store.removeDocument(removed);
+
+        const message = 'BSON undefined';
+        expect((await updateFailed)[0])
+          .to.have.property('message')
+          .that.includes(message);
+        expect((await removeFailed)[0])
+          .to.have.property('message')
+          .that.includes(message);
+        expect(update).not.to.have.been.called;
+        expect(remove).not.to.have.been.called;
+      });
+    }
+
+    it('preserves the original value of a shard key named __proto__', async function () {
+      const original = { _id: new ObjectId(), ['__proto__']: 'A' };
+      store.state.shardKeys = { ['__proto__']: 1 };
+      const remove = sinon
+        .stub(dataService, 'deleteOne')
+        .resolves({ acknowledged: true, deletedCount: 1 });
+      await store.removeDocument(new HadronDocument(original));
+      expect(remove.firstCall.args[1])
+        .to.have.own.property('__proto__')
+        .that.deep.equals({ $eq: 'A' });
+    });
+
+    it('blocks single-document edits, replacements, and deletes in a time-series collection', async function () {
+      store.setState({ isTimeSeries: true });
+      const original = {
+        _id: new ObjectId(),
+        time: new Date(),
+        value: 'before',
+      };
+      const update = sinon.stub(dataService, 'findOneAndUpdate');
+      const replace = sinon.stub(dataService, 'findOneAndReplace');
+      const remove = sinon.stub(dataService, 'deleteOne');
+      const doc = new HadronDocument(original);
+      doc.startEditing();
+      doc.get('value')?.edit('after');
+      await store.updateDocument(doc);
+      await store.replaceDocument(new HadronDocument(original), {
+        replacement: { ...original, value: 'after' },
+        force: false,
+      });
+      await store.removeDocument(new HadronDocument(original));
+      expect(update).not.to.have.been.called;
+      expect(replace).not.to.have.been.called;
+      expect(remove).not.to.have.been.called;
+    });
+
+    it('blocks JSON replacement when a literal object looks like Extended JSON', async function () {
+      const original = {
+        _id: new ObjectId(),
+        value: { $numberInt: '7', extra: 'retain' },
+      };
+      const doc = new HadronDocument(original);
+      const write = sinon.stub(dataService, 'findOneAndReplace');
+      doc.startJSONEditing();
+      const failed = onceDocumentEvent(doc, DocumentEvents.UpdateError);
+      await store.replaceDocument(doc, {
+        replacement: { ...original, value: new Int32(7) },
+        force: false,
+      });
+      expect((await failed)[0])
+        .to.have.property('message')
+        .that.includes('only be edited in the List view');
+      expect(write).not.to.have.been.called;
+    });
+
+    it('saves beneath 22 nested object levels without reporting a conflict', async function () {
+      const ns = 'compass-crud.test';
+      const path = [...Array<string>(22).fill('child'), 'name'];
+      const nested = path.reduceRight<Record<string, unknown>>(
+        (value, key) => ({ [key]: key === 'name' ? 'before' : value }),
+        {}
+      );
+      const original = { _id: new ObjectId(), ...nested };
+      await dataService.insertOne(ns, original);
+      try {
+        const doc = new HadronDocument(original);
+        doc.startEditing();
+        doc.getChild(path)?.edit('after');
+        await store.updateDocument(doc);
+        const [saved] = await dataService.find(ns, { _id: original._id });
+        expect(new HadronDocument(saved).getChild(path)?.currentValue).to.equal(
+          'after'
+        );
+        expect(doc.updateBlockedReason).to.equal(undefined);
+      } finally {
+        await dataService.deleteOne(ns, { _id: original._id });
+      }
+    });
+
+    it('saves a change in an array element containing an 8 MiB array', async function () {
+      const ns = 'compass-crud.test';
+      const original = {
+        _id: new ObjectId(),
+        items: [
+          {
+            name: 'before',
+            values: Array<string>(131072).fill('x'.repeat(64)),
+          },
+        ],
+      };
+      await dataService.insertOne(ns, original);
+      try {
+        const doc = new HadronDocument(original);
+        doc.startEditing();
+        doc.getChild(['items', 0, 'name'])?.edit('after');
+        await store.updateDocument(doc);
+        const [saved] = await dataService.find(
+          ns,
+          { _id: original._id },
+          { projection: { 'items.values': 0 } }
+        );
+        expect(saved.items).to.deep.equal([{ name: 'after' }]);
+        expect(doc.updateBlockedReason).to.equal(undefined);
+      } finally {
+        await dataService.deleteOne(ns, { _id: original._id });
+      }
+    });
+
+    it('compares reordered keys and BSON undefined inside an array element by field', async function () {
+      const ns = 'compass-crud.test';
+      const id = new ObjectId();
+      await dataService.insertOne(ns, { _id: id });
+      try {
+        await dataService.updateOne(ns, { _id: id }, [
+          {
+            $set: {
+              items: [
+                {
+                  $setField: {
+                    field: '0',
+                    input: {
+                      $function: {
+                        body: 'function () { return { x: "before", nil: undefined }; }',
+                        args: [],
+                        lang: 'js',
+                      },
+                    },
+                    value: 1,
+                  },
+                },
+              ],
+            },
+          },
+        ]);
+        const [{ fields }] = await dataService.aggregate(ns, [
+          { $match: { _id: id } },
+          {
+            $project: {
+              fields: {
+                $map: {
+                  input: { $objectToArray: { $arrayElemAt: ['$items', 0] } },
+                  in: { key: '$$this.k', type: { $type: '$$this.v' } },
+                },
+              },
+            },
+          },
+        ]);
+        expect(fields).to.deep.equal([
+          { key: 'x', type: 'string' },
+          { key: 'nil', type: 'undefined' },
+          { key: '0', type: 'int' },
+        ]);
+        const [original] = await dataService.find(
+          ns,
+          { _id: id },
+          { promoteValues: false, bsonRegExp: true }
+        );
+        const doc = new HadronDocument(original);
+        doc.startEditing();
+        doc.getChild(['items', 0, 'x'])?.edit('after');
+        await store.updateDocument(doc);
+        expect(doc.updateBlockedReason).to.equal(undefined);
+        const [saved] = await dataService.find(ns, { _id: id });
+        expect(saved.items).to.deep.equal([
+          { '0': 1, x: 'after', nil: undefined },
+        ]);
+      } finally {
+        await dataService.deleteOne(ns, { _id: id });
+      }
+    });
+
+    it('keeps BSON regex flags across an ordinary save and a subsequent array edit', async function () {
+      const ns = 'compass-crud.test';
+      const regex = new BSONRegExp('x y', 'ix');
+      const original = {
+        _id: new ObjectId(),
+        title: 'before',
+        items: [{ regex, name: 'before' }],
+      };
+      await dataService.insertOne(ns, original);
+      try {
+        const doc = new HadronDocument(original);
+        store.state.docs = [doc];
+        const reads = sinon.spy(dataService, 'find');
+        doc.startEditing();
+        doc.get('title')?.edit('after');
+        await store.updateDocument(doc);
+        expect(reads).not.to.have.been.called;
+        const saved = store.state.docs?.[0];
+        if (!saved) throw new Error('Missing saved document');
+        expect(saved.doc.items).to.deep.equal(original.items);
+        saved.startEditing();
+        saved.getChild(['items', 0, 'name'])?.edit('after');
+        await store.updateDocument(saved);
+        expect(saved.updateBlockedReason).to.equal(undefined);
+        expect(reads).to.have.been.calledOnce;
+        expect(store.state.docs?.[0].doc.items).to.deep.equal([
+          { regex, name: 'after' },
+        ]);
+      } finally {
+        await dataService.deleteOne(ns, { _id: original._id });
+      }
+    });
+
+    for (const changeDuringReview of ['unrelated', 'conflict', 'deleted']) {
+      it(`preserves concurrent changes when saving reviewed fields (${changeDuringReview})`, async function () {
+        const ns = 'compass-crud.test';
+        const original = {
+          _id: new ObjectId(),
+          warehouse: { region: 'west' },
+          item: { name: 'initial', stock: 'initial' },
+          note: 'initial',
+        };
+        await dataService.insertOne(ns, original);
+
+        try {
+          store.state.shardKeys = { 'warehouse.region': 1 };
+          render(React.createElement(ConfirmationModalArea));
+          const doc = new HadronDocument(original);
+          store.state.docs = [doc];
+          doc.startEditing();
+          doc.getChild(['item', 'name'])?.edit('my name');
+          await dataService.updateOne(
+            ns,
+            { _id: original._id },
+            {
+              $set: {
+                'item.name': 'database name',
+                'item.stock': 'database stock',
+              },
+            }
+          );
+
+          await store.updateDocument(doc);
+          expect(doc.updateBlockedReason).to.equal('conflict');
+
+          const failed = onceDocumentEvent(doc, DocumentEvents.UpdateError);
+          const review = store.updateDocument(doc, true);
+          const save = await Promise.race([
+            screen.findByRole('button', { name: 'Save my changes' }),
+            failed.then(([message]) => {
+              throw new Error(String(message));
+            }),
+          ]);
+          expect(screen.getByText('Database changes kept in item.stock.')).to.be
+            .visible;
+
+          if (changeDuringReview === 'deleted') {
+            await dataService.deleteOne(ns, { _id: original._id });
+          } else {
+            await dataService.updateOne(
+              ns,
+              { _id: original._id },
+              {
+                $set: {
+                  note: 'new note',
+                  ...(changeDuringReview === 'conflict'
+                    ? { 'item.name': 'new name' }
+                    : {}),
+                },
+              }
+            );
+          }
+          fireEvent.click(save);
+
+          if (changeDuringReview === 'conflict') {
+            await screen.findByText(
+              'The database document changed again. Review the latest values.'
+            );
+            expect(
+              (await dataService.find(ns, { _id: original._id }))[0].item.name
+            ).to.equal('new name');
+            fireEvent.click(
+              screen.getByRole('button', { name: 'Save my changes' })
+            );
+          }
+
+          await review;
+          const documents = await dataService.find(ns, { _id: original._id });
+          if (changeDuringReview === 'deleted') {
+            expect(doc.updateBlockedReason).to.equal('deleted');
+            expect(doc.getChild(['item', 'name'])?.currentValue).to.equal(
+              'my name'
+            );
+            expect(documents).to.be.empty;
+          } else {
+            expect(documents).to.deep.equal([
+              {
+                ...original,
+                item: { name: 'my name', stock: 'database stock' },
+                note: 'new note',
+              },
+            ]);
+          }
+        } finally {
+          await dataService.deleteOne(ns, { _id: original._id });
+        }
+      });
+    }
+
+    it('blocks a first save after an insert shifts an array element with the same edited value', async function () {
+      const ns = 'compass-crud.test';
+      const original = {
+        _id: new ObjectId(),
+        items: [
+          { label: 'first', qty: 'same' },
+          { label: 'second', qty: 'same' },
+        ],
+      };
+      await dataService.insertOne(ns, original);
+      const doc = new HadronDocument(original);
+      doc.startEditing();
+      doc.getChild(['items', 1, 'qty'])?.edit('mine');
+      const shifted = [{ label: 'inserted', qty: 'same' }, ...original.items];
+      try {
+        await dataService.updateOne(
+          ns,
+          { _id: original._id },
+          { $set: { items: shifted } }
+        );
+        await store.updateDocument(doc);
+        expect(doc.updateBlockedReason).to.equal('conflict');
+        expect(
+          (await dataService.find(ns, { _id: original._id }))[0].items
+        ).to.deep.equal(shifted);
+      } finally {
+        await dataService.deleteOne(ns, { _id: original._id });
+      }
+    });
+
+    it('blocks conflict review when a deeper array parent is gone', async function () {
+      const ns = 'compass-crud.test';
+      const original = { _id: new ObjectId(), items: [{ parts: ['a', 'b'] }] };
+      await dataService.insertOne(ns, original);
+      try {
+        const doc = new HadronDocument(original);
+        doc.startEditing();
+        doc.getChild(['items', 0, 'parts', 1])?.edit('mine');
+        await dataService.updateOne(
+          ns,
+          { _id: original._id },
+          { $unset: { 'items.0.parts': '' } }
+        );
+        await store.updateDocument(doc);
+        expect(doc.updateBlockedReason).to.equal('conflict');
+        const failed = onceDocumentEvent(doc, DocumentEvents.UpdateError);
+        await store.updateDocument(doc, true);
+        expect((await failed)[0]).to.have.property(
+          'message',
+          'This list changed in the database. Reload the document and edit again.'
+        );
+        expect(
+          (await dataService.find(ns, { _id: original._id }))[0].items
+        ).to.deep.equal([{}]);
+      } finally {
+        await dataService.deleteOne(ns, { _id: original._id });
+      }
+    });
+
+    for (const { change, length } of [
+      { change: 'inserts', length: 0 },
+      { change: 'removes', length: 0 },
+      { change: 'reorders', length: 0 },
+      { change: 'reorders', length: 2000 },
+      { change: 'keeps', length: 2000 },
+    ]) {
+      const list = length ? 'long array' : 'array';
+      const description =
+        change === 'keeps'
+          ? 'saves reviewed edits when the long array is unchanged'
+          : `blocks review when another writer ${change} ${list} elements`;
+      it(description, async function () {
+        const ns = 'compass-crud.test';
+        const first = { label: 'first element', qty: 'database' };
+        const edited = { label: 'reviewed element', qty: 'database' };
+        const last = { label: 'last element', qty: 'database' };
+        const tail = Array.from({ length }, (_, index) => ({
+          label: `tail ${index}`,
+          qty: new Int32(index),
+        }));
+        const original = {
+          _id: new ObjectId(),
+          items: [first, edited, last, ...tail],
+          note: 'initial',
+        };
+        await dataService.insertOne(ns, original);
+        const write = sinon.spy(dataService, 'findOneAndUpdate');
+        try {
+          render(React.createElement(ConfirmationModalArea));
+          const doc = new HadronDocument(original);
+          store.state.docs = [doc];
+          doc.startEditing();
+          const quantity = doc.getChild(['items', 1, 'qty']);
+          if (!quantity) throw new Error('Expected the reviewed array element');
+          quantity.edit('mine');
+          doc.get('note')?.edit('my note');
+          await dataService.updateOne(
+            ns,
+            { _id: original._id },
+            { $set: { note: 'other note' } }
+          );
+          await store.updateDocument(doc);
+          expect(doc.updateBlockedReason).to.equal('conflict');
+
+          const review = store.updateDocument(doc, true);
+          const save = await screen.findByRole('button', {
+            name: 'Save my changes',
+          });
+          expect(screen.getByText(/reviewed element/)).to.exist;
+          let items = original.items;
+          if (change === 'inserts') {
+            items = [{ label: 'inserted element', qty: 'database' }, ...items];
+          } else if (change === 'removes') {
+            items = [edited, last, ...tail];
+          } else if (change === 'reorders') {
+            items = [first, last, edited, ...tail];
+          }
+          if (change !== 'keeps') {
+            await dataService.updateOne(
+              ns,
+              { _id: original._id },
+              { $set: { items } }
+            );
+          }
+          fireEvent.click(save);
+          await review;
+          expect(doc.writePending).to.be.false;
+          const [saved] = await dataService.find(
+            ns,
+            { _id: original._id },
+            { promoteValues: false }
+          );
+          if (change === 'keeps') {
+            expect(write).to.have.been.calledTwice;
+            expect(write.secondCall.args[1].$and).to.have.length(2);
+            expect(write.secondCall.args[1].$and).to.deep.include({
+              items: { $eq: items, $not: { $elemMatch: { $eq: items } } },
+            });
+            expect(saved.items).to.deep.equal([
+              first,
+              { ...edited, qty: 'mine' },
+              last,
+              ...tail,
+            ]);
+            expect(saved.note).to.equal('my note');
+          } else {
+            expect(saved.items).to.deep.equal(items);
+            expect(saved.note).to.equal('other note');
+          }
+        } finally {
+          await dataService.deleteOne(ns, { _id: original._id });
+        }
+      });
+    }
+
+    it('cancels the first conflict reread when the store is deactivated', async function () {
+      const doc = new HadronDocument({ _id: new ObjectId(), name: 'old' });
+      doc.startEditing();
+      doc.get('name')?.edit('edited');
+      sinon.stub(dataService, 'findOneAndUpdate').resolves(null);
+      const entered = Promise.withResolvers<AbortSignal>();
+      sinon
+        .stub(dataService, 'find')
+        .callsFake((_ns, _query, _options, execution) => {
+          const signal = execution?.abortSignal;
+          if (!signal)
+            throw new Error('Expected the store to own the conflict signal');
+          entered.resolve(signal);
+          return new Promise((_resolve, reject) => {
+            signal.addEventListener('abort', () => reject(signal.reason), {
+              once: true,
+            });
+          });
+        });
+      const request = store.updateDocument(doc);
+      const signal = await entered.promise;
+      deactivate?.();
+      deactivate = null;
+      expect(signal.aborted).to.equal(true);
+      await request;
+    });
+
+    it('settles the save after its page refresh is aborted', async function () {
+      const doc = new HadronDocument({ _id: new ObjectId(), field: 'before' });
+      store.refreshController = new AbortController();
+      const handle = Promise.withResolvers<null>();
+      const started = Promise.withResolvers<void>();
+      sinon.stub(dataService, 'findOneAndUpdate').callsFake(() => {
+        started.resolve();
+        return handle.promise;
+      });
+      const read = sinon.spy(dataService, 'find');
+      doc.get('field')?.edit('after');
+
+      const saving = store.updateDocument(doc);
+      await started.promise;
+      store.refreshController.abort();
+      handle.resolve(null);
+      await saving;
+
+      expect(read).not.to.have.been.called;
+      expect(doc.writePending).to.be.false;
+      expect(doc.updateBlockedReason).to.equal('conflict');
+    });
+
+    it('does not start a conflict reread after a newer Find', async function () {
+      const doc = new HadronDocument({ _id: new ObjectId(), name: 'old' });
+      doc.startEditing();
+      doc.get('name')?.edit('edited');
+      const late = Promise.withResolvers<null>();
+      const write = sinon
+        .stub(dataService, 'findOneAndUpdate')
+        .returns(late.promise);
+      const saving = store.updateDocument(doc);
+      await waitFor(() => expect(write).to.have.been.calledOnce);
+      await store.refreshDocuments(true);
+      const reread = sinon.spy(dataService, 'find');
+      late.resolve(null);
+      await saving;
+      expect(reread).not.to.have.been.called;
+    });
+
+    it('aborts an active conflict reread when refresh starts', async function () {
+      const id = new ObjectId();
+      const doc = new HadronDocument({ _id: id, name: 'old' });
+      doc.startEditing();
+      doc.get('name')?.edit('edited');
+      sinon.stub(dataService, 'findOneAndUpdate').resolves(null);
+      const entered = Promise.withResolvers<AbortSignal>();
+      sinon
+        .stub(dataService, 'find')
+        .callThrough()
+        .withArgs('compass-crud.test', { _id: { $eq: id } })
+        .callsFake((_ns, _query, _options, execution) => {
+          const signal = execution?.abortSignal;
+          if (!signal) throw new Error('Expected a conflict reread signal');
+          entered.resolve(signal);
+          return new Promise((_resolve, reject) => {
+            signal.addEventListener('abort', () => reject(signal.reason), {
+              once: true,
+            });
+          });
+        });
+      const saving = store.updateDocument(doc);
+      const signal = await entered.promise;
+      await store.refreshDocuments();
+      expect(signal.aborted).to.equal(true);
+      await saving;
+    });
+
+    it('reports a document deleted before the first guarded save', async function () {
+      const doc = new HadronDocument({ _id: new ObjectId(), name: 'old' });
+      doc.startEditing();
+      doc.get('name')?.edit('edited');
+      await store.updateDocument(doc);
+
+      expect(doc.updateBlockedReason).to.equal('deleted');
+      expect(doc.get('name')?.currentValue).to.equal('edited');
     });
 
     it('keeps unsaved edits when something else asks for a reload', function () {
@@ -868,7 +2186,10 @@ describe('store', function () {
       const update = sinon.stub(dataService, 'findOneAndUpdate');
       const replace = sinon.stub(dataService, 'findOneAndReplace');
       await store.updateDocument(doc);
-      await store.replaceDocument(doc);
+      await store.replaceDocument(doc, {
+        replacement: doc.generateObject(),
+        force: false,
+      });
       expect(update).not.to.have.been.called;
       expect(replace).not.to.have.been.called;
       expect(doc.writePending).to.be.false;
@@ -1090,6 +2411,15 @@ describe('store', function () {
         expect(stub.getCall(0).args[1]).to.deep.equal({
           _id: 'testing',
           name: 'Beach Sand',
+          $and: [
+            {
+              name: {
+                $eq: 'Beach Sand',
+                $type: 'string',
+                $not: { $type: 'array' },
+              },
+            },
+          ],
         });
         expect(stub.getCall(0).args[2]).to.deep.equal({
           $set: {
@@ -1121,7 +2451,7 @@ describe('store', function () {
         it('has the shard key in the query', async function () {
           await store.updateDocument(hadronDoc);
 
-          expect(stub.getCall(0).args[1]).to.deep.equal({
+          expect(stub.getCall(0).args[1]).to.deep.include({
             _id: 'testing',
             name: 'Beach Sand',
             yes: 'no',
@@ -1143,7 +2473,7 @@ describe('store', function () {
 
         invalidHadronDoc.on(DocumentEvents.UpdateError, ({ message }) => {
           expect(message).to.equal(
-            'An error occured when attempting to update the document: this.getId is not a function'
+            'An error occurred when attempting to update the document: this.getId is not a function'
           );
 
           done();
@@ -1249,6 +2579,71 @@ describe('store', function () {
       });
     });
 
+    it('drops a pending saved update when a different dialog opens', async function () {
+      const waiting = Promise.withResolvers<void>();
+      const refresh = sinon
+        .stub(store, 'refreshDocuments')
+        .returns(waiting.promise);
+      const saved = store.openSavedBulkUpdate('{ $set: { saved: true } }');
+      await waitFor(() => expect(refresh).to.have.been.calledOnce);
+      const shown = '{ $set: { manual: true } }';
+      await store.openBulkUpdateModal(shown);
+      waiting.resolve();
+      await saved;
+      expect(store.state.bulkUpdate.updateText).to.equal(shown);
+      const update = sinon.spy(dataService, 'updateMany');
+      await store.runBulkUpdate('{ $set: { stale: true } }');
+      expect(update).not.to.have.been.called;
+      await store.runBulkUpdate(shown);
+      expect(update.firstCall.args[2]).to.deep.equal({
+        $set: { manual: true },
+      });
+    });
+
+    it('drops a pending saved update after an editor interaction', async function () {
+      const waiting = Promise.withResolvers<void>();
+      const refresh = sinon
+        .stub(store, 'refreshDocuments')
+        .returns(waiting.promise);
+      const saved = store.openSavedBulkUpdate('{ $set: { saved: true } }');
+      await waitFor(() => expect(refresh).to.have.been.calledOnce);
+      localAppRegistry.emit('collection-tab-interacted');
+      waiting.resolve();
+      await saved;
+      expect(store.state.bulkUpdate.isOpen).to.equal(false);
+    });
+
+    it('sends exactly the ObjectId, UUID, and date generated for the preview', async function () {
+      store.setState({ isUpdatePreviewSupported: true });
+      const preview = sinon.spy(dataService, 'previewUpdate');
+      const update = sinon.spy(dataService, 'updateMany');
+      const text =
+        '{ $set: { oid: ObjectId(), uuid: UUID(), when: new Date() } }';
+      await store.openBulkUpdateModal(text);
+      expect(store.state.bulkUpdate.preview.changes).to.have.lengthOf(1);
+      const expected = store.state.bulkUpdate.preview.changes[0].after;
+      await store.updateBulkUpdatePreview(text);
+      expect(preview).to.have.been.calledOnce;
+      await store.runBulkUpdate(text);
+      expect(update).to.have.been.calledOnce;
+      expect(update.firstCall.args[2]).to.equal(preview.firstCall.args[2]);
+      const [stored] = await dataService.find('compass-crud.test', {
+        _id: expected._id,
+      });
+      expect(stored).to.deep.equal(expected);
+    });
+
+    it('blocks bulk updates containing undefined and names the field', async function () {
+      const update = sinon.stub(dataService, 'updateMany');
+      const text = '{ $set: { values: [undefined] } }';
+      await store.openBulkUpdateModal(text);
+      expect(store.state.bulkUpdate.syntaxError?.message).to.include(
+        'Field: ["$set"].values[0]'
+      );
+      await store.runBulkUpdate(text);
+      expect(update).not.to.have.been.called;
+    });
+
     it('releases the preview when the dialog closes', async function () {
       const preview = store.openBulkUpdateModal();
       store.closeBulkUpdateModal();
@@ -1257,6 +2652,209 @@ describe('store', function () {
       expect(store.state.bulkUpdate).to.deep.equal(
         store.getInitialBulkUpdateState()
       );
+    });
+  });
+
+  describe('filter condition bulk write guard', function () {
+    let store: CrudStore;
+    let blocked: boolean;
+    let revision: number;
+    let listeners: Set<() => void>;
+    let acknowledgeFind: sinon.SinonSpy;
+    let stopConditionControls: sinon.SinonSpy;
+
+    function setBlocked(next: boolean) {
+      blocked = next;
+      for (const listener of listeners) listener();
+    }
+
+    beforeEach(function () {
+      blocked = false;
+      revision = 1;
+      listeners = new Set();
+      acknowledgeFind = sinon.spy(() => setBlocked(false));
+      stopConditionControls = sinon.spy();
+      const plugin = activatePlugin(
+        {},
+        {
+          queryBar: {
+            ...mockQueryBar,
+            isBulkWriteBlocked: () => blocked,
+            enableConditionControls: () => stopConditionControls,
+            subscribeToBulkWriteGuard(listener) {
+              listeners.add(listener);
+              return () => {
+                listeners.delete(listener);
+              };
+            },
+            getFindRevision: () => revision,
+            acknowledgeFind,
+          },
+        }
+      );
+      store = plugin.store;
+      deactivate = () => plugin.deactivate();
+      store.setState({ isUpdatePreviewSupported: false, docsPerPage: 25 });
+    });
+
+    it('disables direct and saved bulk update and delete entry points', async function () {
+      const find = sinon.stub(dataService, 'find').resolves([]);
+      await store.refreshDocuments();
+      expect(store.getBulkQuery()).to.deep.equal({});
+      find.resetHistory();
+
+      setBlocked(true);
+      expect(store.state.conditionBulkWriteBlocked).to.be.true;
+      expect(store.getBulkQuery()).to.be.undefined;
+      await store.openBulkUpdateModal('{ $set: { a: 1 } }');
+      await store.openSavedBulkUpdate('{ $set: { a: 1 } }');
+      localAppRegistry.emit('favorites-open-bulk-update-favorite', {
+        update: { $set: { a: 1 } },
+      });
+      store.openBulkDeleteDialog();
+
+      expect(store.state.bulkUpdate.isOpen).to.be.false;
+      expect(store.state.bulkDelete.status).to.equal('closed');
+      expect(find).not.to.have.been.called;
+    });
+
+    it('blocks an open update and delete when filter conditions change', async function () {
+      sinon.stub(dataService, 'find').resolves([]);
+      const update = sinon.stub(dataService, 'updateMany');
+      const remove = sinon.stub(dataService, 'deleteMany');
+      await store.refreshDocuments();
+      await store.openBulkUpdateModal('{ $set: { a: 1 } }');
+      store.openBulkDeleteDialog();
+
+      setBlocked(true);
+      expect(store.state.bulkUpdate.writeBlockedReason).to.include('reopen');
+      expect(store.state.bulkDelete.writeBlockedReason).to.include('reopen');
+      await store.runBulkUpdate();
+      await store.runBulkDelete();
+
+      await store.refreshDocuments(true);
+      expect(store.state.conditionBulkWriteBlocked).to.be.false;
+      await store.runBulkUpdate();
+      await store.runBulkDelete();
+      expect(update).not.to.have.been.called;
+      expect(remove).not.to.have.been.called;
+    });
+
+    for (const finishFind of [false, true]) {
+      it(`rechecks the final delete confirmation ${
+        finishFind ? 'after a newer Find' : 'while blocked'
+      }`, async function () {
+        sinon.stub(dataService, 'find').resolves([]);
+        const remove = sinon.stub(dataService, 'deleteMany');
+        render(React.createElement(ConfirmationModalArea));
+        await store.refreshDocuments();
+        store.openBulkDeleteDialog();
+        const deleting = store.runBulkDelete();
+        const confirm = await screen.findByRole('button', {
+          name: /^Delete .*documents?$/,
+        });
+        setBlocked(true);
+        if (finishFind) {
+          revision++;
+          await store.refreshDocuments(true);
+          expect(blocked).to.be.false;
+        }
+        fireEvent.click(confirm);
+        await deleting;
+        expect(remove).not.to.have.been.called;
+      });
+    }
+
+    it('does not acknowledge a background refresh or a failed Find', async function () {
+      const find = sinon.stub(dataService, 'find').resolves([]);
+      setBlocked(true);
+      await store.refreshDocuments();
+      find.rejects(new Error('Find failed'));
+      await store.refreshDocuments(true);
+      expect(store.state.error?.message).to.equal('Find failed');
+      expect(acknowledgeFind).not.to.have.been.called;
+      expect(store.state.conditionBulkWriteBlocked).to.be.true;
+    });
+
+    it('does not acknowledge an aborted Find even when the server responds', async function () {
+      const response =
+        Promise.withResolvers<Awaited<ReturnType<DataService['find']>>>();
+      const entered = Promise.withResolvers<void>();
+      sinon.stub(dataService, 'find').callsFake(() => {
+        entered.resolve();
+        return response.promise;
+      });
+      setBlocked(true);
+      const request = store.refreshDocuments(true);
+      await entered.promise;
+      store.cancelOperation();
+      response.resolve([{ _id: 'aborted' }]);
+      await request;
+      expect(acknowledgeFind).not.to.have.been.called;
+      expect(store.state.conditionBulkWriteBlocked).to.be.true;
+    });
+
+    it('acknowledges only the Find whose results are displayed', async function () {
+      const response =
+        Promise.withResolvers<Awaited<ReturnType<DataService['find']>>>();
+      const entered = Promise.withResolvers<void>();
+      const oldId = new ObjectId();
+      const newId = new ObjectId();
+      const find = sinon.stub(dataService, 'find');
+      find.withArgs('compass-crud.test', { _id: oldId }).callsFake(() => {
+        entered.resolve();
+        return response.promise;
+      });
+      find
+        .withArgs('compass-crud.test', { _id: newId })
+        .resolves([{ _id: newId }]);
+      setBlocked(true);
+      mockQueryBar.getLastAppliedQuery.returns({ filter: { _id: oldId } });
+      const oldFind = store.refreshDocuments(true);
+      await entered.promise;
+      revision++;
+      mockQueryBar.getLastAppliedQuery.returns({ filter: { _id: newId } });
+      await store.refreshDocuments(true);
+      response.resolve([{ _id: oldId }]);
+      await oldFind;
+
+      expect(store.state.docs?.map((doc) => doc.doc._id)).to.deep.equal([
+        newId,
+      ]);
+      expect(acknowledgeFind).to.have.been.calledOnceWithExactly(2);
+      expect(store.getBulkQuery()?.filter).to.deep.equal({ _id: newId });
+    });
+
+    it('does not acknowledge a Find when streaming fails after the first batch', async function () {
+      store.setState({ docsPerPage: 100 });
+      const reply = Promise.withResolvers<void>();
+      const shown = waitForState(store, (state) =>
+        expect(state.docs).to.have.length(25)
+      );
+      sinon.stub(dataService, 'findCursor').callsFake(async function* () {
+        for (let index = 0; index < 25; index++) yield { _id: index };
+        await reply.promise;
+        throw new Error('getMore failed');
+      });
+
+      setBlocked(true);
+      const pending = store.refreshDocuments(true);
+      try {
+        await shown;
+        expect(acknowledgeFind).not.to.have.been.called;
+      } finally {
+        reply.resolve();
+      }
+      await pending;
+      expect(store.state.incompleteResult).to.be.true;
+      expect(acknowledgeFind).not.to.have.been.called;
+    });
+    it('disables condition controls and unsubscribes when the tab closes', function () {
+      expect(listeners.size).to.equal(1);
+      deactivate?.();
+      deactivate = null;
+      expect(listeners.size).to.equal(0);
+      expect(stopConditionControls).to.have.been.calledOnce;
     });
   });
 
@@ -1286,6 +2884,24 @@ describe('store', function () {
       });
 
       await listener;
+    });
+
+    it('reopens an update favorite with all BSON regex flags', async function () {
+      await waitForState(store, (state) => {
+        expect(state.bulkUpdate.isOpen).to.equal(true);
+      });
+      store.closeBulkUpdateModal();
+      const regex = new BSONRegExp('x y', 'ilmsux');
+      const update = { $set: { items: [{ regex }] } };
+      localAppRegistry.emit('favorites-open-bulk-update-favorite', { update });
+      await waitForState(store, (state) => {
+        expect(state.bulkUpdate.isOpen).to.equal(true);
+        expect(state.bulkUpdate.isValidating).to.equal(false);
+        expect(state.bulkUpdate.syntaxError).to.equal(undefined);
+      });
+      expect(
+        await parseShellBSON(store.state.bulkUpdate.updateText)
+      ).to.deep.equal(update);
     });
   });
 
@@ -1327,6 +2943,142 @@ describe('store', function () {
       mockQueryBar.getLastAppliedQuery.returns({});
       await store.refreshDocuments();
       expect(store.getBulkQuery()).to.deep.equal({});
+    });
+
+    it('uses the ObjectId date filter for bulk update and bulk delete', async function () {
+      const ns = 'compass-crud.test';
+      const before = new ObjectId('692cda7fffffffffffffffff');
+      const boundary = new ObjectId('692cda800000000000000000');
+      const after = new ObjectId('692cda800000000000000001');
+      await dataService.insertMany(ns, [
+        { _id: before, dateBand: true },
+        { _id: boundary, dateBand: true },
+        { _id: after, dateBand: true },
+      ]);
+
+      const onApply = sinon.spy((query: unknown) =>
+        mockQueryBar.getLastAppliedQuery.returns(query)
+      );
+      const parsed = sinon.spy();
+      renderWithQueryBar(
+        React.createElement(
+          React.Fragment,
+          null,
+          React.createElement(ConfirmationModalArea),
+          React.createElement(ParsedFilterObserver, { report: parsed }),
+          React.createElement(QueryBar, {
+            source: 'crud',
+            buttonLabel: 'Find',
+            onApply,
+          })
+        ),
+        { preferences }
+      );
+      const input = screen.getByTestId('query-bar-option-filter-input');
+      await setCodemirrorEditorValue(
+        input,
+        "{ dateBand: true, _id: { $gte: ObjectId('2025-12-01') } }"
+      );
+      await waitFor(() =>
+        expect(parsed.lastCall?.args[0]).to.deep.equal({
+          dateBand: true,
+          _id: { $gte: boundary },
+        })
+      );
+      const find = screen.getByRole('button', { name: 'Find' });
+      await waitFor(() => expect(find).not.to.have.attribute('disabled'));
+      const conversionNotice = 'Date in _id converted to ObjectId';
+      expect(screen.queryByText(conversionNotice)).not.to.exist;
+      fireEvent.click(find);
+      await waitFor(() => expect(onApply).to.have.been.calledOnce);
+      expect(screen.getByText(conversionNotice)).to.be.visible;
+      await store.refreshDocuments();
+
+      await store.openBulkUpdateModal();
+      expect(screen.getByText(conversionNotice)).to.be.visible;
+      await store.updateBulkUpdatePreview('{ $set: { touched: true } }');
+      await store.runBulkUpdate();
+      expect(
+        (
+          await dataService.find(ns, { touched: true }, { sort: { _id: 1 } })
+        ).map((doc) => doc._id)
+      ).to.deep.equal([boundary, after]);
+
+      await store.refreshDocuments();
+      store.openBulkDeleteDialog();
+      const deleting = store.runBulkDelete();
+      const confirm = await screen.findByRole('button', {
+        name: /^Delete .*documents?$/,
+      });
+      expect(screen.getByText(conversionNotice)).to.be.visible;
+      fireEvent.click(confirm);
+      await deleting;
+
+      expect(await dataService.find(ns, { _id: before })).to.have.lengthOf(1);
+      expect(await dataService.find(ns, { _id: { $in: [boundary, after] } })).to
+        .be.empty;
+    });
+
+    it('includes the string row in bulk preview even when the first sampled type is ObjectId', async function () {
+      const ns = 'compass-crud.test';
+      const customerId = new ObjectId('692cda800000000000000000');
+      const text = customerId.toHexString();
+      await dataService.insertMany(ns, [
+        { customerId },
+        { customerId: text },
+        { customerId: text + '0' },
+      ]);
+
+      const onApply = sinon.spy((query: unknown) =>
+        mockQueryBar.getLastAppliedQuery.returns(query)
+      );
+      const parsed = sinon.spy();
+      renderWithQueryBar(
+        React.createElement(
+          React.Fragment,
+          null,
+          React.createElement(ConfirmationModalArea),
+          React.createElement(ParsedFilterObserver, { report: parsed }),
+          React.createElement(QueryBar, {
+            source: 'crud',
+            buttonLabel: 'Find',
+            onApply,
+          })
+        ),
+        {
+          preferences,
+        }
+      );
+      const input = screen.getByTestId('query-bar-option-filter-input');
+      await setCodemirrorEditorValue(input, `{ customerId: "${text}" }`);
+      await waitFor(() =>
+        expect(parsed.lastCall?.args[0]).to.deep.equal({ customerId: text })
+      );
+      const find = screen.getByRole('button', { name: 'Find' });
+      await waitFor(() => expect(find).not.to.have.attribute('disabled'));
+      fireEvent.click(find);
+      await waitFor(() => expect(onApply).to.have.been.calledOnce);
+      await store.refreshDocuments();
+      store.openBulkDeleteDialog();
+      const preview = store.state.bulkDelete;
+      expect(preview.query?.filter).to.deep.equal({
+        customerId: { $in: [text, customerId] },
+      });
+      expect(
+        preview.previews.map(({ doc }) => doc.customerId)
+      ).to.have.deep.members([customerId, text]);
+      const deleting = store.runBulkDelete();
+      fireEvent.click(
+        await screen.findByRole('button', { name: /^Delete .*documents?$/ })
+      );
+      await deleting;
+
+      expect(
+        await dataService.find(ns, { customerId: { $in: [text, customerId] } })
+      ).to.be.empty;
+      expect(
+        await dataService.find(ns, { customerId: text + '0' })
+      ).to.have.lengthOf(1);
     });
 
     it('reopens Bulk Delete with the new filter, count and previews', async function () {
@@ -1431,7 +3183,10 @@ describe('store', function () {
           expect(state.docs![0]).to.not.equal(hadronDoc);
         });
 
-        void store.replaceDocument(hadronDoc);
+        void store.replaceDocument(hadronDoc, {
+          replacement: hadronDoc.generateObject(),
+          force: false,
+        });
 
         await listener;
       });
@@ -1444,7 +3199,7 @@ describe('store', function () {
       beforeEach(function () {
         sinon
           .stub(dataService, 'findOneAndReplace')
-          .rejects({ message: 'error happened' });
+          .rejects(new Error('error happened'));
       });
 
       it('sets the error for the document', function (done) {
@@ -1453,7 +3208,10 @@ describe('store', function () {
           done();
         });
 
-        void store.replaceDocument(hadronDoc);
+        void store.replaceDocument(hadronDoc, {
+          replacement: hadronDoc.generateObject(),
+          force: false,
+        });
       });
     });
 
@@ -1470,7 +3228,10 @@ describe('store', function () {
       });
 
       it('has the original value for the edited value in the query', async function () {
-        await store.replaceDocument(hadronDoc);
+        await store.replaceDocument(hadronDoc, {
+          replacement: hadronDoc.generateObject(),
+          force: false,
+        });
 
         expect(stub.getCall(0).args[2]).to.deep.equal({
           _id: 'testing',
@@ -1499,11 +3260,14 @@ describe('store', function () {
         });
 
         it('has the shard key in the query', async function () {
-          await store.replaceDocument(hadronDoc);
+          await store.replaceDocument(hadronDoc, {
+            replacement: hadronDoc.generateObject(),
+            force: false,
+          });
 
-          expect(stub.getCall(0).args[1]).to.deep.equal({
-            _id: 'testing',
-            yes: 'no',
+          expect(stub.getCall(0).args[1]).to.deep.include({
+            _id: { $eq: 'testing' },
+            yes: { $eq: 'no' },
           });
           expect(stub.getCall(0).args[2]).to.deep.equal({
             _id: 'testing',
@@ -1544,7 +3308,10 @@ describe('store', function () {
             DocumentEvents.UpdateError
           );
 
-          await store.replaceDocument(hadronDoc);
+          await store.replaceDocument(hadronDoc, {
+            replacement: hadronDoc.generateObject(),
+            force: false,
+          });
           expect((await updateErrorEvent)[0]).to.match(/Update blocked/);
 
           expect(findOneAndReplaceStub).to.not.have.been.called;
@@ -1931,6 +3698,73 @@ describe('store', function () {
       deactivate = () => plugin.deactivate();
     });
 
+    it('clones a regex alongside literal Extended JSON keys using lossless shell syntax', async function () {
+      const literal = { $oid: new ObjectId().toHexString() };
+      const regexp = new BSONRegExp('pattern', 'i');
+      const doc = { _id: new ObjectId(), literal, regexp };
+      await store.openInsertDocumentDialog(doc, true);
+      const parsed = await parseShellBSON(store.state.insert.editorText ?? '');
+      expect(serialize(parsed)).to.deep.equal(serialize({ literal, regexp }));
+    });
+
+    it('keeps BSON Symbol and negative zero when inserting a clone', async function () {
+      const insert = sinon.stub(dataService, 'insertOne').resolves({
+        acknowledged: true,
+        insertedId: new ObjectId(),
+      });
+      const values = { symbol: new BSONSymbol('label'), zero: new Double(-0) };
+      await store.openInsertDocumentDialog(
+        { _id: new ObjectId(), values },
+        true
+      );
+      await store.insertDocument();
+      expect(insert).to.have.been.calledOnce;
+      const inserted: unknown = insert.firstCall.args[1].values;
+      expect(inserted).to.deep.equal(values);
+      if (
+        !inserted ||
+        typeof inserted !== 'object' ||
+        !('zero' in inserted) ||
+        !(inserted.zero instanceof Double)
+      ) {
+        throw new Error('Missing BSON Double in the clone.');
+      }
+      expect(Object.is(inserted.zero.valueOf(), -0)).to.be.true;
+    });
+
+    it('blocks inserting a clone containing undefined and names its field', async function () {
+      const insert = sinon.stub(dataService, 'insertOne');
+      await store.openInsertDocumentDialog(
+        { _id: new ObjectId(), values: [undefined] },
+        true
+      );
+      await store.insertDocument();
+      expect(store.state.insert.error?.message).to.include('Field: values[0]');
+      expect(insert).not.to.have.been.called;
+    });
+
+    it('blocks inserting undefined from shell text and names its field', async function () {
+      const insert = sinon.stub(dataService, 'insertOne');
+      await store.openInsertDocumentDialog({});
+      store.updateInsertDocText('{ values: [undefined] }');
+      await store.insertDocument();
+      expect(store.state.insert.error?.message).to.include('Field: values[0]');
+      expect(insert).not.to.have.been.called;
+    });
+
+    it('clones BSON regex flags without changing the pattern or options', async function () {
+      const regex = new BSONRegExp('x y', 'ilmsux');
+      await store.openInsertDocumentDialog(
+        { _id: new ObjectId(), items: [{ regex }] },
+        true
+      );
+      const text = store.state.insert.editorText;
+      if (!text) throw new Error('Missing cloned document');
+      expect(
+        (await parseInsertDocument('shell', text)).generateObject()
+      ).to.deep.equal({ items: [{ regex }] });
+    });
+
     context('when clone is true', function () {
       it('removes _id from the document', async function () {
         const listener = waitForState(store, (state) => {
@@ -2194,18 +4028,168 @@ describe('store', function () {
       });
     }
 
-    it('stops loading more documents and keeps the displayed rows and count', function () {
+    it('jumps to a folded field from loaded document search', async function () {
+      const doc = new HadronDocument({ _id: 1, nested: { city: 'Pune' } });
+      store.setState({
+        docs: [doc],
+        start: 1,
+        end: 1,
+        status: 'fetchedInitial',
+        view: 'List',
+      });
+      const { unmount } = renderDocuments();
+      try {
+        fireEvent.keyDown(document.body, { code: 'KeyF', ctrlKey: true });
+        const input = screen.getByRole('textbox', {
+          name: 'Search this document',
+        });
+        fireEvent.change(input, { target: { value: 'Pune' } });
+        await screen.findByText('1 of 1');
+        expect(doc.get('nested')?.expanded).to.equal(false);
+        fireEvent.keyDown(input, { key: 'Enter' });
+        await waitFor(() =>
+          expect(
+            screen
+              .getByTestId('compass-crud')
+              .querySelector('[data-loaded-search-match]')
+              ?.getAttribute('data-field')
+          ).to.equal('city')
+        );
+        expect(document.activeElement).to.equal(input);
+      } finally {
+        unmount();
+      }
+    });
+
+    it('shows and hides the other fields of one document when only chosen fields are shown', function () {
+      setChosenFields(store.state.ns, { fields: ['city'], only: true });
+      store.setState({
+        docs: [
+          new HadronDocument({ _id: 1, city: 'Pune', status: 'open' }),
+          new HadronDocument({ _id: 2, city: 'Surat', status: 'paid' }),
+        ],
+        start: 1,
+        end: 2,
+        status: 'fetchedInitial',
+        view: 'List',
+      });
+      const { unmount } = renderDocuments();
+      try {
+        expect(screen.queryByText('status')).to.equal(null);
+        fireEvent.click(
+          screen.getAllByRole('button', { name: '2 more fields' })[0]
+        );
+        expect(screen.getAllByText('status')).to.have.length(1);
+        fireEvent.click(screen.getByRole('button', { name: 'Fewer fields' }));
+        expect(screen.queryByText('status')).to.equal(null);
+      } finally {
+        unmount();
+        setChosenFields(store.state.ns, { fields: ['_id'], only: false });
+      }
+    });
+
+    it('starts Count values with the applied Find scope only when selected', async function () {
+      const docs = [new HadronDocument({ _id: 1, status: 'open' })];
+      const filter = { location: 'Pune' };
+      const collation = { locale: 'en', strength: 2 };
+      const result = {
+        buckets: [{ _id: { type: 'string', value: 'open' }, count: 2000 }],
+        totals: [{ total: 2000, missing: 0, null: 0, skipped: 0 }],
+      };
+      const aggregate = sinon
+        .stub(store.dataService, 'aggregate')
+        .resolves([result]);
+      const oldPreferences = store.preferences.getPreferences();
+      const limits = sinon.stub(store.preferences, 'getPreferences').returns({
+        ...oldPreferences,
+        maxTimeMS: 3000,
+        maxTimeMSEnvLimit: 1000,
+      });
+      store.setState({
+        docs,
+        start: 1,
+        end: 1,
+        status: 'fetchedCustom',
+        view: 'List',
+        displayedQuery: { filter, collation, maxTimeMS: 2000 },
+      });
+      const { unmount } = renderDocuments();
+      try {
+        fireEvent.contextMenu(screen.getByText('status'));
+        expect(aggregate).not.to.have.been.called;
+        fireEvent.click(screen.getByText('Count values'));
+        await screen.findByText('first 2,000 documents');
+        const [, pipeline, options, execution] = aggregate.firstCall.args;
+        expect(pipeline.slice(0, 2)).to.deep.equal([
+          { $match: filter },
+          { $limit: 2000 },
+        ]);
+        expect(options).to.include({ maxTimeMS: 1000, allowDiskUse: false });
+        expect(options?.collation).to.deep.equal(collation);
+        expect(execution?.abortSignal).to.be.instanceOf(AbortSignal);
+        fireEvent.click(screen.getByRole('button', { name: 'Count all' }));
+        expect(screen.getByText(/Stops after 1 second/)).to.exist;
+      } finally {
+        unmount();
+        aggregate.restore();
+        limits.restore();
+      }
+    });
+
+    it('blocks Add to filter while a Count values draft is invalid', async function () {
+      const aggregate = sinon.stub(store.dataService, 'aggregate').resolves([
+        {
+          buckets: [{ _id: { type: 'string', value: 'open' }, count: 1 }],
+          totals: [{ total: 1, missing: 0, null: 0, skipped: 0 }],
+        },
+      ]);
+      store.setState({
+        docs: [new HadronDocument({ _id: 1, status: 'open' })],
+        start: 1,
+        end: 1,
+        status: 'fetchedCustom',
+        view: 'List',
+        displayedQuery: { filter: {} },
+      });
+      const { unmount } = renderDocuments();
+      try {
+        fireEvent.contextMenu(screen.getByText('status'));
+        fireEvent.click(screen.getByText('Count values'));
+        await screen.findByText('all 1 document', {}, { timeout: 4000 });
+        const add = screen.getByRole('button', {
+          name: 'Add "open" (string) to filter',
+        });
+        expect(add).not.to.have.attribute('disabled');
+        const input = screen.getByTestId('query-bar-option-filter-input');
+        await setCodemirrorEditorValue(input, '{');
+        await screen.findByText('Fix the invalid filter first.');
+        expect(add).to.have.attribute('disabled');
+        fireEvent.click(add);
+        expect(input.textContent).to.include('{');
+        expect(input.textContent).not.to.include('open');
+      } finally {
+        unmount();
+        aggregate.restore();
+      }
+    });
+
+    it('stops loading more documents and keeps the displayed rows, count request and query facts', function () {
       const docs = [
         new HadronDocument({ _id: 1 }),
         new HadronDocument({ _id: 2 }),
       ];
       const abortController = new AbortController();
+      const refreshController = new AbortController();
+      store.refreshController = refreshController;
       store.setState({
         docs,
         start: 1,
         end: 2,
         count: 30,
         loadingMore: 23,
+        loadingCount: true,
+        queryIndex: 'status_1',
+        queryTimeMS: 38,
         abortController,
         status: 'fetchedInitial',
         view: 'List',
@@ -2219,9 +4203,12 @@ describe('store', function () {
         expect(button.tabIndex).to.equal(0);
         fireEvent.click(button);
         expect(abortController.signal.aborted).to.be.true;
+        expect(refreshController.signal.aborted).to.be.false;
+        expect(store.state.loadingCount).to.be.true;
+        expect(screen.getByText(/38 ms · index status_1/)).to.exist;
         expect(store.state.docs).to.equal(docs);
         expect(store.state.status).to.equal('fetchedInitial');
-        expect(count.textContent).to.equal('1 – 2 of 30');
+        expect(count.textContent).to.equal('1–2 of 30');
         expect(screen.queryByRole('button', stop)).not.to.exist;
       } finally {
         unmount();
@@ -2489,6 +4476,97 @@ describe('store', function () {
           });
           expect(emittedExtra).to.have.property('connectionId');
         });
+      });
+
+      it('keeps the collection estimate when the exact count fails', async function () {
+        mockQueryBar.getLastAppliedQuery.returns({ skip: 3 });
+        const reply = Promise.withResolvers<{ count: number }[]>();
+        sinon.stub(dataService, 'aggregate').returns(reply.promise);
+        const pending = store.refreshDocuments(true);
+        expect(store.state.estimatedCount).to.equal(7);
+        await pending;
+        const countFinished = waitForState(
+          store,
+          (state) => expect(state.loadingCount).to.be.false
+        );
+        reply.reject(new Error('Count timed out'));
+        await countFinished;
+        expect(store.state.count).to.be.null;
+        expect(store.state.estimatedCount).to.equal(7);
+      });
+
+      it('reads the winning index after Find publishes the documents', async function () {
+        mockQueryBar.getLastAppliedQuery.returns({
+          filter: { name: 'testing1' },
+        });
+        const explain = sinon.stub(dataService, 'explainFind').callsFake(() => {
+          expect(store.state.docs).to.have.length(1);
+          expect(store.state.queryTimeMS).to.be.a('number');
+          return Promise.resolve({
+            queryPlanner: {
+              namespace: 'compass-crud.test',
+              winningPlan: {
+                stage: 'IXSCAN',
+                indexName: 'name_1',
+                keyPattern: { name: 1 },
+              },
+            },
+          });
+        });
+        const indexReady = waitForState(store, (state) =>
+          expect(state.queryIndex).to.equal('name_1')
+        );
+        await Promise.all([store.refreshDocuments(true), indexReady]);
+        expect(explain).to.have.been.calledOnce;
+        expect(explain.firstCall.args[3]?.explainVerbosity).to.equal(
+          'queryPlanner'
+        );
+      });
+
+      it('uses the query limit for Count again and ignores a reply after Stop', async function () {
+        mockQueryBar.getLastAppliedQuery.returns({
+          filter: { name: 'testing1' },
+          maxTimeMS: 20_000,
+        });
+        const aggregate = sinon.stub(dataService, 'aggregate');
+        aggregate.onFirstCall().rejects(new Error('Count timed out'));
+        const reply = Promise.withResolvers<{ count: number }[]>();
+        aggregate.onSecondCall().returns(reply.promise);
+
+        await store.refreshDocuments(true);
+        expect(aggregate.firstCall.args[2]?.maxTimeMS).to.equal(5_000);
+        const pending = store.retryCount();
+        expect(aggregate.secondCall.args[2]?.maxTimeMS).to.equal(20_000);
+        expect(store.state.retryingCount).to.be.true;
+        store.stopCountRetry();
+        expect(aggregate.secondCall.args[3]?.abortSignal?.aborted).to.be.true;
+        reply.resolve([{ count: 1 }]);
+        await pending;
+        expect(store.state.count).to.be.null;
+        expect(store.state.docs).to.have.length(1);
+      });
+
+      it('retries the failed Find with a one-time limit capped by Settings', async function () {
+        await preferences.savePreferences({ maxTimeMS: 120_000 });
+        sinon.stub(dataService, 'fetchShardKey').resolves({});
+        const query = { filter: { name: 'testing1' }, maxTimeMS: 10 };
+        mockQueryBar.getLastAppliedQuery.returns(query);
+        const find = sinon.stub(dataService, 'find');
+        find.onFirstCall().rejects(
+          Object.assign(new Error('timed out'), {
+            name: 'MongoServerError',
+            code: 50,
+          })
+        );
+        find.resolves([]);
+
+        await store.refreshDocuments(true);
+        expect(store.state.canRetryFind).to.be.true;
+        await store.retryTimedOutFind();
+        await store.refreshDocuments(true);
+        expect(find.args.map((args) => args[2]?.maxTimeMS)).to.deep.equal([
+          10, 120_000, 10,
+        ]);
       });
 
       context('when there is an error', function () {
@@ -2784,9 +4862,10 @@ describe('store', function () {
         const count = sinon
           .stub(dataService, 'aggregate')
           .returns(reply.promise.then(() => [{ count: 1000 }]));
-        const explain = sinon
-          .stub(dataService, 'explainFind')
-          .returns(reply.promise.then(() => ({})));
+        const explain = sinon.stub(dataService, 'explainFind').callsFake(() => {
+          expect(store.state.docs).to.have.length(25);
+          return reply.promise.then(() => ({}));
+        });
         const keys = sinon.stub(dataService, 'fetchShardKey').resolves({});
         const cursor = sinon
           .stub(dataService, 'findCursor')
@@ -2795,7 +4874,7 @@ describe('store', function () {
             await reply.promise;
             yield { i: 25 };
           });
-        const pending = store.refreshDocuments();
+        const pending = store.refreshDocuments(true);
         try {
           await first;
           const signals = [
@@ -2922,28 +5001,31 @@ describe('store', function () {
         expect(store.state.end).to.equal(28);
       });
 
-      it('stops a tail without losing the displayed rows or cancelling the count', async function () {
+      it('stops a tail without losing the displayed rows and cancels the count', async function () {
         mockQueryBar.getLastAppliedQuery.returns({ project: { i: 1 } });
         const first = waitForState(store, (state) =>
           expect(state.loadingMore).to.equal(75)
         );
+        const reply = Promise.withResolvers<{ count: number }[]>();
+        const count = sinon
+          .stub(dataService, 'aggregate')
+          .returns(reply.promise);
         const request = store.refreshDocuments();
         await first;
         const { docs, status, abortController } = store.state;
         store.cancelOperation();
         await request;
-        if (store.state.loadingCount)
-          await waitForState(
-            store,
-            (state) => expect(state.loadingCount).to.be.false
-          );
+        expect(count.firstCall.args[3]?.abortSignal?.aborted).to.be.true;
+        reply.resolve([{ count: 1000 }]);
+        await delay(0);
+        expect(store.state.loadingCount).to.be.false;
         expect(abortController?.signal.aborted).to.be.true;
         expect(store.state.status).to.equal(status);
         expect(store.state.docs).to.equal(docs);
         expect(store.state.end).to.equal(25);
         expect(store.state.loadingMore).to.equal(0);
         expect(store.state.error).to.be.null;
-        expect(store.state.count).to.equal(1000);
+        expect(store.state.count).to.be.null;
         expect(store.state.abortController).to.be.null;
       });
 
@@ -3265,6 +5347,7 @@ describe('store', function () {
       expect(findOneAndUpdateFake.firstCall.args[3]).to.deep.equal({
         returnDocument: 'after',
         promoteValues: false,
+        bsonRegExp: true,
       });
     });
 
@@ -3295,6 +5378,7 @@ describe('store', function () {
       expect(findOneAndReplaceFake.firstCall.args[3]).to.deep.equal({
         returnDocument: 'after',
         promoteValues: false,
+        bsonRegExp: true,
       });
     });
 
@@ -3325,6 +5409,7 @@ describe('store', function () {
       expect(findOneAndUpdateFake.firstCall.args[3]).to.deep.equal({
         returnDocument: 'after',
         promoteValues: false,
+        bsonRegExp: true,
       });
     });
 
@@ -3396,6 +5481,7 @@ describe('store', function () {
       expect(findOneAndUpdateFake.firstCall.args[3]).to.deep.equal({
         returnDocument: 'after',
         promoteValues: false,
+        bsonRegExp: true,
       });
 
       expect(updateOneFake.firstCall.args[0]).to.equal('compass-crud.test');
@@ -3411,6 +5497,7 @@ describe('store', function () {
       expect(findFake.firstCall.args[1]).to.deep.equal({ _id: 1234 });
       expect(findFake.firstCall.args[2]).to.deep.equal({
         promoteValues: false,
+        bsonRegExp: true,
       });
     });
 
@@ -3756,6 +5843,21 @@ describe('store', function () {
         },
       });
     });
+
+    it('saves the same generated value that was previewed', async function () {
+      mockQueryBar.getLastAppliedQuery.returns({ filter: { field: 1 } });
+      await store.refreshDocuments();
+      store.setState({ isUpdatePreviewSupported: true });
+      const preview = sinon
+        .stub(dataService, 'previewUpdate')
+        .resolves({ changes: [] });
+      await store.openBulkUpdateModal('{ $set: { token: ObjectId() } }');
+      await store.saveUpdateQuery('my-query');
+      expect(preview).to.have.been.calledOnce;
+      expect(saveQueryStub.firstCall.args[0].update).to.deep.equal(
+        preview.firstCall.args[2]
+      );
+    });
   });
 
   describe('updateBulkUpdatePreview', function () {
@@ -3952,6 +6054,7 @@ describe('store', function () {
 
       expect(saveQueryStub).to.have.been.calledWith({
         _ns: 'compass-crud.testview',
+        _connectionId: connectionInfoRef.current.id,
         filter: {
           field: 1,
         },

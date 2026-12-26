@@ -1,5 +1,9 @@
 import React from 'react';
-import { render as _render, screen } from '@mongodb-js/testing-library-compass';
+import {
+  render as _render,
+  screen,
+  within,
+} from '@mongodb-js/testing-library-compass';
 import type {
   SerializedExplainPlan,
   Stage,
@@ -7,7 +11,9 @@ import type {
 import { ExplainPlan } from '@mongodb-js/explain-plan-helper';
 import { expect } from 'chai';
 import { Provider } from 'react-redux';
-import { activatePlugin } from '../stores';
+import { createStore } from 'redux';
+import { reducer } from '../stores/explain-plan-modal-store';
+import type { ExplainComparisonSummary } from '../stores/explain-plan-comparison';
 import { ExplainPlanView } from './explain-plan-view';
 
 const simpleExplainData = {
@@ -49,11 +55,7 @@ const simpleExplainData = {
 } as unknown as Stage;
 
 function render(props: React.ComponentProps<typeof ExplainPlanView>) {
-  const { store } = activatePlugin(
-    { namespace: 'test.test', isDataLake: false },
-    { dataService: {}, localAppRegistry: {}, preferences: {} } as any,
-    { on() {}, cleanup() {} } as any
-  );
+  const store = createStore(reducer);
   return _render(
     <Provider store={store}>
       <ExplainPlanView {...props}></ExplainPlanView>
@@ -66,6 +68,120 @@ describe('ExplainPlanView', function () {
 
   before(async function () {
     simpleExplain = await new ExplainPlan(simpleExplainData).serialize();
+  });
+
+  it('shows the two summaries with textual changes and missing values', function () {
+    const baseline: ExplainComparisonSummary = {
+      namespace: 'test.test',
+      operation: 'query',
+      filterOrPipeline: { status: 'open' },
+      options: { sort: { a: 1, b: 1 } },
+      returned: 4,
+      documentsExamined: 1000,
+      keysExamined: 0,
+      time: 5,
+      timeIsShardMaximum: false,
+      stages: [{ shard: null, names: ['COLLSCAN'] }],
+      indexes: [],
+      shards: ['shard-0'],
+    };
+    render({
+      explainPlan: simpleExplain,
+      baseline,
+      currentSummary: {
+        ...baseline,
+        filterOrPipeline: { status: 'closed' },
+        options: { sort: { b: 1, a: 1 } },
+        documentsExamined: 4,
+        keysExamined: null,
+        stages: [{ shard: null, names: ['IXSCAN', 'FETCH'] }],
+        indexes: [{ shard: 'shard-1', names: ['status_1'] }],
+        shards: ['shard-1'],
+      },
+    });
+
+    const comparison = within(
+      screen.getByRole('region', { name: 'Explain plan comparison' })
+    );
+    expect(
+      comparison
+        .getAllByRole('columnheader')
+        .map((header) => header.textContent)
+    ).to.deep.equal(['Kept', 'Now', 'Difference']);
+    expect(comparison.getByText('IXSCAN → FETCH')).to.exist;
+    expect(comparison.getByText('996 fewer')).to.exist;
+    expect(comparison.getByText('Unavailable')).to.exist;
+    expect(comparison.getByText('COLLSCAN')).to.exist;
+    expect(comparison.getByText('shard-1: status_1')).to.exist;
+    expect(comparison.getByText('Filter, options, and shards are different.'))
+      .to.exist;
+    expect(comparison.getByText(/one run per plan/i)).to.exist;
+  });
+
+  it('shows changed index assignments when two shards swap indexes', function () {
+    const baseline: ExplainComparisonSummary = {
+      namespace: 'test.test',
+      operation: 'aggregation',
+      filterOrPipeline: [],
+      options: {},
+      returned: 4,
+      documentsExamined: 10,
+      keysExamined: 12,
+      time: 17,
+      timeIsShardMaximum: true,
+      stages: [
+        { shard: 'A', names: ['IXSCAN', 'FETCH'] },
+        { shard: null, names: ['SHARD_MERGE'] },
+      ],
+      indexes: [
+        { shard: 'A', names: ['x'] },
+        { shard: 'B', names: ['y'] },
+        { shard: 'C', names: [] },
+      ],
+      shards: ['A', 'B', 'C'],
+    };
+    render({
+      baseline,
+      currentSummary: {
+        ...baseline,
+        time: null,
+        indexes: [
+          { shard: 'A', names: ['y'] },
+          { shard: 'B', names: ['x'] },
+          { shard: 'C', names: [] },
+        ],
+      },
+    });
+    expect(screen.getByText('Changed')).to.exist;
+    expect(screen.getAllByText('A: IXSCAN → FETCH')).to.have.lengthOf(2);
+    for (const assignment of ['A: x', 'A: y', 'B: x', 'B: y']) {
+      expect(screen.getByText(assignment)).to.exist;
+    }
+    expect(screen.getAllByText('C: None reported')).to.have.lengthOf(2);
+    expect(screen.getByText('Unavailable')).to.exist;
+  });
+
+  it('labels shard timing separately from whole-run timing', function () {
+    const baseline: ExplainComparisonSummary = {
+      namespace: 'test.test',
+      operation: 'aggregation',
+      filterOrPipeline: [],
+      options: {},
+      returned: 4,
+      documentsExamined: 10,
+      keysExamined: 12,
+      time: 17,
+      timeIsShardMaximum: true,
+      stages: [{ shard: null, names: ['IXSCAN'] }],
+      indexes: [],
+      shards: ['A', 'B'],
+    };
+    render({
+      baseline,
+      currentSummary: { ...baseline, time: 25, timeIsShardMaximum: false },
+    });
+    expect(screen.getByText('Slowest shard (17 ms)')).to.exist;
+    expect(screen.getByText('25 ms')).to.exist;
   });
 
   it('should render explain plan', function () {

@@ -1,4 +1,5 @@
 import { expect } from 'chai';
+import { ObjectId } from 'bson';
 import sinon from 'sinon';
 import { mockDataService } from '../../../test/mocks/data-service';
 import { DEFAULT_PIPELINE, PipelineBuilder } from './pipeline-builder';
@@ -14,6 +15,86 @@ describe('PipelineBuilder', function () {
   afterEach(function () {
     sandbox.restore();
   });
+
+  it('converts only explicit ObjectId dates in read-only pipelines', async function () {
+    const source = `[
+      { $match: { _id: { $gte: ISODate('2025-12-01') }, customerId: '692cda800000000000000000' } },
+      { $set: { start: ObjectId('2025-12-01') } }
+    ]`;
+    const id = new ObjectId('692cda800000000000000000');
+    const expected = [
+      {
+        $match: {
+          _id: { $gte: new Date('2025-12-01') },
+          customerId: id.toHexString(),
+        },
+      },
+      { $set: { start: id } },
+    ];
+    await pipelineBuilder.reset(source);
+    expect(await pipelineBuilder.getPipelineFromSource()).to.deep.equal(
+      expected
+    );
+    expect(await pipelineBuilder.getPipelineFromStages()).to.deep.equal(
+      expected
+    );
+    expect(pipelineBuilder.getPipelineStringFromSource()).to.match(
+      /ObjectId\(['"]2025-12-01['"]\)/
+    );
+    expect(
+      await pipelineBuilder
+        .getPipelineFromSource(true)
+        .catch((error: unknown) => error)
+    ).to.be.instanceOf(Error);
+    expect(
+      await pipelineBuilder
+        .getPipelineFromStages(undefined, true)
+        .catch((error: unknown) => error)
+    ).to.be.instanceOf(Error);
+  });
+
+  for (const stage of ['$out', '$merge']) {
+    it(`rejects ObjectId date shorthand before ${stage}, including preview subsets`, async function () {
+      await pipelineBuilder.reset(`[
+        { $match: { _id: ObjectId('2025-12-01') } },
+        { ${stage}: 'results' }
+      ]`);
+      expect(
+        await pipelineBuilder
+          .getPipelineFromSource()
+          .catch((error: unknown) => error)
+      ).to.be.instanceOf(Error);
+      expect(
+        await pipelineBuilder
+          .getPipelineFromStages()
+          .catch((error: unknown) => error)
+      ).to.be.instanceOf(Error);
+      expect(
+        await pipelineBuilder
+          .getPipelineFromStages(pipelineBuilder.stages.slice(0, 1))
+          .catch((error: unknown) => error)
+      ).to.be.instanceOf(Error);
+    });
+  }
+
+  for (const stage of ['$out', '$merge']) {
+    it(`reports ObjectId dates before ${stage} as a syntax error`, async function () {
+      const source = `[
+        { $match: { _id: ObjectId('2025-12-01') } },
+        { ${stage}: 'results' }
+      ]`;
+      const message = "Dates in ObjectId() can't be used with $out or $merge";
+      await pipelineBuilder.changeSource(source);
+      expect(pipelineBuilder.syntaxError[0]?.message).to.equal(message);
+      // Loading a pipeline also splits it into stages
+      await pipelineBuilder.reset(source);
+      expect(pipelineBuilder.syntaxError[0]?.message).to.equal(message);
+      await pipelineBuilder.changeSource(
+        `[{ $match: { _id: ObjectId('2025-12-01') } }]`
+      );
+      expect(pipelineBuilder.syntaxError).to.have.lengthOf(0);
+    });
+  }
 
   it('resets builder', async function () {
     const source = `[{$match: {name: /berlin/i}}]`;

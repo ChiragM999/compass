@@ -26,7 +26,7 @@ import { createNoopTrack } from '@mongodb-js/compass-telemetry/provider';
 import { Provider } from '../stores/context';
 import { configureStore } from '../stores/query-bar-store';
 import type { QueryBarExtraArgs, RootState } from '../stores/query-bar-store';
-import { toggleQueryOptions } from '../stores/query-bar-reducer';
+import { changeField, toggleQueryOptions } from '../stores/query-bar-reducer';
 import { AIQueryActionTypes, runAIQuery } from '../stores/ai-query-reducer';
 import { mapQueryToFormFields } from '../utils/query';
 import { DEFAULT_FIELD_VALUES } from '../constants/query-bar-store';
@@ -112,12 +112,144 @@ describe('QueryBar Component', function () {
     onResetSpy = sinon.spy();
   });
 
+  it('shows condition chips after typing and restores the exact draft', async function () {
+    const { store } = renderQueryBar(
+      { source: 'crud', buttonLabel: 'Find' },
+      { conditionsAvailable: true }
+    );
+    expect(screen.queryByTestId('filter-condition-chips')).to.be.null;
+    await store.dispatch(
+      changeField('filter', '{ status: "open", total: { $gt: 7 } }')
+    );
+    expect(screen.queryByTestId('filter-condition-chips')).to.be.null;
+    const status = await screen.findByRole(
+      'button',
+      { name: 'Condition status: "open", on' },
+      { timeout: 2500 }
+    );
+    const find = screen.getByRole('button', { name: 'Find' });
+    expect(find.parentElement?.contains(status)).to.equal(false);
+    expect(status.getAttribute('title')).to.equal('status: "open"');
+    expect(status.getAttribute('aria-pressed')).to.equal('true');
+    status.focus();
+    userEvent.keyboard(' ');
+    const restore = await screen.findByRole('button', { name: 'Restore all' });
+    expect(screen.getByRole('button', { name: 'Keep active only' })).to.be
+      .visible;
+    expect(
+      screen
+        .getByRole('button', { name: 'Condition status: "open", off' })
+        .getAttribute('aria-pressed')
+    ).to.equal('false');
+    expect(document.activeElement).to.equal(status);
+    await waitFor(() =>
+      expect(restore.getAttribute('aria-disabled')).to.equal('false')
+    );
+    userEvent.click(restore);
+    await waitFor(
+      () =>
+        expect(screen.queryByRole('button', { name: 'Restore all' })).to.be.null
+    );
+    expect(store.getState().queryBar.fields.filter.string).to.equal(
+      '{ status: "open", total: { $gt: 7 } }'
+    );
+    expect(store.getState().queryBar.applyId).to.equal(0);
+    expect(document.activeElement).to.equal(status);
+  });
+
+  it('shows only the remaining conditions right after Keep active only', async function () {
+    const { store } = renderQueryBar(
+      { source: 'crud' },
+      { conditionsAvailable: true }
+    );
+    await store.dispatch(changeField('filter', '{ a: 1, b: 2, c: 3 }'));
+    userEvent.click(
+      await screen.findByRole(
+        'button',
+        { name: 'Condition b: 2, on' },
+        { timeout: 2500 }
+      )
+    );
+    const keep = await screen.findByRole('button', {
+      name: 'Keep active only',
+    });
+    await waitFor(() =>
+      expect(keep).not.to.have.attribute('aria-disabled', 'true')
+    );
+    userEvent.click(keep);
+    expect(
+      within(screen.getByTestId('filter-condition-chips'))
+        .getAllByRole('button')
+        .map((chip) => chip.textContent)
+    ).to.deep.equal(['a: 1', 'c: 3']);
+  });
+
+  it('keeps two rows of chips and opens the rest on request', async function () {
+    const width = sinon
+      .stub(Element.prototype, 'getBoundingClientRect')
+      .callsFake(function (this: Element) {
+        return new DOMRect(0, 0, this.hasAttribute('data-label') ? 100 : 330);
+      });
+    try {
+      const { store } = renderQueryBar(
+        { source: 'crud' },
+        { conditionsAvailable: true }
+      );
+      await store.dispatch(
+        changeField(
+          'filter',
+          '{ a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8 }'
+        )
+      );
+      const more = await screen.findByRole(
+        'button',
+        { name: '+3 more' },
+        { timeout: 2500 }
+      );
+      userEvent.click(more);
+      expect(screen.queryByRole('button', { name: '+3 more' })).to.be.null;
+      expect(document.activeElement).to.equal(
+        screen.getByRole('button', { name: 'Condition f: 6, on' })
+      );
+    } finally {
+      width.restore();
+    }
+  });
+
   describe('when rendered', function () {
     beforeEach(function () {
       renderQueryBar({
         onApply: onApplySpy,
         onReset: onResetSpy,
       });
+    });
+
+    it('describes each applied ObjectId conversion', function () {
+      renderQueryBar(
+        {},
+        {
+          appliedFilter: {
+            text: '',
+            filter: {},
+            dates: ['000000000000000000000000'],
+            convertedText: ['customerId', 'blockedId', 'startId'],
+            conversionPaths: {
+              searching: ['customerId'],
+              excluding: ['blockedId'],
+              comparing: ['startId'],
+            },
+            canUndo: true,
+          },
+        }
+      );
+      expect(screen.getByText('Date in _id converted to ObjectId')).to.be
+        .visible;
+      expect(screen.getByText(/Also searching for ObjectId in: customerId/)).to
+        .be.visible;
+      expect(screen.getByText(/Also excluding the ObjectId in: blockedId/)).to
+        .be.visible;
+      expect(screen.getByText(/Compared as ObjectId: startId/)).to.be.visible;
+      expect(screen.getByText('Undo')).to.be.visible;
     });
 
     it('renders the filter input', function () {

@@ -29,3 +29,20 @@ export { createQueryWithHistoryAutocompleter } from './codemirror/query-autocomp
 export { useJsonSchemaAutocompleter } from './use-json-schema-autocompleter';
 export type { JsonSchemaAutocompleterResult } from './use-json-schema-autocompleter';
 export { useSafeIntegerLinter } from './codemirror/use-safe-integer-linter';
+
+export { isPipelineStageList } from './is-pipeline-stage-list';
+export {
+  getQuerySyntaxError,
+  highlightQueryError,
+} from './codemirror/query-error';
+export {
+  replaceQueryText,
+  undoQueryText,
+} from './codemirror/replace-query-text';
+export type {
+  FieldValueCompletions,
+  FilterValueCompletions,
+} from './codemirror/query-autocompleter';
+export { acceptCompletion, completionStatus } from '@codemirror/autocomplete';
+
+export { getConditionRanges, listenForCompletionMenu } from './editor';

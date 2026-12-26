@@ -61,7 +61,7 @@ const StatusMessages: Record<Status, string> = {
   ['UpdateStart']: 'Updating document…',
   ['UpdateError']: '',
   ['UpdateBlocked']:
-    'Document was modified in the background or it no longer exists. Do you wish to continue and possibly overwrite new changes?',
+    'This document changed in the database. Review the latest values before saving.',
   ['UpdateSuccess']: 'Document updated.',
   ['DeleteStart']: 'Removing document…',
   ['DeleteError']: '',
@@ -331,9 +331,13 @@ const EditActionsFooter: React.FunctionComponent<{
   const guardUnavailable =
     status === 'UpdateBlocked' &&
     doc.updateBlockedReason === 'guard-unavailable';
-  const statusMessage = guardUnavailable
-    ? 'Compass cannot check for concurrent changes to this document. Replacing it may overwrite newer changes.'
-    : StatusMessages[status];
+  const deleted =
+    status === 'UpdateBlocked' && doc.updateBlockedReason === 'deleted';
+  const statusMessage = deleted
+    ? 'This document was deleted'
+    : guardUnavailable
+      ? 'Compass cannot check for concurrent changes to this document. Replacing it may overwrite newer changes.'
+      : StatusMessages[status];
 
   if (status === 'Initial') {
     return null;
@@ -381,35 +385,41 @@ const EditActionsFooter: React.FunctionComponent<{
           >
             Cancel
           </Button>
-          <Button
-            type="button"
-            size="xsmall"
-            className={button}
-            data-testid={isDeleting(status) ? 'delete-button' : 'update-button'}
-            onClick={() => {
-              if (doc.writePending || writesBlocked) return;
-              if (isDeleting(status)) {
-                onDelete();
-              } else if (doc.getInvalidElements().size) {
-                updateStatus('ContainsErrors');
-              } else {
-                onUpdate(status === 'UpdateBlocked');
+          {!deleted && (
+            <Button
+              type="button"
+              size="xsmall"
+              className={button}
+              data-testid={
+                isDeleting(status) ? 'delete-button' : 'update-button'
               }
-            }}
-            disabled={
-              doc.writePending ||
-              writesBlocked ||
-              isPrimaryActionDisabled(status)
-            }
-          >
-            {isDeleting(status)
-              ? 'Delete'
-              : guardUnavailable
-                ? 'Replace without conflict check'
-                : isReplacement || status === 'UpdateBlocked'
-                  ? 'Replace'
-                  : 'Update'}
-          </Button>
+              onClick={() => {
+                if (doc.writePending || writesBlocked) return;
+                if (isDeleting(status)) {
+                  onDelete();
+                } else if (doc.getInvalidElements().size) {
+                  updateStatus('ContainsErrors');
+                } else {
+                  onUpdate(status === 'UpdateBlocked');
+                }
+              }}
+              disabled={
+                doc.writePending ||
+                writesBlocked ||
+                isPrimaryActionDisabled(status)
+              }
+            >
+              {isDeleting(status)
+                ? 'Delete'
+                : guardUnavailable
+                  ? 'Replace without conflict check'
+                  : status === 'UpdateBlocked'
+                    ? 'Review changes'
+                    : isReplacement
+                      ? 'Replace'
+                      : 'Update'}
+            </Button>
+          )}
         </div>
       )}
     </div>

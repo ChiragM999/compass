@@ -33,7 +33,7 @@ export class AtlasPreferencesStorage implements PreferencesStorage {
     { overrides = {} }: AtlasPreferencesStorageOptions = {}
   ) {
     this.userData = new AtlasUserData(
-      getPreferencesValidator(),
+      getPreferencesValidator({ recoverDateShortcuts: true }),
       'AppPreferences',
       {
         atlasService,

@@ -15,3 +15,12 @@ export {
   type BSONDisplayOptions,
   type LegacyUUIDDisplay,
 } from './bson-display-options-context';
+export {
+  FieldValueCountContext,
+  fieldQueryMenuItems,
+  type UpdateFieldQuery,
+} from './element';
+export {
+  DocumentFieldsContext,
+  type DocumentFields,
+} from './document-fields-context';

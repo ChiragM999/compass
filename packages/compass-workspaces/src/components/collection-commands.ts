@@ -53,6 +53,7 @@ const documents = defineCommands([
   ['json', 'JSON view', 'J'],
   ['table', 'Table view', 'T'],
   ['filter', 'Focus Filter', 'F'],
+  ['searchLoaded', 'Search loaded documents', 'Q'],
   ['project', 'Focus Project', 'P'],
   ['sort', 'Focus Sort', 'S'],
   ['collation', 'Focus Collation', 'C'],
@@ -64,6 +65,7 @@ const documents = defineCommands([
   ['reset', 'Reset query', 'R'],
   ['refresh', 'Refresh documents', 'H'],
   ['insert', 'Insert document', 'N'],
+  ['elsewhere', 'Open query in another connection', 'G'],
 ]);
 
 const tabs: [CollectionSubtab, string][] = [
@@ -77,6 +79,24 @@ const tabs: [CollectionSubtab, string][] = [
 export type DocumentCommands = Partial<
   Record<(typeof documents)[number][0], () => void>
 >;
+
+const aggregations = defineCommands([
+  ['run', 'Run pipeline', 'Enter'],
+  ['explain', 'Explain pipeline', 'E'],
+  ['refresh', 'Refresh pipeline results', 'H'],
+]);
+
+type AggregationCommands = Partial<
+  Record<(typeof aggregations)[number][0], () => void>
+>;
+
+function getAggregationCommands(registry: Registry) {
+  let handlers: AggregationCommands | undefined;
+  registry.emit('get-aggregation-commands', (commands: AggregationCommands) => {
+    handlers = commands;
+  });
+  return handlers;
+}
 
 function getDocumentCommands(registry: Registry) {
   let handlers: DocumentCommands | undefined;
@@ -167,9 +187,19 @@ export function getCollectionCommands(store: Store): CollectionCommand[] {
   }
   const handlers =
     tab.subTab === 'Documents' ? getDocumentCommands(registry) : undefined;
+  if (tab.subTab === 'Aggregations') {
+    const handlers = getAggregationCommands(registry);
+    for (const [name, label, key] of aggregations) {
+      const run = handlers?.[name];
+      if (run) add('Aggregations', label, key, run);
+    }
+  }
   for (const [name, label, key] of documents) {
     if (
+      (tab.subTab === 'Aggregations' &&
+        aggregations.some(([, , binding]) => binding === key)) ||
       (handlers && !handlers[name]) ||
+      (name === 'searchLoaded' && !handlers?.searchLoaded) ||
       (name === 'explain' && !enableExplainPlan) ||
       (name === 'insert' && !writable)
     )

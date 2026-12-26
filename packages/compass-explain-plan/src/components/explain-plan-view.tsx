@@ -16,6 +16,7 @@ import type { ExplainPlanModalState } from '../stores/explain-plan-modal-store';
 import ExplainTree from './explain-tree';
 import ExplainPlanSummary from './explain-plan-side-summary';
 import ExplainCannotVisualizeBanner from './explain-cannot-visualize-banner';
+import { ExplainPlanComparison } from './explain-plan-comparison';
 import { ZoomControl } from './zoom-control';
 
 const zoomableTreeContainerStyles = css({
@@ -102,7 +103,10 @@ const summaryStyles = css({
 });
 
 type ExplainPlanViewProps = Partial<
-  Pick<ExplainPlanModalState, 'explainPlan' | 'rawExplainPlan' | 'error'>
+  Pick<
+    ExplainPlanModalState,
+    'explainPlan' | 'rawExplainPlan' | 'error' | 'baseline' | 'currentSummary'
+  >
 > & {
   initialViewType?: 'tree' | 'json';
 };
@@ -124,10 +128,17 @@ export const ExplainPlanView: React.FunctionComponent<ExplainPlanViewProps> = ({
   rawExplainPlan,
   initialViewType,
   error,
+  baseline,
+  currentSummary,
 }) => {
-  const [viewType, setViewType] = useState<'tree' | 'json'>(
-    error ? 'json' : (initialViewType ?? 'tree')
+  const defaultView = initialViewType ?? 'tree';
+  const [selectedView, setSelectedView] = useState<'tree' | 'json' | 'compare'>(
+    error ? 'json' : baseline && currentSummary ? 'compare' : defaultView
   );
+  const viewType =
+    selectedView === 'compare' && (!baseline || !currentSummary)
+      ? defaultView
+      : selectedView;
 
   const rawExplainPlanText = useMemo(() => {
     return rawExplainPlan && viewType === 'json'
@@ -153,7 +164,11 @@ export const ExplainPlanView: React.FunctionComponent<ExplainPlanViewProps> = ({
     <div className={viewStyles}>
       <div className={viewHeaderStyles}>
         <SegmentedControl
-          onChange={setViewType as (value: string) => void}
+          onChange={(value) => {
+            if (value === 'tree' || value === 'json' || value === 'compare') {
+              setSelectedView(value);
+            }
+          }}
           value={viewType}
           data-testid="explain-view-type-control"
         >
@@ -171,53 +186,62 @@ export const ExplainPlanView: React.FunctionComponent<ExplainPlanViewProps> = ({
           >
             Raw Output
           </SegmentedControlOption>
+          {baseline && currentSummary && (
+            <SegmentedControlOption value="compare">
+              Compare
+            </SegmentedControlOption>
+          )}
         </SegmentedControl>
         {isParsingError && (
           <ExplainCannotVisualizeBanner></ExplainCannotVisualizeBanner>
         )}
       </div>
-      <div className={viewBodyContainerStyles}>
-        <div className={contentStyles}>
-          {viewType === 'json' && (
-            <KeylineCard className={editorContainerStyles}>
-              <CodemirrorMultilineEditor
-                language="json"
-                text={rawExplainPlanText}
-                readOnly={true}
-                showAnnotationsGutter={false}
-                showLineNumbers={false}
-                formattable={false}
-                initialJSONFoldAll={false}
-                editorClassName={editorStyles}
-                data-testid="raw-explain-plan"
-              ></CodemirrorMultilineEditor>
-            </KeylineCard>
-          )}
-          {viewType === 'tree' && (
-            <div className={explainTreeContainerStyles}>
-              <ZoomableExplainTree
-                executionStats={explainPlan?.executionStats}
-              ></ZoomableExplainTree>
+      {viewType === 'compare' && baseline && currentSummary ? (
+        <ExplainPlanComparison baseline={baseline} current={currentSummary} />
+      ) : (
+        <div className={viewBodyContainerStyles}>
+          <div className={contentStyles}>
+            {viewType === 'json' && (
+              <KeylineCard className={editorContainerStyles}>
+                <CodemirrorMultilineEditor
+                  language="json"
+                  text={rawExplainPlanText}
+                  readOnly={true}
+                  showAnnotationsGutter={false}
+                  showLineNumbers={false}
+                  formattable={false}
+                  initialJSONFoldAll={false}
+                  editorClassName={editorStyles}
+                  data-testid="raw-explain-plan"
+                ></CodemirrorMultilineEditor>
+              </KeylineCard>
+            )}
+            {viewType === 'tree' && (
+              <div className={explainTreeContainerStyles}>
+                <ZoomableExplainTree
+                  executionStats={explainPlan?.executionStats}
+                ></ZoomableExplainTree>
+              </div>
+            )}
+          </div>
+          {!isParsingError && (
+            <div className={summaryStyles}>
+              <ExplainPlanSummary
+                docsReturned={explainPlan?.nReturned ?? 0}
+                docsExamined={explainPlan?.totalDocsExamined ?? 0}
+                executionTimeMs={explainPlan?.executionTimeMillis ?? 0}
+                sortedInMemory={explainPlan?.inMemorySort ?? false}
+                indexKeysExamined={explainPlan?.totalKeysExamined ?? 0}
+                indexType={explainPlan?.indexType ?? 'UNAVAILABLE'}
+                indexKeys={explainPlanIndexFields}
+                collectionScanStages={
+                  explainPlan?.executionStats?.collectionScanStages
+                }
+              ></ExplainPlanSummary>
             </div>
           )}
         </div>
-        {!isParsingError && (
-          <div className={summaryStyles}>
-            <ExplainPlanSummary
-              docsReturned={explainPlan?.nReturned ?? 0}
-              docsExamined={explainPlan?.totalDocsExamined ?? 0}
-              executionTimeMs={explainPlan?.executionTimeMillis ?? 0}
-              sortedInMemory={explainPlan?.inMemorySort ?? false}
-              indexKeysExamined={explainPlan?.totalKeysExamined ?? 0}
-              indexType={explainPlan?.indexType ?? 'UNAVAILABLE'}
-              indexKeys={explainPlanIndexFields}
-              collectionScanStages={
-                explainPlan?.executionStats?.collectionScanStages
-              }
-            ></ExplainPlanSummary>
-          </div>
-        )}
-      </div>
+      )}
     </div>
   );
 };

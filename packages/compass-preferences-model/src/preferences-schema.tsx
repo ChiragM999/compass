@@ -1,4 +1,8 @@
-import { z } from '@mongodb-js/compass-user-data';
+import {
+  MAX_QUERY_HISTORY_ENTRIES,
+  MIN_QUERY_HISTORY_ENTRIES,
+  z,
+} from '@mongodb-js/compass-user-data';
 import {
   extractProxySecrets,
   mergeProxySecrets,
@@ -11,6 +15,8 @@ import {
   proxyOptionsToProxyPreference,
   proxyPreferenceToProxyOptions,
 } from './utils';
+import type { DateShortcuts } from './date-shortcuts';
+import { dateShortcutsSchema, DEFAULT_DATE_SHORTCUTS } from './date-shortcuts';
 import { getTimezoneOptions, isSupportedTimezone } from './timezone';
 
 export const THEMES_VALUES = ['DARK', 'LIGHT', 'OS_THEME'] as const;
@@ -32,6 +38,9 @@ export const LEGACY_UUID_ENCODINGS = [
   'LegacyPythonUUID',
 ] as const;
 export type LEGACY_UUID_ENCODINGS = (typeof LEGACY_UUID_ENCODINGS)[number];
+
+export const NETWORK_COMPRESSION_VALUES = ['zstd', 'zlib', 'none'] as const;
+export type NETWORK_COMPRESSION = (typeof NETWORK_COMPRESSION_VALUES)[number];
 
 export type PermanentFeatureFlags = {
   showDevFeatureFlags?: boolean;
@@ -60,6 +69,7 @@ export type UserConfigurablePreferences = PermanentFeatureFlags &
     showOIDCDeviceAuthFlow: boolean;
     browserCommandForOIDCAuth?: string;
     persistOIDCTokens?: boolean;
+    networkCompression: NETWORK_COMPRESSION;
     enableDevTools: boolean;
     theme: THEMES;
     compactDocuments: boolean;
@@ -79,6 +89,10 @@ export type UserConfigurablePreferences = PermanentFeatureFlags &
     enableAtlasSearchIndexes: boolean;
     enableImportExport: boolean;
     enableMyQueries: boolean;
+    enableQueryHistory: boolean;
+    enableFieldValueFile: boolean;
+    queryHistoryLimit: number;
+    queryHistoryKeepValues: boolean;
     enableAggregationBuilderRunPipeline: boolean;
     enableAggregationBuilderExtraOptions: boolean;
     enableGenAISampleDocumentPassing: boolean;
@@ -87,6 +101,7 @@ export type UserConfigurablePreferences = PermanentFeatureFlags &
     maximumNumberOfActiveConnections?: number;
     defaultSortOrder: SORT_ORDERS;
     enableShowDialogOnQuit: boolean;
+    pollPerformanceInBackground: boolean;
     enableCreatingNewConnections: boolean;
     enableAssistantConnectionDebugging: boolean;
     enableAtlasConnectionErrorDebuggerTool: boolean;
@@ -96,6 +111,7 @@ export type UserConfigurablePreferences = PermanentFeatureFlags &
     // Features that are enabled by default in Date Explorer, but are disabled in Compass
     maxTimeMSEnvLimit?: number;
     timezone: string;
+    dateShortcuts: DateShortcuts;
   };
 
 /**
@@ -844,6 +860,32 @@ const createStoredUserPreferencesProps = (): StoredUserPreferencesProps => ({
   /**
    * Input to change the browser command used for OIDC authentication.
    */
+  networkCompression: {
+    ui: true,
+    exposedInSettingsUI: ['desktop'],
+    cli: true,
+    global: true,
+    description: {
+      short: 'Compress Data From Remote Servers',
+      long: 'Used the next time you connect. A server that supports none of these sends its data uncompressed. The compressors option of a connection wins over this setting.',
+      options: {
+        zstd: {
+          label: 'zstd, or zlib',
+          description: 'Fast. Uses zlib when the server has no zstd',
+        },
+        zlib: {
+          label: 'zlib only',
+          description: 'Slower than no compression on fast networks',
+        },
+        none: {
+          label: 'Off',
+          description: 'Least work for the server',
+        },
+      },
+    },
+    validator: z.enum(NETWORK_COMPRESSION_VALUES).default('zstd'),
+    type: 'string',
+  },
   browserCommandForOIDCAuth: {
     ui: true,
     exposedInSettingsUI: ['desktop'],
@@ -1090,6 +1132,18 @@ const createStoredUserPreferencesProps = (): StoredUserPreferencesProps => ({
     validator: z.boolean().default(true),
     type: 'boolean',
   },
+  pollPerformanceInBackground: {
+    ui: true,
+    exposedInSettingsUI: ['desktop'],
+    cli: true,
+    global: true,
+    description: {
+      short: 'Update Performance Charts in the Background',
+      long: 'Keep the charts of the open Performance tab running while the window is minimized or hidden. Turn this off to save battery and server load.',
+    },
+    validator: z.boolean().default(true),
+    type: 'boolean',
+  },
 
   proxy: {
     ui: true,
@@ -1238,6 +1292,55 @@ const createStoredUserPreferencesProps = (): StoredUserPreferencesProps => ({
     type: 'boolean',
   },
 
+  enableFieldValueFile: {
+    ui: true,
+    exposedInSettingsUI: [],
+    description: { short: 'Suggest values from a local file' },
+    cli: false,
+    global: false,
+    validator: z.boolean().default(true),
+    type: 'boolean',
+  },
+
+  enableQueryHistory: {
+    ui: true,
+    exposedInSettingsUI: ['desktop'],
+    cli: false,
+    global: false,
+    description: {
+      short: 'Save older queries',
+      long: 'Store recent and older queries on this device. Turn off to hide Recents too.',
+    },
+    validator: z.boolean().default(true),
+    type: 'boolean',
+  },
+  queryHistoryLimit: {
+    ui: true,
+    exposedInSettingsUI: ['desktop'],
+    cli: false,
+    global: false,
+    description: { short: 'Queries to keep' },
+    validator: z
+      .number()
+      .int()
+      .min(MIN_QUERY_HISTORY_ENTRIES)
+      .max(MAX_QUERY_HISTORY_ENTRIES)
+      .default(500),
+    type: 'number',
+  },
+  queryHistoryKeepValues: {
+    ui: true,
+    exposedInSettingsUI: ['desktop'],
+    cli: false,
+    global: false,
+    description: {
+      short: 'Keep values in the history',
+      long: 'Turn off to save only field names and operators in new history entries.',
+    },
+    validator: z.boolean().default(true),
+    type: 'boolean',
+  },
+
   inferNamespacesFromPrivileges: {
     ui: true,
     exposedInSettingsUI: ['desktop', 'web'],
@@ -1273,6 +1376,15 @@ const createStoredUserPreferencesProps = (): StoredUserPreferencesProps => ({
     },
     validator: z.number().min(0).default(0),
     type: 'number',
+  },
+  dateShortcuts: {
+    ui: true,
+    exposedInSettingsUI: ['desktop', 'web'],
+    cli: false,
+    global: false,
+    description: { short: 'Date shortcuts' },
+    validator: dateShortcutsSchema.default(DEFAULT_DATE_SHORTCUTS),
+    type: 'object',
   },
   timezone: {
     ui: true,
@@ -1606,7 +1718,7 @@ function deriveReadOnlyOptionState<K extends keyof AllPreferences>(
   });
 }
 
-export function getPreferencesValidator() {
+export function getPreferencesValidator({ recoverDateShortcuts = false } = {}) {
   const preferencesPropsValidator = Object.fromEntries(
     Object.entries(getStoredUserPreferencesProps()).map(
       ([key, { validator }]) => [key, validator]
@@ -1617,7 +1729,12 @@ export function getPreferencesValidator() {
     ]: (typeof storedUserPreferencesProps)[K]['validator'];
   };
 
-  return z.object(preferencesPropsValidator);
+  return z.object({
+    ...preferencesPropsValidator,
+    dateShortcuts: recoverDateShortcuts
+      ? preferencesPropsValidator.dateShortcuts.catch(DEFAULT_DATE_SHORTCUTS)
+      : preferencesPropsValidator.dateShortcuts,
+  });
 }
 
 export function getDefaultsForStoredPreferences(): StoredPreferences {

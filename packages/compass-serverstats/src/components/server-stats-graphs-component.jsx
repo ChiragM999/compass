@@ -28,7 +28,9 @@ class ServerStatsComponent extends React.Component {
    */
   componentDidMount() {
     this.timer = timer.interval(() => {
-      if (!document.hidden) Actions.serverStats();
+      if (this.props.pollInBackground || !document.hidden) {
+        Actions.serverStats();
+      }
     }, this.props.interval);
   }
 
@@ -79,6 +81,7 @@ class ServerStatsComponent extends React.Component {
 
 ServerStatsComponent.propTypes = {
   interval: PropTypes.number.isRequired,
+  pollInBackground: PropTypes.bool.isRequired,
   eventDispatcher: PropTypes.object.isRequired,
 };
 

@@ -7,6 +7,10 @@ import {
 import { css } from '@mongodb-js/compass-components';
 import type { CompletionOptions } from '../autocompleter';
 import type { CodemirrorThemeType } from '../editor';
+import type {
+  FieldValueCompletions,
+  FilterValueCompletions,
+} from './query-autocompleter';
 import { createQueryAutocompleter } from './query-autocompleter';
 import {
   type SavedQuery,
@@ -19,12 +23,16 @@ export const createQueryWithHistoryAutocompleter = ({
   queryProperty,
   onApply,
   theme,
+  filterValueCompletions,
+  fieldValueCompletions,
 }: {
   savedQueries: SavedQuery[];
   options?: Pick<CompletionOptions, 'fields' | 'serverVersion'>;
   queryProperty: string;
-  onApply: (query: SavedQuery['queryProperties']) => void;
+  onApply: (query: SavedQuery['queryProperties'], source?: SavedQuery) => void;
   theme: CodemirrorThemeType;
+  fieldValueCompletions?: FieldValueCompletions;
+  filterValueCompletions?: FilterValueCompletions;
 }): CompletionSource => {
   const queryHistoryAutocompleter = createQueryHistoryAutocompleter({
     savedQueries,
@@ -33,7 +41,12 @@ export const createQueryWithHistoryAutocompleter = ({
     theme,
   });
 
-  const originalQueryAutocompleter = createQueryAutocompleter(options);
+  const originalQueryAutocompleter = createQueryAutocompleter(
+    options,
+    queryProperty === 'filter',
+    filterValueCompletions,
+    fieldValueCompletions
+  );
   const historySection: CompletionSection = {
     name: 'Query History',
     header: renderDottedLine,
@@ -47,6 +60,7 @@ export const createQueryWithHistoryAutocompleter = ({
     const combinedOptions: Completion[] = [];
     // completions assigned to a section appear below ones that are not assigned
     const baseCompletions = await originalQueryAutocompleter(context);
+    if (baseCompletions?.filterTools) return baseCompletions;
     const historyCompletions = await queryHistoryAutocompleter(context);
 
     if (baseCompletions) {

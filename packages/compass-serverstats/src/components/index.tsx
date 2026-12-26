@@ -18,6 +18,7 @@ import {
 } from '@mongodb-js/compass-telemetry/provider';
 import { useConnectionInfoRef } from '@mongodb-js/compass-connections/provider';
 import { useLocalAppRegistry } from '@mongodb-js/compass-app-registry';
+import { usePreference } from '@mongodb-js/compass-preferences-model/provider';
 import { realTimeDispatcher } from '../d3';
 import DBErrorStore from '../stores/dberror-store';
 import ServerStatsStore from '../stores/server-stats-graphs-store';
@@ -65,6 +66,8 @@ function PerformancePanel({
 }: {
   eventDispatcher: TimeScrubEventDispatcher;
 }) {
+  const pollInBackground = usePreference('pollPerformanceInBackground');
+
   return (
     <div>
       <DBErrorComponent store={DBErrorStore} />
@@ -74,10 +77,14 @@ function PerformancePanel({
             <GraphsComponent
               eventDispatcher={eventDispatcher}
               interval={REFRESH_STATS_INTERVAL_MS}
+              pollInBackground={pollInBackground}
             />
           </section>
           <section className="rt__lists-out">
-            <ListsComponent interval={REFRESH_STATS_INTERVAL_MS} />
+            <ListsComponent
+              interval={REFRESH_STATS_INTERVAL_MS}
+              pollInBackground={pollInBackground}
+            />
           </section>
         </div>
       </div>
@@ -132,11 +139,9 @@ function PerformanceComponent() {
 
   useEffect(() => {
     localAppRegistry.emit('performance-tab-shown');
-    if (!document.hidden) {
-      Actions.serverStats();
-      Actions.top();
-      Actions.currentOp();
-    }
+    Actions.serverStats();
+    Actions.top();
+    Actions.currentOp();
     return () => {
       // Reset the store on unmount so that when this is remounted
       // the errors and previous state are reset.

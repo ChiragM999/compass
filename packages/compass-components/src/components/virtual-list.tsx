@@ -1,7 +1,14 @@
-import React, { forwardRef, useLayoutEffect, useMemo, useRef } from 'react';
+import React, {
+  forwardRef,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+} from 'react';
 import {
   VariableSizeList as List,
   type ListChildComponentProps,
+  type ListOnItemsRenderedProps,
 } from 'react-window';
 import AutoSizer from 'react-virtualized-auto-sizer';
 import { css } from '@leafygreen-ui/emotion';
@@ -46,6 +53,7 @@ export type VirtualListProps<T> = {
    * super useful to avoid a huge flicker during the initial rendering phase
    */
   estimateItemInitialHeight(item: T, index: number): number;
+  estimateRevision?: readonly unknown[];
 
   /**
    * How many items to keep rendered outside of the visible viewport. Keeping
@@ -136,6 +144,7 @@ const flexItemStyles = css({
 export function VirtualList<T>({
   items,
   estimateItemInitialHeight,
+  estimateRevision,
   renderItem,
 
   overScanCount,
@@ -151,12 +160,21 @@ export function VirtualList<T>({
 }: VirtualListProps<T>) {
   const listRef = useRef<List | null>(null);
   const inUseListRef = _listRef ?? listRef;
+  const visibleStart = useRef(0);
+  const trackVisibleStart = useCallback(
+    ({ visibleStartIndex }: ListOnItemsRenderedProps) => {
+      visibleStart.current = visibleStartIndex;
+    },
+    []
+  );
   const { observer, estimatedItemSize, getItemSize } =
     useVirtualListItemObserver({
       listRef: inUseListRef,
       rowGap,
       items,
       estimateItemInitialHeight,
+      estimateRevision,
+      visibleStart,
     });
 
   const itemData = useMemo(
@@ -194,6 +212,7 @@ export function VirtualList<T>({
               estimatedItemSize={estimatedItemSize}
               itemSize={getItemSize}
               overscanCount={overScanCount}
+              onItemsRendered={estimateRevision ? trackVisibleStart : undefined}
               initialScrollOffset={initialScrollTop}
               outerRef={scrollableContainerRef}
               innerElementType={InnerElementType}

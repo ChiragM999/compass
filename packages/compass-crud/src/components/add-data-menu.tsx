@@ -8,7 +8,6 @@ import {
 import type { MenuAction } from '@mongodb-js/compass-components';
 import { usePreference } from '@mongodb-js/compass-preferences-model/provider';
 import { useLocalAppRegistry } from '@mongodb-js/compass-app-registry';
-import { getIconBreakpoint } from '../constants/document-narrow-icon-breakpoint';
 
 const tooltipContainerStyles = css({
   display: 'flex',
@@ -16,7 +15,13 @@ const tooltipContainerStyles = css({
 });
 
 const addDataMenuButtonStyles = css({
-  whiteSpace: 'nowrap',
+  '&&': {
+    whiteSpace: 'nowrap',
+    textTransform: 'none',
+    letterSpacing: 'normal',
+    minHeight: 26,
+    borderRadius: 6,
+  },
 });
 
 type AddDataMenuProps = {
@@ -60,8 +65,6 @@ function AddDataMenuButton({
     return actions;
   }, [isImportExportEnabled, isMockDataGeneratorEligible]);
 
-  const isCompact = usePreference('compactDocuments');
-
   const handleAction = useCallback(
     (action: AddDataOption) => {
       if (action === 'generate-mock-data') {
@@ -82,11 +85,11 @@ function AddDataMenuButton({
       buttonProps={{
         size: 'xsmall',
         variant: 'primary',
-        leftGlyph: <Icon glyph="PlusWithCircle" />,
+        leftGlyph: <Icon glyph="Plus" />,
         disabled: isDisabled,
         className: addDataMenuButtonStyles,
       }}
-      narrowBreakpoint={getIconBreakpoint(isCompact)}
+      hideOnNarrow={false}
     ></DropdownMenuButton>
   );
 }

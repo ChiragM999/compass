@@ -31,6 +31,7 @@ import { SavedItemCard, CARD_WIDTH, CARD_HEIGHT } from './saved-item-card';
 import type { Action } from './saved-item-card';
 import { NoSavedItems, NoSearchResults } from './empty-list-items';
 import EditItemModal from './edit-item-modal';
+import SavedItemsFileActions from './saved-items-file-actions';
 import SelectConnectionModal from './select-connection-modal';
 import SelectConnectionAndNamespaceModal from './select-connection-and-namespace-modal';
 import NoActiveConnectionsModal from './no-active-connections-modal';
@@ -57,6 +58,14 @@ const rowStyles = css({
   paddingLeft: spacing[400],
   paddingRight: spacing[400],
   paddingBottom: spacing[200],
+});
+
+const listStyles = css({
+  display: 'flex',
+  flexDirection: 'column',
+  flex: 1,
+  minWidth: 0,
+  minHeight: 0,
 });
 
 const noSavedItemsStyles = css({
@@ -242,39 +251,40 @@ export const AggregationsQueriesList = ({
     return null;
   }
 
-  if (items.length === 0) {
-    return (
-      <div className={noSavedItemsStyles} data-testid="my-queries-list">
-        <NoSavedItems />
-      </div>
-    );
-  }
-
   return (
-    <ControlsContext.Provider
-      value={{
-        filterControls: filterControls ?? null,
-        sortControls: sortControls ?? null,
-      }}
-    >
-      <VirtualGrid
-        data-testid="my-queries-list"
-        itemMinWidth={CARD_WIDTH}
-        itemHeight={CARD_HEIGHT + spacing[200]}
-        itemsCount={sortedItems.length}
-        renderItem={renderItem}
-        itemKey={(index: number) => sortedItems[index].id}
-        renderHeader={GridControls}
-        headerHeight={spacing[800] + 36}
-        renderEmptyList={NoSearchResults}
-        classNames={{ row: rowStyles }}
-        resetActiveItemOnBlur={false}
-      ></VirtualGrid>
-      <SelectConnectionModal />
-      <SelectConnectionAndNamespaceModal />
-      <NoActiveConnectionsModal />
-      <EditItemModal></EditItemModal>
-    </ControlsContext.Provider>
+    <div className={listStyles}>
+      <SavedItemsFileActions />
+      {items.length === 0 ? (
+        <div className={noSavedItemsStyles} data-testid="my-queries-list">
+          <NoSavedItems />
+        </div>
+      ) : (
+        <ControlsContext.Provider
+          value={{
+            filterControls: filterControls ?? null,
+            sortControls: sortControls ?? null,
+          }}
+        >
+          <VirtualGrid
+            data-testid="my-queries-list"
+            itemMinWidth={CARD_WIDTH}
+            itemHeight={CARD_HEIGHT + spacing[200]}
+            itemsCount={sortedItems.length}
+            renderItem={renderItem}
+            itemKey={(index: number) => sortedItems[index].id}
+            renderHeader={GridControls}
+            headerHeight={spacing[800] + 36}
+            renderEmptyList={NoSearchResults}
+            classNames={{ row: rowStyles }}
+            resetActiveItemOnBlur={false}
+          ></VirtualGrid>
+          <SelectConnectionModal />
+          <SelectConnectionAndNamespaceModal />
+          <NoActiveConnectionsModal />
+          <EditItemModal></EditItemModal>
+        </ControlsContext.Provider>
+      )}
+    </div>
   );
 };
 

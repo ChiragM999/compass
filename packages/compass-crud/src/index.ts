@@ -78,6 +78,10 @@ export const CompassDocumentsPlugin = {
 };
 
 export default DocumentList;
+export {
+  QueryElsewherePlugin,
+  type OpenQueryElsewhereEvent,
+} from './query-elsewhere';
 export type { DocumentListProps, DocumentProps };
 export { DocumentList, Document, InsertDocumentDialog };
 export type { DocumentListViewProps } from './components/document-list-view';

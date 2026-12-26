@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { css, spacing, Link, rafraf } from '@mongodb-js/compass-components';
 import { connect } from 'react-redux';
 import type { EditorRef } from '@mongodb-js/compass-editor';
@@ -39,6 +39,32 @@ export const FocusModeStageEditor = ({
   operator: string | null;
 }) => {
   const editorRef = useRef<EditorRef>(null);
+  useEffect(() => {
+    const format = (event: KeyboardEvent) => {
+      if (
+        event.code !== 'KeyB' ||
+        !event.shiftKey ||
+        !(event.ctrlKey || event.metaKey) ||
+        event.altKey ||
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.keyCode === 229 ||
+        event.getModifierState('AltGraph') ||
+        !(event.target instanceof Element)
+      )
+        return;
+      const editor = editorRef.current;
+      const modal = editor?.editor?.dom.closest(
+        '[data-testid="focus-mode-modal"]'
+      );
+      if (!editor || !modal?.contains(event.target)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) editor.prettify();
+    };
+    document.addEventListener('keydown', format, true);
+    return () => document.removeEventListener('keydown', format, true);
+  }, []);
 
   if (index === -1) {
     return null;

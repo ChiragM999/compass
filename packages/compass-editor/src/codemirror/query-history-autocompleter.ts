@@ -15,6 +15,8 @@ import { type CodemirrorThemeType, highlightStyles } from '../editor';
 
 export type SavedQuery = {
   type: string;
+  recentId?: string;
+  legacyRecent?: boolean;
   lastExecuted: Date;
   queryProperties: {
     [propertyName: string]: any;
@@ -234,7 +236,7 @@ export const createQueryHistoryAutocompleter = ({
   theme,
 }: {
   savedQueries: SavedQuery[];
-  onApply: (query: SavedQuery['queryProperties']) => void;
+  onApply: (query: SavedQuery['queryProperties'], source?: SavedQuery) => void;
   queryProperty: string;
   theme: CodemirrorThemeType;
 }): CompletionSource => {
@@ -265,7 +267,7 @@ export const createQueryHistoryAutocompleter = ({
       detail: formatDate(query.query.lastExecuted.getTime()),
       info: () => createInfo(query.query, theme).dom,
       apply: () => {
-        onApply(query.query.queryProperties);
+        onApply(query.query.queryProperties, query.query);
       },
       // CodeMirror expects boost values to be between -99 and 99
       boost: scaleBetween(

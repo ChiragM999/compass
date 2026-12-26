@@ -3,8 +3,11 @@ import {
   Icon,
   InteractivePopover,
   css,
+  cx,
   focusRing,
+  palette,
   spacing,
+  useDarkMode,
 } from '@mongodb-js/compass-components';
 
 import {
@@ -37,11 +40,19 @@ const queryHistoryPopoverStyles = css({
   display: 'flex',
 });
 
+const popoverContentStyles = css({
+  borderRadius: 11,
+  boxShadow: `0 14px 36px ${palette.black}66`,
+  backgroundColor: palette.white,
+});
+const darkPopoverContentStyles = css({ backgroundColor: palette.gray.dark4 });
+
 const QueryHistoryButtonPopover = ({
   onOpenPopover,
 }: {
   onOpenPopover: () => void;
 }) => {
+  const darkMode = useDarkMode();
   const [isOpen, setIsOpen] = React.useState(false);
   const connectionInfoRef = useConnectionInfoRef();
 
@@ -75,6 +86,11 @@ const QueryHistoryButtonPopover = ({
   return (
     <InteractivePopover<HTMLButtonElement>
       className={queryHistoryPopoverStyles}
+      containerClassName={cx(
+        popoverContentStyles,
+        darkMode && darkPopoverContentStyles
+      )}
+      hideCloseButton
       trigger={({ onClick, ref, children }) => (
         <>
           <button
@@ -90,7 +106,6 @@ const QueryHistoryButtonPopover = ({
             ref={ref}
           >
             <Icon glyph="Clock" />
-            <Icon glyph="CaretDown" />
           </button>
           {children}
         </>

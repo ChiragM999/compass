@@ -1475,11 +1475,13 @@ export const reopenClosedTab = (): WorkspacesThunkAction<
   };
 };
 
-async function confirmClosingTab() {
+async function confirmClosingTab({ type }: WorkspaceTab) {
   return await showConfirmation({
     title: 'Are you sure you want to close the tab?',
     description:
-      'Unsaved changes or running commands in this tab will be lost.',
+      type === 'Data Modeling'
+        ? 'A running analysis will stop and unsaved diagram changes will be lost.'
+        : 'Unsaved changes or running commands in this tab will be lost.',
     buttonText: 'Close tab',
     variant: 'danger',
     'data-testid': 'confirm-tab-close',
@@ -1498,7 +1500,7 @@ export const closeTab = (
   return async (dispatch, getState) => {
     const { tabs } = getState();
     const tab = tabs[atIndex];
-    if (canCloseTab(tab) || (await confirmClosingTab())) {
+    if (canCloseTab(tab) || (await confirmClosingTab(tab))) {
       dispatch({ type: WorkspacesActions.CloseTabs, tabIds: [tab.id] });
       cleanupRemovedTabs(tabs, getState().tabs);
     }
@@ -1519,7 +1521,7 @@ export const closeAllOtherTabs = (
       if (!canCloseTab(tab)) {
         // Select the closing tab - to show the confirmation dialog in context
         dispatch({ type: WorkspacesActions.SelectTab, atIndex: tabIndex });
-        if (!(await confirmClosingTab())) {
+        if (!(await confirmClosingTab(tab))) {
           continue; // Skip this tab
         }
       }

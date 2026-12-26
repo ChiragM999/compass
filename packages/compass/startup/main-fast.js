@@ -43,8 +43,11 @@ function saveCache() {
   for (const [name, script] of pending.splice(0)) {
     codeCache.save(name, script);
   }
-  codeCache.removeOldCaches();
 }
+
+// Not part of saveCache: with the cache that ships with the app there is nothing
+// to save, and the folders of earlier versions would stay
+setTimeout(codeCache.removeOldCaches, 10_000).unref();
 
 // GTK starts after this file has run, and then opens every picture of the pointer
 // theme at least twice, although Compass never shows a pointer that GTK draws.

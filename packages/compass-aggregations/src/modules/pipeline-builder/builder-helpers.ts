@@ -38,12 +38,13 @@ export async function getStagesFromBuilderState(
 
 export async function getPipelineFromBuilderState(
   state: RootState,
-  pipelineBuilder: PipelineBuilder
+  pipelineBuilder: PipelineBuilder,
+  forView = false
 ): Promise<Document[]> {
   if (state.pipelineBuilder.pipelineMode === 'builder-ui') {
-    return pipelineBuilder.getPipelineFromStages();
+    return pipelineBuilder.getPipelineFromStages(undefined, forView);
   } else {
-    return pipelineBuilder.getPipelineFromSource();
+    return pipelineBuilder.getPipelineFromSource(forView);
   }
 }
 

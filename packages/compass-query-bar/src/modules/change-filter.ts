@@ -164,7 +164,9 @@ export function addDistinctValue(
       ...filter,
       [args.field]: Array.isArray(values)
         ? { ...field, $in: [...values, args.value] }
-        : args.value,
+        : Object.keys(field).some((key) => key.startsWith('$'))
+          ? { ...field, $in: [args.value] }
+          : args.value,
     };
   }
   return { ...filter, [args.field]: { $in: [field, args.value] } };
@@ -306,6 +308,24 @@ export function setGeoWithinValue(
   return clearValue(filter, { field: args.field });
 }
 
+type AddFieldConditionArgs = ToggleDistinctValueArgs & {
+  operator: '$ne' | '$gt' | '$lt' | '$exists';
+};
+
+export function addFieldCondition(input: unknown, args: AddFieldConditionArgs) {
+  const filter = isFilter(input) ? { ...input } : {};
+  const { field, operator, value } = args;
+  const condition = { [field]: { [operator]: value } };
+  if (!Object.hasOwn(filter, field)) return { ...filter, ...condition };
+  const conjunction: unknown = filter.$and;
+  return {
+    ...filter,
+    $and: Array.isArray(conjunction)
+      ? [...conjunction, condition]
+      : [condition],
+  };
+}
+
 const CHANGE_FNS = {
   clearValue,
   setValue,
@@ -314,6 +334,7 @@ const CHANGE_FNS = {
   addDistinctValue,
   removeDistinctValue,
   toggleDistinctValue,
+  addFieldCondition,
   mergeGeoQuery,
   setGeoWithinValue,
 };

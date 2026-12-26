@@ -129,7 +129,7 @@ describe('Bulk Delete', function () {
     // the document is deleted
     expect(
       await browser.$(Selectors.DocumentListActionBarMessage).getText()
-    ).to.equal('0 – 0 of 0');
+    ).to.equal('0–0 of 0');
   });
 
   it('does not delete documents when cancelled', async function () {
@@ -166,7 +166,7 @@ describe('Bulk Delete', function () {
     // the document is not deleted
     expect(
       await browser.$(Selectors.DocumentListActionBarMessage).getText()
-    ).to.equal('1 – 1 of 1');
+    ).to.equal('1–1 of 1');
   });
 
   it('can export a delete query', async function () {

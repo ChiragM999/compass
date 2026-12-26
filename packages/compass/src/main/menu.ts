@@ -111,6 +111,16 @@ function darwinCompassSubMenu(
   };
 }
 
+function closeWindowItem(): MenuItemConstructorOptions {
+  return {
+    label: 'Close Window',
+    accelerator: 'CmdOrCtrl+Shift+W',
+    click() {
+      ipcMain?.broadcastFocused('window:close');
+    },
+  };
+}
+
 function connectSubMenu(
   nonDarwin: boolean,
   app: typeof CompassApplication
@@ -140,7 +150,7 @@ function connectSubMenu(
 
   if (nonDarwin) {
     subMenu.push(separator());
-    subMenu.push(quitItem('E&xit', app));
+    subMenu.push(closeWindowItem(), quitItem('E&xit', app));
   }
 
   return {
@@ -238,7 +248,9 @@ function feedbackForumLink(): MenuItemConstructorOptions {
   return {
     label: `&Suggest a Feature`,
     click() {
-      void shell.openExternal('https://github.com/ChiragM999/compass/issues/new');
+      void shell.openExternal(
+        'https://github.com/ChiragM999/compass/issues/new'
+      );
     },
   };
 }
@@ -279,7 +291,9 @@ function logFile(app: typeof CompassApplication): MenuItemConstructorOptions {
   };
 }
 
-function helpSubMenu(app: typeof CompassApplication): MenuItemConstructorOptions {
+function helpSubMenu(
+  app: typeof CompassApplication
+): MenuItemConstructorOptions {
   const subMenu = [];
   subMenu.push(helpWindowItem());
 
@@ -398,11 +412,7 @@ function windowSubMenu(
       accelerator: 'Command+M',
       role: 'minimize' as const,
     },
-    {
-      label: 'Close',
-      accelerator: 'Command+Shift+W',
-      role: 'close' as const,
-    },
+    closeWindowItem(),
     separator(),
     {
       label: 'Bring All to Front',

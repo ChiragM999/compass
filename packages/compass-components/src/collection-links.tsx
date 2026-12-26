@@ -1,4 +1,5 @@
-import React, { createContext, useContext, useSyncExternalStore } from 'react';
+import { createContext, useContext, useSyncExternalStore } from 'react';
+import type { ReactNode } from 'react';
 import { css } from '@leafygreen-ui/emotion';
 import type { Element, Document } from '@mongodb-js/hadron-document';
 
@@ -316,6 +317,16 @@ export function useCollectionLinkCatalog() {
 
 export type CollectionLinkFields = {
   value: (element: Element) => string | undefined;
+  listValue?: (element: Element) =>
+    | {
+        address: string;
+        population?: {
+          expanded: boolean;
+          label: string;
+          content?: ReactNode;
+        };
+      }
+    | undefined;
 };
 
 export const CollectionLinkFieldsContext = createContext<

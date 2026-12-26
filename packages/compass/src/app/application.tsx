@@ -9,6 +9,7 @@ import {
   closeToast,
   ToastBody,
   createElectronFileInputBackend,
+  hasOpenWorkspaceDialog,
 } from '@mongodb-js/compass-components';
 import ensureError from 'ensure-error';
 
@@ -281,6 +282,9 @@ class Application {
 
   private setupIpcListeners() {
     this.setupDataRefreshListener();
+    ipcRenderer?.on('window:close', () => {
+      if (!hasOpenWorkspaceDialog()) remote.getCurrentWindow().close();
+    });
     ipcRenderer?.on('window:go-to', () => {
       window.dispatchEvent(new Event('compass:go-to'));
     });

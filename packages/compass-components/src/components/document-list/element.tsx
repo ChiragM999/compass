@@ -1,7 +1,3 @@
-import {
-  collectionLinkValueStyles,
-  type CollectionLinkFields,
-} from '../../collection-links';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 
 import type {
@@ -24,6 +20,10 @@ import {
   type ContextMenuItemGroup,
   type ContextMenuItem,
 } from '@mongodb-js/compass-context-menu';
+import {
+  collectionLinkValueStyles,
+  type CollectionLinkFields,
+} from '../../collection-links';
 import BSONValue, { renderBSONCellValue } from '../bson-value';
 import { Icon } from '../leafygreen';
 import { useDarkMode } from '../../hooks/use-theme';
@@ -35,6 +35,7 @@ import { EditActions, AddFieldActions } from './element-actions';
 import { useAutoFocusContext } from './auto-focus-context';
 import { useForceUpdate } from './use-force-update';
 import VisibleFieldsToggle from './visible-field-toggle';
+import type { DocumentFields } from './document-fields-context';
 import { useBSONDisplayOptions } from './bson-display-options-context';
 import { setDraggedDocumentField } from './field-drag';
 
@@ -487,7 +488,8 @@ const isValidUrl = (str: string): boolean => {
  * Meant for keypaths used in query conditions from a selected element
  */
 export const getNestedKeyPathForElement = (
-  element: HadronElementType
+  element: HadronElementType,
+  forQuery = false
 ): string => {
   const keyPath: string[] = [];
   let currentElement: HadronElementType | HadronDocumentType | null = element;
@@ -497,50 +499,132 @@ export const getNestedKeyPathForElement = (
     currentElement.parent
   ) {
     if (currentElement.parent.currentType !== 'Array') {
-      keyPath.unshift(currentElement.currentKey.toString());
+      const key = String(currentElement.currentKey);
+      if (
+        forQuery &&
+        (!key || key.includes('.') || key.startsWith('$') || key.includes('\0'))
+      )
+        return '';
+      keyPath.unshift(key);
     }
     currentElement = currentElement.parent;
   }
   return keyPath.join('.');
 };
 
+export type FieldQueryOperator = '$ne' | '$gt' | '$lt' | '$exists';
+
+export type UpdateFieldQuery = (
+  field: string,
+  value: unknown,
+  operator?: FieldQueryOperator
+) => void;
+
+const rangeTypes = new Set([
+  'Int32',
+  'Int64',
+  'Double',
+  'Decimal128',
+  'Date',
+  'ObjectId',
+]);
+
+export function fieldQueryMenuItems(
+  element: HadronElementType,
+  query: Record<string, unknown> | undefined,
+  update: UpdateFieldQuery
+): ContextMenuItem[] {
+  const field = getNestedKeyPathForElement(element, true);
+  if (!field) return [];
+  // Materialize nested values only when the query contains this field or the user selects an action.
+  const inQuery =
+    query?.[field] !== undefined &&
+    hasDistinctValue(query[field], element.generateObject());
+  const items: ContextMenuItem[] = [
+    {
+      label: inQuery ? 'Remove from query' : 'Add to query',
+      onAction: () => update(field, element.generateObject()),
+    },
+  ];
+  if (
+    element.isRemoved() ||
+    element.isValueDecrypted() ||
+    !element.isCurrentTypeValid()
+  ) {
+    return items;
+  }
+  items.push({
+    label: 'Exclude this value',
+    onAction: () => update(field, element.generateObject(), '$ne'),
+  });
+  if (rangeTypes.has(element.currentType)) {
+    items.push(
+      {
+        label: 'Greater than',
+        onAction: () => update(field, element.generateObject(), '$gt'),
+      },
+      {
+        label: 'Less than',
+        onAction: () => update(field, element.generateObject(), '$lt'),
+      }
+    );
+  }
+  items.push({
+    label: 'Field exists',
+    onAction: () => update(field, true, '$exists'),
+  });
+  return items;
+}
+
 type FieldProps = {
   value: HadronElementType;
   editable: boolean;
   editingEnabled: boolean;
+  documentFields?: DocumentFields;
+  useElementKeys?: boolean;
   linkFields?: CollectionLinkFields;
   onEditStart?: (id: string, field: 'key' | 'value' | 'type') => void;
   lineNumberSize: number;
   onAddElement(el: HadronElementType): void;
   extraGutterWidth?: number;
-  onUpdateQuery?: (field: string, value: unknown) => void;
+  onUpdateQuery?: UpdateFieldQuery;
   query?: Record<string, unknown> | (() => Record<string, unknown> | undefined);
 };
 type FieldOptions = Omit<FieldProps, 'value'>;
 
+export const FieldValueCountContext = React.createContext<
+  | ((
+      element: HadronElementType,
+      anchor?: HTMLElement
+    ) => ContextMenuItem | undefined)
+  | undefined
+>(undefined);
+
 function fieldMenu(
   element: HadronElementType,
   querySource: FieldProps['query'],
-  onUpdateQuery: FieldProps['onUpdateQuery']
+  onUpdateQuery: FieldProps['onUpdateQuery'],
+  documentFields?: DocumentFields,
+  getCountItem?: React.ContextType<typeof FieldValueCountContext>
 ): ContextMenuItemGroup[] {
   const items: ContextMenuItem[] = [];
+  if (documentFields && element.parent?.isRoot()) {
+    const field = String(element.currentKey);
+    const pinned = documentFields.fields.includes(field);
+    if (pinned || documentFields.canPin) {
+      items.push({
+        label: pinned ? 'Unpin' : 'Pin to top',
+        onAction: () => documentFields.toggle(field),
+      });
+    }
+  }
   if (onUpdateQuery) {
-    const field = getNestedKeyPathForElement(element);
     const query =
       typeof querySource === 'function' ? querySource() : querySource;
-    // Generating a nested value materializes every descendant, even when collapsed.
-    const inQuery =
-      query?.[field] !== undefined &&
-      hasDistinctValue(query[field], element.generateObject());
-    items.push({
-      label: inQuery ? 'Remove from query' : 'Add to query',
-      onAction: () =>
-        onUpdateQuery(
-          getNestedKeyPathForElement(element),
-          element.generateObject()
-        ),
-    });
+    items.push(...fieldQueryMenuItems(element, query, onUpdateQuery));
   }
+  const countItem = getCountItem?.(element);
+  if (countItem) items.push(countItem);
   items.push(
     {
       label: 'Copy value',
@@ -609,11 +693,37 @@ const scalarTypes = new Set<HadronElementType['type']>(
   )
 );
 
+const populateButtonStyles = css({
+  position: 'absolute',
+  width: spacing[400],
+  height: '100%',
+  insetBlockStart: 0,
+  alignItems: 'center',
+  justifyContent: 'center',
+  borderRadius: 3,
+  '&:focus-visible': {
+    outline: `2px solid ${palette.blue.base}`,
+    outlineOffset: -2,
+  },
+  '[data-link-leaf="true"] &': {
+    width: 40,
+    justifyContent: 'flex-end',
+    insetInlineEnd: 2,
+    insetInlineStart: 'auto !important',
+    font: 'inherit',
+    '& svg': { display: 'none' },
+    '&::after': { content: '"Open"' },
+  },
+});
+const populatedRowStyles = css({ position: 'relative' });
+const populatedFieldsStyles = css({ minWidth: 0 });
+
 export function useCompactFields(
   parent: FieldOwner | null,
   options: FieldOptions
 ) {
   'use no memo';
+  const getCountItem = React.useContext(FieldValueCountContext);
   const forceUpdate = useForceUpdate();
   const darkMode = useDarkMode();
   const { legacyUUIDDisplayEncoding } = useBSONDisplayOptions();
@@ -625,6 +735,8 @@ export function useCompactFields(
     onEditStart,
     query,
     onUpdateQuery,
+    documentFields,
+    useElementKeys,
   } = options;
   useEffect(() => {
     if (!parent || editingEnabled) return;
@@ -637,7 +749,8 @@ export function useCompactFields(
     };
   }, [parent, editingEnabled, forceUpdate]);
 
-  return (element: HadronElementType, index: number) => {
+  return function renderField(element: HadronElementType, index: number) {
+    const key = useElementKeys ? element.uuid : index;
     if (
       editingEnabled ||
       element.elements ||
@@ -646,11 +759,11 @@ export function useCompactFields(
       element.isValueDecrypted() ||
       !element.isCurrentTypeValid()
     ) {
-      return <HadronElement key={index} value={element} {...options} />;
+      return <HadronElement key={key} value={element} {...options} />;
     }
     const type = getDisplayType(element, legacyUUIDDisplayEncoding);
     return renderFieldRow({
-      index,
+      key,
       element,
       id: element.uuid,
       name: String(element.currentKey),
@@ -662,9 +775,11 @@ export function useCompactFields(
       darkMode,
       editable,
       onEditStart,
-      collectionLink: linkFields?.value(element),
+      linkFields,
       valueNode: renderBSONCellValue(type, element.currentValue),
-      ref: createContextMenuRef(() => fieldMenu(element, query, onUpdateQuery)),
+      ref: createContextMenuRef(() =>
+        fieldMenu(element, query, onUpdateQuery, documentFields, getCountItem)
+      ),
       gutterStyle: {
         marginLeft: calculateShowMoreToggleOffset({
           editable,
@@ -678,7 +793,7 @@ export function useCompactFields(
 }
 
 function renderFieldRow({
-  index,
+  key: reactKey,
   element,
   id,
   name,
@@ -690,7 +805,7 @@ function renderFieldRow({
   editable,
   onEditStart,
   valueNode,
-  collectionLink,
+  linkFields,
   ref,
   gutterStyle,
   toggleExpanded,
@@ -702,7 +817,7 @@ function renderFieldRow({
   keyEditor,
   typeEditor,
 }: Pick<FieldProps, 'editable' | 'onEditStart'> & {
-  index?: number;
+  key?: React.Key;
   element: HadronElementType;
   id: string;
   name: string;
@@ -712,7 +827,7 @@ function renderFieldRow({
   modified: boolean;
   darkMode: boolean | undefined;
   valueNode: React.ReactNode;
-  collectionLink?: string;
+  linkFields?: CollectionLinkFields;
   ref: React.RefCallback<HTMLElement>;
   gutterStyle?: React.CSSProperties;
   toggleExpanded?: () => void;
@@ -725,9 +840,18 @@ function renderFieldRow({
   typeEditor?: React.ReactNode;
 }) {
   const clickable = !editingEnabled && (valueEditable || editable);
-  return (
+  const listLink = linkFields?.listValue?.(element);
+  const collectionLink = linkFields?.listValue
+    ? listLink?.address
+    : linkFields?.value(element);
+  const population = listLink?.population;
+  const fieldStart = population
+    ? Number(gutterStyle?.marginLeft ?? 0) + spacing[50]
+    : 0;
+  const row = (
+    // eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- The expand button is the keyboard control.
     <div
-      key={index}
+      key={reactKey}
       data-document-element="true"
       data-testid="hadron-document-element"
       data-field={name}
@@ -735,6 +859,7 @@ function renderFieldRow({
       ref={ref}
       className={cx(
         hadronElement,
+        population && populatedRowStyles,
         darkMode ? hadronElementDarkMode : hadronElementLightMode,
         modified &&
           (darkMode ? elementModifiedDarkMode : elementModifiedLightMode),
@@ -748,6 +873,21 @@ function renderFieldRow({
       onClick={toggleExpanded}
     >
       {gutter}
+      {population && (
+        <button
+          type="button"
+          className={cx(expandButton, populateButtonStyles)}
+          style={{ insetInlineStart: fieldStart - spacing[400] }}
+          data-populate-link={collectionLink}
+          aria-label={population.label}
+          aria-expanded={population.expanded}
+        >
+          <Icon
+            size="xsmall"
+            glyph={population.expanded ? 'CaretDown' : 'CaretRight'}
+          />
+        </button>
+      )}
       <span
         className={cx(
           editingEnabled ? elementContent : elementContentInline,
@@ -824,6 +964,22 @@ function renderFieldRow({
       {typeEditor}
     </div>
   );
+  return population ? (
+    <React.Fragment key={reactKey}>
+      {row}
+      {population.content && (
+        <div
+          className={populatedFieldsStyles}
+          data-population-content
+          style={{ marginInlineStart: fieldStart }}
+        >
+          {population.content}
+        </div>
+      )}
+    </React.Fragment>
+  ) : (
+    row
+  );
 }
 
 export const HadronElement: React.FunctionComponent<FieldProps> = ({
@@ -836,6 +992,7 @@ export const HadronElement: React.FunctionComponent<FieldProps> = ({
   onAddElement,
   extraGutterWidth = 0,
   onUpdateQuery,
+  documentFields,
   query: querySource,
 }) => {
   const darkMode = useDarkMode();
@@ -863,8 +1020,15 @@ export const HadronElement: React.FunctionComponent<FieldProps> = ({
     collapse,
   } = useHadronElement(element, editingEnabled);
 
+  const getCountItem = React.useContext(FieldValueCountContext);
   const fieldContextMenuRef = useContextMenuGroups(() =>
-    fieldMenu(element, querySource, onUpdateQuery)
+    fieldMenu(
+      element,
+      querySource,
+      onUpdateQuery,
+      editingEnabled ? undefined : documentFields,
+      editingEnabled ? undefined : getCountItem
+    )
   );
   const renderChild = useCompactFields(
     expandable && expanded ? element : null,
@@ -1089,10 +1253,8 @@ export const HadronElement: React.FunctionComponent<FieldProps> = ({
               }}
             ></KeyEditor>
           ) : undefined,
-        collectionLink:
-          editingEnabled || removed || !value.valid
-            ? undefined
-            : linkFields?.value(element),
+        linkFields:
+          editingEnabled || removed || !value.valid ? undefined : linkFields,
         valueNode:
           editingEnabled && value.editable ? (
             <ValueEditor

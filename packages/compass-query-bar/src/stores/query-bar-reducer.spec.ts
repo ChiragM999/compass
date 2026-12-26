@@ -1,8 +1,11 @@
 import { expect } from 'chai';
+import { ObjectId } from 'bson';
+import type { Document } from 'mongodb';
 import Sinon from 'sinon';
-import type AppRegistry from '@mongodb-js/compass-app-registry';
+import AppRegistry from '@mongodb-js/compass-app-registry';
 import type { PreferencesAccess } from '@mongodb-js/compass-preferences-model';
 import { createSandboxFromDefaultPreferences } from '@mongodb-js/compass-preferences-model';
+import { QueryTooLargeError } from '@mongodb-js/my-queries-storage/provider';
 import { createNoopLogger } from '@mongodb-js/compass-logging/provider';
 import { createNoopTrack } from '@mongodb-js/compass-telemetry/provider';
 import { waitFor } from '@mongodb-js/testing-library-compass';
@@ -21,10 +24,18 @@ import {
   applyQuery,
   changeField,
   explainQuery,
+  openExportToLanguage,
+  openQueryElsewhere,
   resetQuery,
   saveRecentAsFavorite,
+  dismissQueryTooLarge,
+  fetchRecents,
   setQuery,
   unsafeIntegerReceived,
+  toggleCondition,
+  readConditions,
+  finishConditions,
+  isConditionBulkWriteBlocked,
 } from './query-bar-reducer';
 
 function createStore(
@@ -37,18 +48,355 @@ function createStore(
 describe('queryBarReducer', function () {
   let store: ReturnType<typeof createStore>;
   let preferences: PreferencesAccess;
+  let loadedDocuments: Document[];
+  let services: QueryBarExtraArgs;
 
   beforeEach(async function () {
     preferences = await createSandboxFromDefaultPreferences();
-    store = createStore({}, {
+    loadedDocuments = [];
+    services = {
       preferences,
       logger: createNoopLogger(),
       track: createNoopTrack(),
-    } as QueryBarExtraArgs);
+    } as QueryBarExtraArgs;
+    services.getLoadedDocuments = () => loadedDocuments;
+    store = createStore({}, services);
   });
 
   afterEach(function () {
     Sinon.restore();
+  });
+
+  it('runs only active conditions and blocks bulk writes until a new Find succeeds after restoring', async function () {
+    store.dispatch({ type: QueryBarActions.EnableConditions, enabled: true });
+    const original =
+      '{ $and: [{ city: "Pune, India" }, { total: { $gt: 500 } }] }';
+    await store.dispatch(changeField('filter', original));
+    const state = store.getState().queryBar;
+    const ranges = readConditions(state);
+    if (!ranges) throw new Error('Expected separable conditions');
+    await store.dispatch(toggleCondition(0, state.fields.filter, ranges));
+    await store.dispatch(changeField('filter', '{}'));
+    await store.dispatch(applyFromHistory({ filter: { hidden: true } }));
+    expect(store.dispatch(resetQuery('crud'))).to.equal(false);
+    const applied = await store.dispatch(applyQuery('crud'));
+    const staleRevision = store.getState().queryBar.applyId;
+    expect(applied && applied.filter).to.deep.equal({
+      $and: [{ total: { $gt: 500 } }],
+    });
+    expect(isConditionBulkWriteBlocked(store.getState().queryBar)).to.equal(
+      true
+    );
+    store.dispatch(finishConditions(true));
+    expect(store.getState().queryBar.fields.filter.string).to.equal(original);
+    store.dispatch({
+      type: QueryBarActions.AcknowledgeConditionFind,
+      applyId: staleRevision,
+    });
+    expect(isConditionBulkWriteBlocked(store.getState().queryBar)).to.equal(
+      true
+    );
+    await store.dispatch(applyQuery('crud'));
+    store.dispatch({
+      type: QueryBarActions.AcknowledgeConditionFind,
+      applyId: store.getState().queryBar.applyId,
+    });
+    expect(isConditionBulkWriteBlocked(store.getState().queryBar)).to.equal(
+      false
+    );
+  });
+
+  it('keeps an empty active filter as a draft when the last condition is switched off', async function () {
+    store.dispatch({ type: QueryBarActions.EnableConditions, enabled: true });
+    await store.dispatch(changeField('filter', '{ count: { $gt: 4 } }'));
+    const state = store.getState().queryBar;
+    const ranges = readConditions(state);
+    if (!ranges) throw new Error('Expected a separable condition');
+    await store.dispatch(toggleCondition(0, state.fields.filter, ranges));
+    expect(store.getState().queryBar.fields.filter.string).to.equal('{}');
+    expect(store.getState().queryBar.lastAppliedQuery.query.crud).to.be
+      .undefined;
+    store.dispatch(finishConditions(false));
+    await store.dispatch(changeField('filter', '{ count: 10 }'));
+    expect(store.getState().queryBar.fields.filter.value).to.deep.equal({
+      count: 10,
+    });
+    expect(isConditionBulkWriteBlocked(store.getState().queryBar)).to.equal(
+      true
+    );
+  });
+
+  it('keeps diagnostics bound to the validated draft across edits and reset', async function () {
+    const invalid = store.dispatch(changeField('filter', '{ city: }'));
+    const valid = store.dispatch(changeField('filter', '{ city: 1 }'));
+    await Promise.all([invalid, valid]);
+    expect(store.getState().queryBar.filterDiagnostic).to.be.undefined;
+
+    await store.dispatch(changeField('filter', '{ city: }'));
+    expect(store.getState().queryBar.filterDiagnostic).to.deep.equal({
+      code: 'invalid-filter',
+    });
+    expect(await store.dispatch(applyQuery('crud'))).to.equal(false);
+
+    const alsoInvalid = store.dispatch(changeField('filter', '{ city: '));
+    store.dispatch(resetQuery('crud'));
+    await alsoInvalid;
+    expect(store.getState().queryBar.filterDiagnostic).to.be.undefined;
+  });
+
+  it('applies date bounds only for ObjectId fields and leaves editor text intact', async function () {
+    loadedDocuments = [{ _id: new ObjectId() }];
+    const text = "{ _id: { $gt: ISODate('2025-12-01T05:30:00+05:30') } }";
+    await store.dispatch(changeField('filter', text));
+    const applied = await store.dispatch(applyQuery('crud'));
+    expect(applied && applied.filter).to.deep.equal({
+      _id: { $gte: new ObjectId('692cda810000000000000000') },
+    });
+    expect(store.getState().queryBar.fields.filter.string).to.equal(text);
+
+    loadedDocuments.push({ _id: 'text' });
+    await store.dispatch(changeField('filter', text + ' '));
+    const mixed = await store.dispatch(applyQuery('crud'));
+    expect(mixed && mixed.filter).to.deep.equal({
+      _id: { $gt: new Date('2025-12-01T00:00:00Z') },
+    });
+  });
+
+  it('applies an unconverted filter after Undo until the text changes', async function () {
+    const id = new ObjectId('692cda800000000000000000');
+    const text = `{ _id: "${id.toHexString()}" }`;
+    loadedDocuments = [{ _id: id }];
+    await store.dispatch(changeField('filter', text));
+    const converted = await store.dispatch(applyQuery('crud'));
+    expect(converted && converted.filter).to.deep.equal({
+      _id: { $in: [id.toHexString(), id] },
+    });
+
+    const undone = await store.dispatch(applyQuery('crud', true));
+    expect(undone && undone.filter).to.deep.equal({ _id: id.toHexString() });
+    const appliedAgain = await store.dispatch(applyQuery('crud'));
+    expect(appliedAgain && appliedAgain.filter).to.deep.equal({
+      _id: id.toHexString(),
+    });
+    expect(store.getState().queryBar.fields.filter.string).to.equal(text);
+
+    await store.dispatch(changeField('filter', text + ' '));
+    const edited = await store.dispatch(applyQuery('crud'));
+    expect(edited && edited.filter).to.deep.equal({
+      _id: { $in: [id.toHexString(), id] },
+    });
+  });
+
+  it('keeps the filter and conversion from Find when the loaded field changes', async function () {
+    const registry = new AppRegistry();
+    const emit = Sinon.spy(registry, 'emit');
+    const id = new ObjectId('692cda800000000000000000');
+    let loaded = [{ _id: id }];
+    services.localAppRegistry = registry;
+    services.getLoadedDocuments = () => loaded;
+    const text = `{ _id: { $gt: "${id.toHexString()}" } }`;
+    await store.dispatch(changeField('filter', text));
+    await store.dispatch(applyQuery('crud'));
+    loaded = [];
+    const repeated = await store.dispatch(applyQuery('crud'));
+    expect(repeated && repeated.filter).to.deep.equal({ _id: { $gt: id } });
+    store.dispatch(explainQuery());
+    expect(emit.lastCall.args[1])
+      .to.have.nested.property('query.filter._id')
+      .that.deep.equals({ $gt: id });
+    store.dispatch(openExportToLanguage());
+    expect(emit.lastCall.args[1])
+      .to.have.property('filter')
+      .that.includes(`ObjectId('${id.toHexString()}')`);
+    expect(
+      store.getState().queryBar.appliedFilter?.convertedText
+    ).to.deep.equal(['_id']);
+
+    await store.dispatch(changeField('filter', text + ' '));
+    store.dispatch(explainQuery());
+    expect(emit.lastCall.args[1])
+      .to.have.nested.property('query.filter._id')
+      .that.deep.equals({ $gt: id.toHexString() });
+    store.dispatch(openExportToLanguage());
+    expect(emit.lastCall.args[1]).to.have.property('filter', text + ' ');
+  });
+
+  it('sends the filter of the last Find to another connection, without update and hint', async function () {
+    const id = new ObjectId();
+    const emit = Sinon.spy();
+    services.localAppRegistry = { emit } as any;
+    loadedDocuments = [{ _id: id }];
+    const text = `{ _id: '${id.toHexString()}', n: Long('9007199254740993'), d: Double('1'), at: ISODate('2025-12-01') }`;
+    await store.dispatch(changeField('filter', text));
+    await store.dispatch(changeField('hint', '{ n: 1 }'));
+    await store.dispatch(changeField('limit', '20'));
+    store.dispatch(openQueryElsewhere());
+    const [event, draft] = emit.lastCall.args;
+    expect(event).to.equal('open-query-elsewhere');
+    expect(draft.query.filter._id).to.equal(id.toHexString());
+    expect(draft.query.filter.n).to.have.property('_bsontype', 'Long');
+    expect(draft.query.filter.n.toString()).to.equal('9007199254740993');
+    expect(draft.query.filter.d).to.have.property('_bsontype', 'Double');
+    expect(draft.query.filter.at).to.be.instanceOf(Date);
+    expect(draft.query).to.have.property('limit', 20);
+    expect(draft.query).to.not.have.any.keys('hint', 'update', 'maxTimeMS');
+    expect(draft.droppedHint).to.equal(true);
+
+    const applied = await store.dispatch(applyQuery('crud'));
+    await store.dispatch(changeField('hint', ''));
+    await store.dispatch(changeField('maxTimeMS', '5000'));
+    store.dispatch(openQueryElsewhere());
+    const [, sent] = emit.lastCall.args;
+    expect(sent.query.filter).to.equal(applied && applied.filter);
+    expect(sent.query.maxTimeMS).to.equal(5000);
+    expect(sent.droppedHint).to.equal(false);
+
+    emit.resetHistory();
+    await store.dispatch(changeField('filter', '{ broken'));
+    store.dispatch(openQueryElsewhere());
+    expect(emit).to.not.have.been.called;
+  });
+
+  it('uses all documents in this tab to decide range and date conversions', async function () {
+    const id = new ObjectId('692cda800000000000000000');
+    const docs = [{ _id: id }, { _id: 'text' }, { noId: true }];
+    services.getLoadedDocuments = () => docs;
+    for (let repeat = 0; repeat < 2; repeat++) {
+      docs.reverse();
+      await store.dispatch(
+        changeField(
+          'filter',
+          `{ _id: { $gte: ISODate('2025-12-01'), $lt: '${id.toHexString()}' } }${' '.repeat(repeat)}`
+        )
+      );
+      const result = await store.dispatch(applyQuery('crud'));
+      expect(result && result.filter).to.deep.equal({
+        _id: { $gte: new Date('2025-12-01'), $lt: id.toHexString() },
+      });
+    }
+  });
+
+  it('converts _id dates without loaded documents when only ObjectIds were seen', async function () {
+    const filter = `{ _id: { $gte: ISODate('2025-12-01') } }`;
+    const asId = { _id: { $gte: new ObjectId('692cda800000000000000000') } };
+    const asDate = { _id: { $gte: new Date('2025-12-01') } };
+    let type: string | string[] | undefined;
+    services.fieldStore = {
+      getSchemaFieldsForNamespace: () =>
+        type
+          ? { _id: { name: '_id', path: ['_id'], count: 1, type } }
+          : undefined,
+    };
+    const id = new ObjectId();
+    for (const [known, documents, expected] of [
+      [undefined, [], asDate],
+      ['ObjectId', [], asId],
+      ['ObjectId', [{ name: 'without _id' }], asId],
+      [['ObjectId', 'Undefined'], [], asId],
+      [['ObjectId', 'String'], [], asDate],
+      [['ObjectId', 'String'], [{ _id: id }], asDate],
+      [undefined, [{ _id: id }], asId],
+    ] as const) {
+      type = known && (typeof known === 'string' ? known : [...known]);
+      loadedDocuments = [...documents];
+      await store.dispatch(changeField('filter', '{}'));
+      await store.dispatch(changeField('filter', filter));
+      const result = await store.dispatch(applyQuery('crud'));
+      expect(
+        result && result.filter,
+        JSON.stringify([known, documents])
+      ).to.deep.equal(expected);
+    }
+  });
+
+  it('exports valid ObjectIds for dates also before Find', async function () {
+    const emit = Sinon.spy();
+    services.localAppRegistry = { emit } as any;
+    await store.dispatch(
+      changeField('filter', `{ _id: { $gt: ObjectId('2025-12-01') } }`)
+    );
+    store.dispatch(openExportToLanguage());
+    expect(emit.lastCall.args[1].filter).to.equal(
+      `{ _id: { $gt: ObjectId('692cda800000000000000000') } }`
+    );
+  });
+
+  it('remembers once that a query was too large for the history', async function () {
+    services.recentQueryStorage = {
+      saveQuery: () => Promise.reject(new QueryTooLargeError()),
+    } as any;
+    await store.dispatch(changeField('filter', '{ a: 1 }'));
+    await store.dispatch(applyQuery('crud'));
+    await waitFor(
+      () => expect(store.getState().queryBar.queryTooLargeToKeep).to.be.true
+    );
+    store.dispatch(dismissQueryTooLarge());
+    expect(store.getState().queryBar.queryTooLargeToKeep).to.be.false;
+  });
+
+  it('keeps a query with undefined apart from the one without it', async function () {
+    const saveQuery = Sinon.stub().resolves();
+    const recent = { _id: '1', _ns: '', _lastExecuted: new Date() };
+    services.recentQueryStorage = {
+      saveQuery,
+      loadAll: () => Promise.resolve([{ ...recent, filter: { a: {} } }]),
+    } as any;
+    await store.dispatch(fetchRecents());
+    await store.dispatch(changeField('filter', '{ a: { $eq: undefined } }'));
+    await store.dispatch(applyQuery('crud'));
+    await waitFor(() => expect(saveQuery).to.have.been.calledOnce);
+  });
+
+  it('uses the BSON type at the explicit array position for a range', async function () {
+    const id = new ObjectId('692cda800000000000000000');
+    services.getLoadedDocuments = () => [
+      { refs: [id, 'text at a different position'] },
+    ];
+    await store.dispatch(
+      changeField('filter', `{ 'refs.0': { $gt: '${id.toHexString()}' } }`)
+    );
+    const query = await store.dispatch(applyQuery('crud'));
+    expect(query && query.filter).to.deep.equal({ 'refs.0': { $gt: id } });
+  });
+
+  it('runs saved filters exactly until the filter is edited', async function () {
+    const id = '692cda800000000000000000';
+    const filter = { _id: id };
+    for (const load of [
+      () => store.dispatch(applyFromHistory({ filter })),
+      () =>
+        store.dispatch(
+          applyFromHistory({ filter, update: { $set: { active: true } } })
+        ),
+      () => store.dispatch(setQuery({ filter })),
+    ]) {
+      await load();
+      const result = await store.dispatch(applyQuery('crud'));
+      expect(result && result.filter).to.deep.equal(filter);
+    }
+    await store.dispatch(changeField('sort', '{ name: 1 }'));
+    const same = await store.dispatch(applyQuery('crud'));
+    expect(same && same.filter).to.deep.equal(filter);
+    await store.dispatch(changeField('filter', `{ _id: '${id}' } `));
+    const edited = await store.dispatch(applyQuery('crud'));
+    expect(edited && edited.filter).to.deep.equal({
+      _id: { $in: [id, new ObjectId(id)] },
+    });
+  });
+
+  it('uses the saved update filter even when selected from another query option', async function () {
+    const filter = { _id: '692cda800000000000000000' };
+    await store.dispatch(changeField('filter', '{ other: true }'));
+    await store.dispatch(applyQuery('crud'));
+    await store.dispatch(
+      applyFromHistory({ filter, update: { $set: { active: true } } }, [
+        'filter',
+      ])
+    );
+    expect(
+      store.getState().queryBar.lastAppliedQuery.query.crud?.filter
+    ).to.deep.equal(filter);
+    expect(store.getState().queryBar.fields.filter.value).to.deep.equal(filter);
   });
 
   describe('changeField', function () {

@@ -5,6 +5,10 @@ import type { TypeCastMap } from '@mongodb-js/hadron-type-checker';
 import { DocumentEvents } from '@mongodb-js/hadron-document';
 import { getInsightsForDocument } from '../utils';
 import type { CopyDocumentFormat } from '../stores/crud-store';
+import {
+  documentPaddingTop,
+  documentPaddingBottom,
+} from './document-card-styles';
 
 type BSONObject = TypeCastMap['Object'];
 
@@ -20,8 +24,9 @@ export const documentStyles = css({
 });
 
 export const documentContentStyles = css({
-  paddingTop: spacing[400],
-  paddingBottom: spacing[400],
+  paddingTop: documentPaddingTop,
+  paddingBottom: documentPaddingBottom,
+  paddingInlineEnd: 14,
 });
 
 export type ReadonlyDocumentProps = {

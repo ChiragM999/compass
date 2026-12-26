@@ -4,7 +4,9 @@ import type {
   RecentQuerySchema,
 } from './query-storage-schema';
 
-interface QueryStorage<T extends typeof RecentQuerySchema> {
+interface QueryStorage<
+  T extends typeof RecentQuerySchema | typeof FavoriteQuerySchema,
+> {
   loadAll(namespace?: string): Promise<z.output<T>[]>;
   updateAttributes(id: string, data: Partial<z.input<T>>): Promise<boolean>;
   delete(id: string): Promise<boolean>;

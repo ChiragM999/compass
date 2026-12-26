@@ -25,13 +25,13 @@ import type {
   ItemBranch,
   ObjectItemBranch,
   ArrayItemBranch,
-  Branch,
 } from './unified-document';
 import { getValueShape } from './shape-utils';
 
 type LeftRightContextType = {
   left: Document;
   right: Document;
+  compareBSONTypes: boolean;
 };
 
 const expandButtonStyles = css({
@@ -499,11 +499,19 @@ const changeValueStyles = css({
   rowGap: '1px', // when removed & added wrapped
 });
 
+const numericBSONTypes = new Set([
+  'Int32',
+  'Int64',
+  'Long',
+  'Double',
+  'Decimal128',
+]);
+
 function ChangeLeaf({ obj }: { obj: UnifiedBranch }) {
   // Anything that is not an object or array. This includes simple javascript
   // values like strings, numbers, booleans and undefineds, but also dates or
   // bson values.
-  const { left, right } = useContext(LeftRightContext) as LeftRightContextType;
+  const sides = useContext(LeftRightContext);
 
   const changeType = getChangeType(obj);
   // We could be showing the left value (unchanged, removed), right value
@@ -514,23 +522,45 @@ function ChangeLeaf({ obj }: { obj: UnifiedBranch }) {
 
   const darkMode = useDarkMode();
 
-  const leftValue = includeLeft
-    ? lookupValue((obj.left as Branch).path, left)
-    : undefined;
-  const rightValue = includeRight
-    ? lookupValue((obj.right as Branch).path, right)
-    : undefined;
+  const leftValue =
+    includeLeft && obj.left && sides
+      ? lookupValue(obj.left.path, sides.left)
+      : undefined;
+  const rightValue =
+    includeRight && obj.right && sides
+      ? lookupValue(obj.right.path, sides.right)
+      : undefined;
+
+  const leftType = TypeChecker.type(leftValue);
+  const rightType = TypeChecker.type(rightValue);
+  const showTypes =
+    sides?.compareBSONTypes &&
+    changeType === 'changed' &&
+    leftType !== rightType;
+
+  const showRemovedType =
+    sides?.compareBSONTypes &&
+    changeType === 'removed' &&
+    typeof obj.left?.path.at(-1) === 'number' &&
+    numericBSONTypes.has(leftType);
+  const showAddedType =
+    sides?.compareBSONTypes &&
+    changeType === 'added' &&
+    typeof obj.right?.path.at(-1) === 'number' &&
+    numericBSONTypes.has(rightType);
 
   return (
     <div className={changeValueStyles}>
       {includeLeft && (
         <div className={getLeftClassName(obj, darkMode)}>
-          {<BSONValue type={TypeChecker.type(leftValue)} value={leftValue} />}
+          <BSONValue type={leftType} value={leftValue} />
+          {(showTypes || showRemovedType) && <span> ({leftType})</span>}
         </div>
       )}
       {includeRight && (
         <div className={getRightClassName(obj, darkMode)}>
-          {<BSONValue type={TypeChecker.type(rightValue)} value={rightValue} />}
+          <BSONValue type={rightType} value={rightValue} />
+          {(showTypes || showAddedType) && <span> ({rightType})</span>}
         </div>
       )}
     </div>
@@ -560,12 +590,17 @@ export function ChangeView({
   name,
   before,
   after,
+  compareBSONTypes = false,
 }: {
   name: string;
   before: Document;
   after: Document;
+  compareBSONTypes?: boolean;
 }) {
-  const obj = useMemo(() => unifyDocuments(before, after), [before, after]);
+  const obj = useMemo(
+    () => unifyDocuments(before, after, compareBSONTypes),
+    [before, after, compareBSONTypes]
+  );
 
   const darkMode = useDarkMode();
 
@@ -573,7 +608,9 @@ export function ChangeView({
   // can easily find them again to lookup the original BSON values. Otherwise
   // we'd have to pass references down through every component.
   return (
-    <LeftRightContext.Provider value={{ left: before, right: after }}>
+    <LeftRightContext.Provider
+      value={{ left: before, right: after, compareBSONTypes }}
+    >
       <div
         className={cx(
           changeViewStyles,

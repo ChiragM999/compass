@@ -1,6 +1,7 @@
 import React from 'react';
 import Sinon from 'sinon';
 import { expect } from 'chai';
+import { BSONRegExp, Double, Int32, Long, ObjectId, Timestamp } from 'bson';
 import type {
   PipelineStorage,
   FavoriteQueryStorage,
@@ -23,6 +24,9 @@ import {
   fireEvent,
 } from '@mongodb-js/testing-library-compass';
 import { queries, pipelines } from '../test/fixtures';
+import { planImport } from './stores/import-saved-items';
+import type { BundleItem } from './stores/saved-items-bundle';
+import { createBundle, parseBundle } from './stores/saved-items-bundle';
 import { WorkspaceTab } from '.';
 
 const ASYNC_TIMEOUT = 5000;
@@ -151,12 +155,16 @@ describe('AggregationsAndQueriesAndUpdatemanyList', function () {
         return Promise.resolve([]);
       },
       updateAttributes() {},
+      async saveQuery() {},
     } as unknown as FavoriteQueryStorage;
     pipelineStorage = {
       loadAll() {
         return Promise.resolve([]);
       },
       updateAttributes() {},
+      create() {
+        return Promise.resolve(true);
+      },
     } as unknown as PipelineStorage;
     instancesManager = new TestMongoDBInstanceManager();
     workspaces = sandbox.spy({
@@ -203,6 +211,447 @@ describe('AggregationsAndQueriesAndUpdatemanyList', function () {
     await waitFor(() => expect(screen.findByText(aggregation.name)).to.exist);
   });
 
+  for (const kind of ['query', 'update', 'aggregation']) {
+    it(`names the saved ${kind} in the delete confirmation`, async function () {
+      const source = queries[0].query;
+      const pipeline = {
+        ...pipelines[0].aggregation,
+        lastModified: new Date(),
+      };
+      if (kind === 'aggregation') {
+        sandbox.stub(pipelineStorage, 'loadAll').resolves([pipeline]);
+      } else {
+        sandbox
+          .stub(queryStorage, 'loadAll')
+          .resolves([
+            kind === 'update'
+              ? { ...source, update: { $set: { reviewed: true } } }
+              : source,
+          ]);
+      }
+      renderPlugin();
+      await selectContextMenuItem(
+        kind === 'aggregation' ? pipeline.id : source._id,
+        'delete'
+      );
+      const dialog = within(await screen.findByRole('dialog'));
+      expect(dialog.getByText(`Are you sure you want to delete your ${kind}?`))
+        .to.exist;
+      userEvent.click(dialog.getByRole('button', { name: 'Cancel' }));
+    });
+  }
+
+  describe('saved items files', function () {
+    it('round trips BSON, field order and literal pipeline text without storage metadata', function () {
+      const pipelineText = '[\n// {$merge: "backup"},\n{$match: {x: 1}}\n]';
+      const source = queries[0];
+      const filter = {
+        z: Long.fromString('9223372036854775807'),
+        a: new ObjectId(),
+      };
+      const { text } = createBundle([
+        {
+          ...source,
+          query: { ...source.query, _host: 'private.example', filter },
+        },
+        {
+          ...source,
+          type: 'aggregation',
+          aggregation: {
+            id: 'private-id',
+            host: 'private.example',
+            namespace: 'db.collection',
+            name: 'Pipeline',
+            pipelineText,
+            comments: true,
+            autoPreview: true,
+          },
+        },
+      ]);
+
+      expect(text).to.include('"z": 9223372036854776000');
+      expect(text).not.to.match(
+        /private\.|private-id|_dateSaved|_lastExecuted|autoPreview/
+      );
+      const [queryCopy, pipelineCopy] = parseBundle(text);
+      if (queryCopy.type !== 'query' || pipelineCopy.type !== 'aggregation') {
+        throw new Error('Expected a query and a pipeline');
+      }
+      expect(queryCopy.query.filter).to.deep.equal(filter);
+      expect(Object.keys(queryCopy.query.filter ?? {})).to.deep.equal([
+        'z',
+        'a',
+      ]);
+      expect(pipelineCopy.pipelineText).to.equal(pipelineText);
+    });
+
+    it('imports plain numbers as plain numbers and keeps the other types', function () {
+      const filter = {
+        total: 5,
+        ratio: 5.5,
+        since: 1_700_000_000_000,
+        long: Long.fromNumber(5),
+        double: new Double(5),
+        negativeZero: -0,
+        at: new Timestamp({ t: 1, i: 2 }),
+      };
+      const { text } = createBundle([
+        { ...queries[0], query: { ...queries[0].query, filter } },
+      ]);
+      expect(text).to.include('"total": 5,');
+      expect(text).to.include('"since": 1700000000000,');
+      expect(text).not.to.include('$numberInt');
+      const [item] = parseBundle(text);
+      if (item.type !== 'query') {
+        throw new Error('Expected a query');
+      }
+      expect(item.query.filter).to.deep.equal(filter);
+    });
+
+    it('distinguishes empty, broken, and unrelated files', function () {
+      expect(() => parseBundle(' \n ')).to.throw('This file is empty.');
+      expect(() => parseBundle('{')).to.throw('This file is not valid JSON.');
+      expect(() => parseBundle('{"items": []}')).to.throw(
+        'This is not a file of saved queries.'
+      );
+    });
+
+    it('rejects an unsupported version, oversized file, and invalid records', function () {
+      const { text: valid } = createBundle([queries[0]]);
+      expect(() =>
+        parseBundle(valid.replace('"version": 1', '"version": 2'))
+      ).to.throw('This file was made by a newer version.');
+      expect(() => parseBundle(' '.repeat(4 * 1024 * 1024 + 1))).to.throw(
+        'larger than 4 MB'
+      );
+      const deep = '['.repeat(65) + '0' + ']'.repeat(65);
+      for (const broken of [
+        valid.replace(
+          /"filter": \{/,
+          '"filter": {"n": {"$numberInt": "wrong"},'
+        ),
+        valid.replace('"type": "query"', '"type": "updatemany"'),
+        valid.replace('"skip": 2', '"skip": ' + deep),
+      ]) {
+        expect(broken).not.to.equal(valid);
+        const [item] = parseBundle(broken);
+        expect(item).to.include({
+          type: 'invalid',
+          name: queries[0].name,
+          issue: 'Not a valid saved item',
+        });
+      }
+    });
+
+    it('keeps queries that extended JSON alone would change', function () {
+      const filter = {
+        name: { $regex: '^abc', $options: 'i', $ne: 'abcd' },
+        plain: { $regex: 'x' },
+        literal: /a.b/s,
+        missing: undefined,
+      };
+      const source = queries[0];
+      const { text, skipped } = createBundle([
+        { ...source, query: { ...source.query, filter } },
+      ]);
+      expect(skipped).to.deep.equal([]);
+      const [item] = parseBundle(text);
+      if (item.type !== 'query') {
+        throw new Error('Expected a query');
+      }
+      expect(item.query.filter).to.deep.equal({
+        ...filter,
+        literal: new BSONRegExp('a.b', 's'),
+        missing: null,
+      });
+    });
+
+    it('names an item that cannot be exported and exports the others', function () {
+      const source = queries[0];
+      const { text, count, skipped } = createBundle([
+        source,
+        {
+          ...source,
+          name: 'Broken',
+          query: { ...source.query, filter: { a: /x/g } },
+        },
+        { ...source, name: 'n'.repeat(201) },
+      ]);
+      expect(count).to.equal(1);
+      expect(parseBundle(text)).to.have.lengthOf(1);
+      expect(skipped).to.deep.equal([
+        { name: 'Broken', issue: 'Cannot be stored exactly in a file' },
+        {
+          name: 'n'.repeat(201),
+          issue: 'Name is longer than 200 characters',
+        },
+      ]);
+    });
+
+    it('imports files of earlier builds and skips only their bad items', function () {
+      const item = (name: string, query: unknown) => ({
+        name,
+        type: 'query',
+        namespace: 'shop.orders',
+        query,
+      });
+      const items = parseBundle(
+        JSON.stringify({
+          format: 'compass-saved-items',
+          version: 1,
+          items: [
+            item('canonical', { filter: { a: { $numberInt: '5' } }, skip: 2 }),
+            item('plain', { filter: { a: 5, b: 1_700_000_000_000 } }),
+            item('relaxed', {
+              filter: { at: { $date: '2026-01-02T03:04:05Z' } },
+            }),
+            item('operator', { filter: { a: { $regex: 'x', $ne: 'y' } } }),
+            { type: 'query' },
+          ],
+        })
+      );
+      expect(
+        items.map((entry) => (entry.type === 'query' ? entry.query : entry))
+      ).to.deep.equal([
+        { filter: { a: 5 }, skip: 2 },
+        { filter: { a: 5, b: 1_700_000_000_000 } },
+        { filter: { at: new Date('2026-01-02T03:04:05Z') } },
+        {
+          type: 'invalid',
+          name: 'operator',
+          namespace: 'shop.orders',
+          issue: 'Not a valid saved item',
+        },
+        {
+          type: 'invalid',
+          name: 'Item 5',
+          namespace: '',
+          issue: 'Not a valid saved item',
+        },
+      ]);
+      expect(
+        planImport(items, [], 'skip').map(({ name }) => name)
+      ).to.deep.equal(['canonical', 'plain', 'relaxed', null, null]);
+    });
+
+    it('checks stage-list syntax without evaluating or modifying the text', function () {
+      const source = queries[0];
+      const pipelineTexts = [
+        '// draft\n[// {$merge: "disabled"},\n{$match: {id: ObjectId("invalid-if-evaluated")}},\n]',
+        '[{$match: }]',
+        '[42]',
+        '[{},,{}]',
+        '[{}]; shellFunction()',
+        ' '.repeat(1024 * 1024 + 1),
+      ];
+      const items = parseBundle(
+        createBundle(
+          pipelineTexts.map((pipelineText, index) => ({
+            ...source,
+            name: `Pipeline ${index}`,
+            type: 'aggregation',
+            aggregation: {
+              id: `pipeline-${index}`,
+              name: `Pipeline ${index}`,
+              namespace: 'db.collection',
+              pipelineText,
+            },
+          }))
+        ).text
+      );
+      const preview = planImport(items, [], 'skip');
+      expect(preview[0].name).to.equal('Pipeline 0');
+      expect(preview[0].item).to.include({ pipelineText: pipelineTexts[0] });
+      for (const row of preview.slice(1)) {
+        expect(row).to.include({
+          name: null,
+          issue: 'Invalid pipeline syntax or stage list',
+        });
+      }
+    });
+
+    it('plans 500 repeated names with bounded suffixes and skips overlong names', function () {
+      const name = 'n'.repeat(200);
+      const [item] = parseBundle(createBundle([{ ...queries[0], name }]).text);
+      const rows = planImport(
+        Array.from({ length: 500 }, () => item),
+        [item],
+        'rename'
+      );
+      expect(new Set(rows.map((row) => row.name)).size).to.equal(500);
+      expect(rows[0].name).to.match(/ \(2\)$/);
+      expect(rows[499].name).to.match(/ \(501\)$/);
+      expect(
+        rows.every((row) => row.name !== null && row.name.length <= 200)
+      ).to.equal(true);
+      const [overlong] = parseBundle(
+        createBundle([{ ...queries[0], name }]).text.replace(name, name + 'n')
+      );
+      expect(planImport([overlong], [], 'skip')[0]).to.include({
+        name: null,
+        issue: 'Name is longer than 200 characters',
+      });
+    });
+
+    it('scopes conflicts and reserved names to the namespace and kind', function () {
+      const base = { name: 'recent', namespace: 'shop.orders' };
+      const orders: BundleItem = {
+        ...base,
+        type: 'query',
+        query: {},
+      };
+      const customers = { ...orders, namespace: 'shop.customers' };
+      const update: BundleItem = {
+        ...base,
+        type: 'updatemany',
+        query: { update: { $set: { reviewed: true } } },
+      };
+      const existing = [orders, { ...customers, name: 'recent (2)' }];
+
+      expect(
+        planImport([orders, customers, update], existing, 'skip').map(
+          (row) => row.name
+        )
+      ).to.deep.equal([null, 'recent', 'recent']);
+      expect(
+        planImport([orders, customers, update], existing, 'rename').map(
+          (row) => row.name
+        )
+      ).to.deep.equal(['recent (2)', 'recent', 'recent']);
+    });
+
+    it('exports a long value without a precision warning', async function () {
+      sandbox.stub(queryStorage, 'loadAll').resolves([
+        {
+          ...queries[0].query,
+          filter: { value: Long.fromString('9007199254740993') },
+        },
+      ]);
+      renderPlugin();
+      userEvent.click(await screen.findByRole('button', { name: 'Export' }));
+      const dialog = within(await screen.findByRole('dialog'));
+      expect(
+        dialog.queryByText('Contains a number that Compass cannot save exactly')
+      ).to.be.null;
+      expect(
+        dialog
+          .getByRole('checkbox', { name: queries[0].name })
+          .hasAttribute('disabled')
+      ).to.equal(false);
+    });
+
+    it('previews conflicts and write operations, then reports partial saves as copies', async function () {
+      const writeQuery = sandbox.stub(queryStorage, 'saveQuery').resolves();
+      const writePipeline = sandbox
+        .stub(pipelineStorage, 'create')
+        .resolves(false);
+      const source = queries[0];
+      const update = { $set: { reviewed: true, total: new Double(1) } };
+      sandbox
+        .stub(queryStorage, 'loadAll')
+        .resolves([{ ...source.query, update }]);
+      const { text } = createBundle([
+        {
+          ...source,
+          type: 'updatemany',
+          query: { ...source.query, update },
+        },
+        {
+          ...source,
+          type: 'updatemany',
+          query: { ...source.query, _ns: 'shop.customers', update },
+        },
+        {
+          ...source,
+          name: 'Output pipeline',
+          type: 'aggregation',
+          aggregation: {
+            id: 'source-id',
+            namespace: 'db.collection',
+            name: 'Output pipeline',
+            pipelineText: '[{ $out: "backup" }]',
+            autoPreview: true,
+          },
+        },
+        {
+          ...source,
+          name: 'Large number',
+          query: {
+            ...source.query,
+            filter: { value: Long.fromString('9007199254740993') },
+          },
+        },
+        {
+          ...source,
+          name: 'Broken pipeline',
+          type: 'aggregation',
+          aggregation: {
+            id: 'broken',
+            namespace: 'db.collection',
+            name: 'Broken pipeline',
+            pipelineText: '[1]',
+          },
+        },
+      ]);
+      const file = new File([text], 'saved-items.json', {
+        type: 'application/json',
+      });
+      sandbox.stub(file, 'slice').returns(
+        Object.assign(new Blob(), {
+          text: () => Promise.resolve(text),
+        })
+      );
+
+      renderPlugin();
+      const trigger = await screen.findByRole('button', { name: 'Import' });
+      const input = trigger.parentElement?.querySelector('input[type="file"]');
+      if (!input) {
+        throw new Error('Expected a file selector');
+      }
+      fireEvent.change(input, { target: { files: [file] } });
+      const preview = within(await screen.findByRole('dialog'));
+      const rows = within(preview.getByRole('list', { name: 'Saved items' }));
+      expect(rows.getByText('Skip, name exists')).to.exist;
+      expect(rows.getByText('shop.customers · Update (writes data when run)'))
+        .to.exist;
+      expect(preview.getByText(/Pipeline \(may write with/)).to.exist;
+      expect(preview.queryByText('Number types may change')).to.be.null;
+      expect(
+        preview.queryByText(
+          'Contains a number that Compass cannot save exactly'
+        )
+      ).to.be.null;
+      expect(preview.getByText('Invalid pipeline syntax or stage list')).to
+        .exist;
+      expect(writeQuery).not.to.have.been.called;
+      expect(writePipeline).not.to.have.been.called;
+
+      fireEvent.click(preview.getByRole('checkbox', { name: /Rename copies/ }));
+      expect(preview.getByText('New name: spaces in berlin (2)')).to.exist;
+      userEvent.click(preview.getByRole('button', { name: 'Import copies' }));
+
+      expect(await screen.findByText('3 saved, 1 skipped, 1 failed.')).to.exist;
+      expect(writeQuery).to.have.been.calledThrice;
+      expect(writeQuery.thirdCall.args[0].filter).to.deep.equal({
+        value: Long.fromString('9007199254740993'),
+      });
+      expect(writeQuery.firstCall.args).to.have.lengthOf(1);
+      expect(writeQuery.firstCall.args[0]._name).to.equal(
+        'spaces in berlin (2)'
+      );
+      expect(writeQuery.secondCall.args[0]).to.include({
+        _name: 'spaces in berlin',
+        _ns: 'shop.customers',
+      });
+      expect(writePipeline).to.have.been.calledOnce;
+      expect(writePipeline.firstCall.args[0]).to.include({
+        autoPreview: false,
+      });
+      expect(writePipeline.firstCall.args[0].id).not.to.equal('source-id');
+      expect(workspaces.openCollectionWorkspace).not.to.have.been.called;
+    });
+  });
+
   describe('copy to clipboard', function () {
     it('should copy query to the clipboard', async function () {
       sandbox.stub(queryStorage, 'loadAll').resolves([query, updatemany]);
@@ -223,6 +672,31 @@ describe('AggregationsAndQueriesAndUpdatemanyList', function () {
     "bar": -1
   }
 }`);
+    });
+
+    it('copies typed numbers plainly unless that would round them', async function () {
+      sandbox.stub(queryStorage, 'loadAll').resolves([
+        {
+          ...queries[0].query,
+          filter: {
+            total: new Int32(5),
+            double: new Double(5),
+            long: Long.fromNumber(5),
+            big: Long.fromString('9223372036854775807'),
+          },
+        },
+      ]);
+      renderPlugin();
+      await selectContextMenuItem(queries[0].query._id, 'copy');
+      const copied: unknown = JSON.parse(await navigator.clipboard.readText());
+      expect(copied)
+        .to.have.property('filter')
+        .that.deep.equals({
+          total: 5,
+          double: 5,
+          long: 5,
+          big: { $numberLong: '9223372036854775807' },
+        });
     });
 
     it('should copy aggregation to the clipboard', async function () {

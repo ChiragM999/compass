@@ -15,7 +15,6 @@ describe('<EditableDocument />', function () {
         <EditableDocument
           doc={new HadronDocument(doc)}
           removeDocument={sinon.spy()}
-          replaceDocument={sinon.spy()}
           updateDocument={sinon.spy()}
           copyToClipboard={sinon.spy()}
           openInsertDocumentDialog={sinon.spy()}

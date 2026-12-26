@@ -22,6 +22,7 @@ const commonMetadata = {
 };
 
 export const RecentQuerySchema = z.object({
+  _connectionId: z.string().optional(),
   ...queryProps,
   ...commonMetadata,
 });

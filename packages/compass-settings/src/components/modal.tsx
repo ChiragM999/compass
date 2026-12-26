@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useMemo } from 'react';
+import React, { useEffect, useRef, useMemo, useState } from 'react';
 import { connect } from 'react-redux';
 import type { UserConfigurablePreferences } from '@mongodb-js/compass-preferences-model';
 
@@ -8,10 +8,19 @@ import {
   css,
   spacing,
   focusRing,
+  Button,
+  Modal,
+  ModalBody,
+  ModalHeader,
 } from '@mongodb-js/compass-components';
 
 import type { SettingsTabId } from '../stores/settings';
-import { saveSettings, closeModal, selectTab } from '../stores/settings';
+import {
+  saveSettings,
+  closeModal,
+  selectTab,
+  validateDateShortcutDraft,
+} from '../stores/settings';
 import type { RootState } from '../stores';
 import GeneralSettings, { generalFields } from './settings/general';
 import { ProxySettings, proxyFields } from './settings/proxy-settings';
@@ -39,9 +48,11 @@ type SettingsModalProps = {
   selectedTab: SettingsTabId | undefined;
   onMount?: () => void;
   onClose: () => void;
-  onSave: () => void;
+  onSave: (deleteHistory?: boolean) => void;
+  isTurningOffQueryHistory?: boolean;
   onSelectTab: (tab: SettingsTabId) => void;
   hasChangedSettings: boolean;
+  hasInvalidDateShortcuts?: boolean;
   isSaving: boolean;
   userConfigurableSettings: Partial<{
     [key in keyof UserConfigurablePreferences]: unknown;
@@ -52,6 +63,12 @@ const containerStyles = css({
   display: 'flex',
   height: spacing[7] * 5,
   paddingTop: spacing[200],
+});
+
+const historyChoiceStyles = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  gap: spacing[200],
 });
 
 const sideNavStyles = css({
@@ -79,12 +96,28 @@ export const SettingsModal: React.FunctionComponent<SettingsModalProps> = ({
   onMount,
   onClose,
   onSave,
+  isTurningOffQueryHistory,
   onSelectTab,
   hasChangedSettings,
+  hasInvalidDateShortcuts,
   isSaving,
   userConfigurableSettings,
 }) => {
   const onMountRef = useRef(onMount);
+  const [confirmDisableHistory, setConfirmDisableHistory] = useState(false);
+
+  function onSubmit() {
+    if (isTurningOffQueryHistory) {
+      setConfirmDisableHistory(true);
+    } else {
+      onSave();
+    }
+  }
+
+  function saveWithHistoryChoice(deleteHistory: boolean) {
+    setConfirmDisableHistory(false);
+    onSave(deleteHistory);
+  }
 
   useEffect(() => {
     onMountRef.current?.();
@@ -162,42 +195,71 @@ export const SettingsModal: React.FunctionComponent<SettingsModalProps> = ({
     settings.find((x) => x.tabId === selectedTab)?.component ?? null;
 
   return (
-    <FormModal
-      size="large"
-      title="Settings"
-      open={isOpen}
-      submitButtonText="Save"
-      onSubmit={onSave}
-      submitDisabled={!hasChangedSettings || isSaving}
-      submitButtonLeftGlyph={
-        isSaving ? <SpinLoader title="Saving settings" /> : undefined
-      }
-      onCancel={onClose}
-      data-testid="settings-modal"
-      minBodyHeight={spacing[1600] * 2}
-    >
-      <div className={containerStyles}>
-        <div className={sideNavStyles}>
-          <Sidebar
-            activeItem={selectedTab}
-            onSelectItem={onSelectTab}
-            items={settings.map((x) => [x.tabId, x.name])}
-          />
-        </div>
-        <div
-          className={tabContentStyles}
-          data-testid="settings-modal-content"
-          role="tabpanel"
-          tabIndex={0}
-          id={`${selectedTab}-section`}
-          aria-labelledby={`${selectedTab}-tab`}
-        >
-          <div className={contentStyles}>
-            {SettingComponent && <SettingComponent />}
+    <>
+      <FormModal
+        size="large"
+        title="Settings"
+        open={isOpen}
+        submitButtonText="Save"
+        onSubmit={onSubmit}
+        submitDisabled={
+          !hasChangedSettings || isSaving || hasInvalidDateShortcuts
+        }
+        submitButtonLeftGlyph={
+          isSaving ? <SpinLoader title="Saving settings" /> : undefined
+        }
+        onCancel={onClose}
+        data-testid="settings-modal"
+        minBodyHeight={spacing[1600] * 2}
+      >
+        <div className={containerStyles}>
+          <div className={sideNavStyles}>
+            <Sidebar
+              activeItem={selectedTab}
+              onSelectItem={onSelectTab}
+              items={settings.map((x) => [x.tabId, x.name])}
+            />
+          </div>
+          <div
+            className={tabContentStyles}
+            data-testid="settings-modal-content"
+            role="tabpanel"
+            tabIndex={0}
+            id={`${selectedTab}-section`}
+            aria-labelledby={`${selectedTab}-tab`}
+          >
+            <div className={contentStyles}>
+              {SettingComponent && <SettingComponent />}
+            </div>
           </div>
         </div>
-      </div>
-    </FormModal>
+      </FormModal>
+      {isOpen && confirmDisableHistory && (
+        <Modal open setOpen={() => setConfirmDisableHistory(false)}>
+          <ModalHeader title="Turn off query history?" />
+          <ModalBody>
+            <p>
+              Choose whether to keep or delete automatic query history and
+              recents on this device. Favorites stay.
+            </p>
+            <div className={historyChoiceStyles}>
+              <Button onClick={() => setConfirmDisableHistory(false)}>
+                Cancel
+              </Button>
+              <Button onClick={() => saveWithHistoryChoice(false)}>
+                Keep history
+              </Button>
+              <Button
+                variant="danger"
+                onClick={() => saveWithHistoryChoice(true)}
+              >
+                Delete history
+              </Button>
+            </div>
+          </ModalBody>
+        </Modal>
+      )}
+    </>
   );
 };
 
@@ -206,7 +268,16 @@ export default connect(
     return {
       isOpen:
         state.settings.isModalOpen && state.settings.loadingState === 'ready',
-      hasChangedSettings: state.settings.updatedFields.length > 0,
+      hasChangedSettings:
+        state.settings.updatedFields.length > 0 ||
+        !!state.settings.dateShortcutDraft,
+      hasInvalidDateShortcuts:
+        !!state.settings.dateShortcutDraft &&
+        !validateDateShortcutDraft(state.settings.dateShortcutDraft),
+      isTurningOffQueryHistory:
+        state.settings.updatedFields.some(
+          (field) => field === 'enableQueryHistory'
+        ) && state.settings.settings.enableQueryHistory === false,
       isSaving: state.settings.isSaving,
       selectedTab: state.settings.tab,
       userConfigurableSettings: state.settings.settings,

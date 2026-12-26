@@ -6,7 +6,7 @@ import {
   reverseCSharpUUIDBytes,
   isBsonValue,
 } from '@mongodb-js/hadron-type-checker';
-import { Binary } from 'bson';
+import { Binary, ObjectId } from 'bson';
 import type { DBRef } from 'bson';
 import { spacing } from '@leafygreen-ui/tokens';
 import { css, cx } from '@leafygreen-ui/emotion';
@@ -17,7 +17,11 @@ import {
   wrapValueWithBsonLabel,
 } from './document-list/bson-utils';
 import { useBSONDisplayOptions } from './document-list/bson-display-options-context';
-import { DateWithTimezoneHint } from './document-list/date-with-timezone-hint';
+import { numberDateTitle } from './document-list/number-date';
+import {
+  DateWithTimezoneHint,
+  formatDateWithTimezone,
+} from './document-list/date-with-timezone-hint';
 
 type ValueTypeMap = TypeCastMap & { DBRef: DBRef };
 
@@ -205,8 +209,16 @@ const ObjectIdValue: React.FunctionComponent<PropsByValueType<'ObjectId'>> = ({
     return String(value);
   }, [value]);
 
+  const { timezone } = useBSONDisplayOptions();
   return (
-    <BSONValueContainer type="ObjectId" title={stringifiedValue}>
+    <BSONValueContainer
+      type="ObjectId"
+      title={stringifiedValue}
+      onMouseEnter={(event) => {
+        event.currentTarget.title = `${stringifiedValue}
+Created ${formatDateWithTimezone(value.getTimestamp(), timezone)}`;
+      }}
+    >
       {wrapValueWithBsonLabel('ObjectId', stringifiedValue)}
     </BSONValueContainer>
   );
@@ -489,17 +501,24 @@ const DateValue: React.FunctionComponent<PropsByValueType<'Date'>> = ({
   );
 };
 
-const NumberValue: React.FunctionComponent<
-  PropsByValueType<'Int32' | 'Double' | 'Int64' | 'Decimal128'> & {
-    type: 'Int32' | 'Double' | 'Int64' | 'Decimal128';
-  }
-> = ({ type, value }) => {
+const NumberValue: React.FunctionComponent<{
+  value: ValueTypeMap['Int32' | 'Double' | 'Int64' | 'Decimal128'];
+  type: 'Int32' | 'Double' | 'Int64' | 'Decimal128';
+}> = ({ type, value }) => {
   const stringifiedValue = useMemo(() => {
     return wrapValueWithBsonLabel(type, String(value));
   }, [value, type]);
 
+  const { timezone } = useBSONDisplayOptions();
   return (
-    <BSONValueContainer type={type} title={stringifiedValue}>
+    <BSONValueContainer
+      type={type}
+      title={stringifiedValue}
+      onMouseEnter={(event) => {
+        const title = numberDateTitle(type, value, timezone);
+        if (title) event.currentTarget.title = title;
+      }}
+    >
       {stringifiedValue}
     </BSONValueContainer>
   );
@@ -772,6 +791,9 @@ export function renderBSONCellValue<T extends ValueTypes>(
   type: T,
   value: ValueTypeMap[T]
 ) {
+  if (type === 'ObjectId' && value instanceof ObjectId) {
+    return <ObjectIdValue value={value} />;
+  }
   const text = formatBSONCellText(type, value);
   if (!text) return <BSONValue type={type} value={value} />;
   return (

@@ -7,7 +7,8 @@ import {
 } from '@mongodb-js/testing-library-compass';
 import { Provider } from 'react-redux';
 import type { AllPreferences } from '@mongodb-js/compass-preferences-model';
-import { activatePlugin } from '../stores';
+import { createStore } from 'redux';
+import { reducer } from '../stores/explain-plan-modal-store';
 import type { ExplainPlanModalProps } from './explain-plan-modal';
 import { ExplainPlanModal } from './explain-plan-modal';
 
@@ -21,15 +22,7 @@ function render(
     preferences: {},
   }
 ) {
-  const { store } = activatePlugin(
-    { namespace: 'test.test', isDataLake: false },
-    {
-      dataService: {},
-      localAppRegistry: {},
-    } as any,
-    { on() {}, cleanup() {} } as any
-  );
-
+  const store = createStore(reducer);
   return _render(
     <Provider store={store}>
       <ExplainPlanModal

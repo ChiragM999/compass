@@ -7,6 +7,8 @@ import { preferencesLocator } from '@mongodb-js/compass-preferences-model/provid
 import SettingsPlugin from './components/index';
 import { onActivated } from './stores';
 
+export { FieldValueConnectionsProvider } from './components/settings/field-values';
+
 export type { SettingsTabId } from './stores/settings';
 
 export const CompassSettingsPlugin = registerCompassPlugin(

@@ -14,7 +14,6 @@ const documentElementsContainerStyles = css({
 export type EditableDocumentProps = {
   doc: Document;
   removeDocument?: CrudActions['removeDocument'];
-  replaceDocument?: CrudActions['replaceDocument'];
   updateDocument?: CrudActions['updateDocument'];
   openInsertDocumentDialog?: CrudActions['openInsertDocumentDialog'];
   copyToClipboard?: CrudActions['copyToClipboard'];
@@ -285,6 +284,7 @@ class EditableDocument extends React.Component<
         value={this.props.doc}
         editable={editable}
         editing={editable && this.state.editing}
+        showAll={this.state.editing || !editable}
         onEditStart={this.handleStartEditing.bind(this)}
         onUpdateQuery={this.props.onUpdateQuery}
         query={this.props.query}
@@ -307,7 +307,7 @@ class EditableDocument extends React.Component<
         deleting={this.state.deleting}
         onUpdate={(force) => {
           if (force) {
-            void this.props.replaceDocument?.(this.props.doc);
+            void this.props.updateDocument?.(this.props.doc, true);
           } else {
             void this.props.updateDocument?.(this.props.doc);
           }

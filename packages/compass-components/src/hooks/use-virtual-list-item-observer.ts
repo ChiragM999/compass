@@ -1,13 +1,21 @@
 import { isEqual } from 'lodash';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { type VariableSizeList } from 'react-window';
 import type { VirtualListProps } from '../components/virtual-list';
 
 export type VirtualListItemObserverParams<T> = Pick<
   VirtualListProps<T>,
-  'items' | 'rowGap' | 'estimateItemInitialHeight'
+  'items' | 'rowGap' | 'estimateItemInitialHeight' | 'estimateRevision'
 > & {
   listRef: React.RefObject<VariableSizeList>;
+  visibleStart?: React.RefObject<number>;
 };
 
 export type ListItemObserver = {
@@ -20,6 +28,8 @@ export const useVirtualListItemObserver = <T>({
   items,
   rowGap,
   estimateItemInitialHeight,
+  estimateRevision,
+  visibleStart,
 }: VirtualListItemObserverParams<T>): {
   observer: ListItemObserver;
   estimatedItemSize: number;
@@ -31,10 +41,13 @@ export const useVirtualListItemObserver = <T>({
   const itemsHeightsRef = useRef(itemsHeights);
   itemsHeightsRef.current = itemsHeights;
 
-  // A WeakMap of observed elements to their index in the virtual list so that
-  // when the observed element changes, we can update the respective index with
-  // the modified height.
-  const observedElements = useRef(new WeakMap<HTMLDivElement, number>());
+  // Observed elements and their index in the virtual list so that when the
+  // observed element changes, we can update the respective index with the
+  // modified height.
+  const observedElements = useRef(new Map<HTMLDivElement, number>());
+  // The observer can report several times before the frame that applies the
+  // heights, and it reports a height only once.
+  const reportedHeights = useRef(new Map<HTMLDivElement, number>());
 
   // It will happen from time to time that the observed element will change its
   // height while the resize notification is being delivered. This results in
@@ -44,26 +57,39 @@ export const useVirtualListItemObserver = <T>({
   // notification to get delivered.
   const oldRaf = useRef<number | undefined>();
 
+  const previousRevision = useRef(estimateRevision);
+  const pendingAnchor = useRef<number>();
+  useLayoutEffect(() => {
+    if (pendingAnchor.current !== undefined && itemsHeights.length) {
+      listRef.current?.scrollToItem(
+        Math.min(pendingAnchor.current, itemsHeights.length - 1),
+        'start'
+      );
+      pendingAnchor.current = undefined;
+    }
+  }, [itemsHeights, listRef]);
+
   const resizeObserver = useMemo(() => {
     return new ResizeObserver((entries) => {
-      if (oldRaf.current) {
-        cancelAnimationFrame(oldRaf.current);
-        oldRaf.current = undefined;
+      for (const { target, contentRect } of entries) {
+        if (target instanceof HTMLDivElement) {
+          reportedHeights.current.set(target, contentRect.height);
+        }
       }
+      if (oldRaf.current !== undefined) return;
 
       oldRaf.current = requestAnimationFrame(() => {
         // We use a number list but as a sparse list so that only the indexes
         // for which the heights actually changed gets applied on top of old
         // recorded heights.
         const sparseModifiedIndexes: number[] = [];
-        for (const { target, contentRect } of entries) {
-          if (target instanceof HTMLDivElement) {
-            const targetIndex = observedElements.current.get(target);
-            if (targetIndex !== undefined) {
-              sparseModifiedIndexes[targetIndex] = contentRect.height;
-            }
+        for (const [target, height] of reportedHeights.current) {
+          const targetIndex = observedElements.current.get(target);
+          if (targetIndex !== undefined) {
+            sparseModifiedIndexes[targetIndex] = height;
           }
         }
+        reportedHeights.current.clear();
 
         // Instead of using the setState with a callback to update itemHeights
         // state we rely on a ref to retrieve the current value of the
@@ -98,6 +124,31 @@ export const useVirtualListItemObserver = <T>({
     });
   }, []);
 
+  useLayoutEffect(() => {
+    if (previousRevision.current === estimateRevision) return;
+    previousRevision.current = estimateRevision;
+    if (oldRaf.current !== undefined) {
+      cancelAnimationFrame(oldRaf.current);
+      oldRaf.current = undefined;
+    }
+    pendingAnchor.current = visibleStart?.current ?? 0;
+    listRef.current?.resetAfterIndex(0, false);
+    setItemsHeights(items.map(estimateItemInitialHeight));
+    // Rows that keep their height would not be reported again.
+    reportedHeights.current.clear();
+    for (const element of observedElements.current.keys()) {
+      resizeObserver.unobserve(element);
+      resizeObserver.observe(element);
+    }
+  }, [
+    estimateRevision,
+    visibleStart,
+    items,
+    listRef,
+    estimateItemInitialHeight,
+    resizeObserver,
+  ]);
+
   const getItemSize = useCallback(
     (idx: number) => {
       // It can happen that there are new items added to the list (when docs per
@@ -128,6 +179,7 @@ export const useVirtualListItemObserver = <T>({
       },
       unobserve(element: HTMLDivElement) {
         observedElements.current.delete(element);
+        reportedHeights.current.delete(element);
         resizeObserver.unobserve(element);
       },
     }),

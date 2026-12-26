@@ -1,8 +1,15 @@
 import { EventEmitter } from 'node:events';
+import React from 'react';
 import { expect } from 'chai';
 import { TestMongoDBInstanceManager } from '@mongodb-js/compass-app-stores/provider';
 import type { Workspace, WorkspaceTab } from '@mongodb-js/workspace-info';
-import { createPluginTestHelpers } from '@mongodb-js/testing-library-compass';
+import {
+  createPluginTestHelpers,
+  render,
+  screen,
+  userEvent,
+} from '@mongodb-js/testing-library-compass';
+import { ConfirmationModalArea } from '@mongodb-js/compass-components';
 import WorkspacesPlugin from '../index';
 import type { activateWorkspacePlugin } from '../index';
 import type { ConnectionInfo } from '../../../connection-info/dist';
@@ -586,6 +593,26 @@ describe('tabs behavior', function () {
       expect(state2)
         .to.have.property('activeTabId')
         .not.eq(currentActiveTab?.id);
+    });
+
+    it('says what is lost with a data modeling tab', async function () {
+      const store = configureStore();
+      store.dispatch(openWorkspace({ type: 'Data Modeling' }));
+      const [tab] = store.getState().tabs;
+      const cleanup = setTabDestroyHandler('close', tab.id, () => false);
+      render(React.createElement(ConfirmationModalArea));
+      try {
+        const closing = store.dispatch(closeTab(0));
+        const dialog = await screen.findByTestId('confirm-tab-close');
+        expect(dialog).to.contain.text(
+          'A running analysis will stop and unsaved diagram changes will be lost.'
+        );
+        userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+        await closing;
+        expect(store.getState().tabs).to.deep.equal([tab]);
+      } finally {
+        cleanup();
+      }
     });
   });
 

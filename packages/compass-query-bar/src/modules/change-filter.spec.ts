@@ -2,6 +2,41 @@ import { expect } from 'chai';
 import { changeFilter } from './change-filter';
 
 describe('changeFilter', function () {
+  describe('addFieldCondition', function () {
+    it('keeps equality, existing conjunctions, and repeated operators', function () {
+      const input = { score: 5, $and: [{ score: { $ne: 2 } }], active: true };
+      const filtered = changeFilter('addFieldCondition', input, {
+        field: 'score',
+        operator: '$ne',
+        value: 4,
+      });
+      expect(filtered).to.deep.equal({
+        score: 5,
+        active: true,
+        $and: [{ score: { $ne: 2 } }, { score: { $ne: 4 } }],
+      });
+      expect(input.$and).to.have.length(1);
+    });
+
+    it('keeps a range when adding and removing an equality afterward', function () {
+      const range = changeFilter(
+        'addFieldCondition',
+        {},
+        {
+          field: 'score',
+          operator: '$gt',
+          value: 2,
+        }
+      );
+      const args = { field: 'score', value: 5 };
+      const both = changeFilter('toggleDistinctValue', range, args);
+      expect(both).to.deep.equal({ score: { $gt: 2, $in: [5] } });
+      expect(changeFilter('toggleDistinctValue', both, args)).to.deep.equal({
+        score: { $gt: 2 },
+      });
+    });
+  });
+
   describe('mergeGeoQuery', function () {
     it('only sets the filter', function () {
       const filter = { a: { $exists: true } };

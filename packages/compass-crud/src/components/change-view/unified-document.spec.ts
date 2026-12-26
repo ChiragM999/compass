@@ -9,6 +9,7 @@ import { fixtureGroups } from '../../../test/before-after-fixtures';
 import type {
   ObjectPath,
   ObjectBranch,
+  ItemBranch,
   ArrayBranch,
   Branch,
   UnifiedBranch,
@@ -88,6 +89,27 @@ function checkAllPaths(obj: UnifiedBranch, before: Document, after: Document) {
 }
 
 describe('unifyDocuments', function () {
+  it('preserves the saved array order and paths after a removal and insertion', function () {
+    const branch = unifyDocuments({ items: [1, 2] }, { items: [2, 3] })
+      .properties[0];
+    if (!('items' in branch) || !Array.isArray(branch.items)) {
+      throw new Error('Expected an array branch');
+    }
+    expect(
+      branch.items.map(
+        (item: ItemBranch) => item.left?.value ?? item.right?.value
+      )
+    ).to.deep.equal([1, 2, 3]);
+    expect(
+      branch.items.flatMap((item: ItemBranch) =>
+        item.right ? [item.right.path] : []
+      )
+    ).to.deep.equal([
+      ['items', 0],
+      ['items', 1],
+    ]);
+  });
+
   it('merges before and after documents into one structure', function () {
     const before = {
       a: new ObjectId('642d766b7300158b1f22e972'),

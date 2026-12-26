@@ -14,6 +14,7 @@ import {
   defaultCardHeight,
   defaultCardWidth,
   highlightFieldHeight,
+  highlightsSeparatorHeight,
   ExplainTreeStage,
   shardCardHeight,
 } from './explain-tree-stage';
@@ -34,8 +35,10 @@ const TREE_HORIZONTAL_SPACING = spacing[1600];
 const getNodeSize = (node: ExplainTreeNodeData): [number, number] => {
   // Note: these values must match the actual styles of the explain stage card:
 
-  const highlightsHeight =
-    Object.keys(node.highlights).length * highlightFieldHeight;
+  const highlightsCount = Object.keys(node.highlights).length;
+  const highlightsHeight = highlightsCount
+    ? highlightsSeparatorHeight + highlightsCount * highlightFieldHeight
+    : 0;
 
   const notShardHeight = defaultCardHeight + highlightsHeight;
   const height = node.isShard

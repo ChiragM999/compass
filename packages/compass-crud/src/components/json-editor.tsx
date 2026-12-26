@@ -6,6 +6,8 @@ import React, {
   useMemo,
 } from 'react';
 import {
+  Banner,
+  BannerVariant,
   css,
   cx,
   DocumentList,
@@ -28,9 +30,10 @@ import {
 import type { EditorRef, Action, JSONFold } from '@mongodb-js/compass-editor';
 import { usePreference } from '@mongodb-js/compass-preferences-model/provider';
 import { useTelemetry } from '@mongodb-js/compass-telemetry/provider';
-import type { CrudActions } from '../stores/crud-store';
+import { parseInsertEJSON, type CrudActions } from '../stores/crud-store';
 import { useDocumentAutocompleter } from '../hooks/use-document-autocompleter';
 import { getSafeIntegerViolationMessage } from '../utils';
+import { getJSONDocumentEditRestriction } from '../utils/ejson-conversion';
 
 const editorStyles = css({
   minHeight: spacing[800] + spacing[400],
@@ -121,7 +124,13 @@ function replaceJSONEditorDocument(
         ),
       ])
     );
-    void replaceDocument?.(doc, { replacement, force });
+    void replaceDocument?.(doc, {
+      replacement,
+      force: force && doc.updateBlockedReason === 'guard-unavailable',
+      ...(force && doc.updateBlockedReason === 'conflict'
+        ? { review: true }
+        : {}),
+    });
   } catch (error) {
     setDocValidationError(
       error instanceof Error ? error : new Error(String(error))
@@ -151,7 +160,15 @@ const JSONEditor: React.FunctionComponent<JSONEditorProps> = ({
   );
   const [writePending, setWritePending] = useState(doc.writePending);
   const [deleting, setDeleting] = useState<boolean>(doc.markedForDeletion);
-  const [initialValue, setInitialValue] = useState(() => doc.toEJSON());
+  const editRestriction = getJSONDocumentEditRestriction(doc);
+  const readJSON = useCallback(
+    () =>
+      editRestriction
+        ? EJSON.stringify(doc.doc, null, 2, { relaxed: false })
+        : doc.toEJSON(),
+    [doc, editRestriction]
+  );
+  const [initialValue, setInitialValue] = useState(readJSON);
   const [editBaseline, setEditBaseline] = useState(() =>
     doc.isJSONEditing ? editableJSON(doc) : initialValue
   );
@@ -200,13 +217,13 @@ const JSONEditor: React.FunctionComponent<JSONEditorProps> = ({
     } else if (deleting) {
       doc.finishDeletion();
     }
-    setValue(doc.toEJSON());
+    setValue(readJSON());
     setDocValidationError(null);
-  }, [doc, editing, deleting]);
+  }, [doc, editing, deleting, readJSON]);
 
   const onEdit = useCallback(() => {
-    doc.startJSONEditing();
-  }, [doc]);
+    if (!editRestriction) doc.startJSONEditing();
+  }, [doc, editRestriction]);
 
   const onEditingStarted = useCallback(() => {
     setEditing(doc.isJSONEditing);
@@ -236,7 +253,7 @@ const JSONEditor: React.FunctionComponent<JSONEditorProps> = ({
     setEditing(false);
     setFieldsEditing(false);
     // The first text can include List or Table edits that were cancelled since
-    const text = doc.toEJSON();
+    const text = readJSON();
     setValue(text);
     if (text === initialValue) return;
     setInitialValue(text);
@@ -245,7 +262,7 @@ const JSONEditor: React.FunctionComponent<JSONEditorProps> = ({
         ? []
         : generatedJSONFolds(text)
     );
-  }, [doc, initialValue]);
+  }, [doc, initialValue, readJSON]);
 
   const onMarkForDeletion = useCallback(() => {
     doc.markForDeletion();
@@ -284,13 +301,14 @@ const JSONEditor: React.FunctionComponent<JSONEditorProps> = ({
     }
 
     const all: (ViewAction | false)[] = [
-      isEditable && {
-        icon: 'Edit',
-        label: 'Edit',
-        action() {
-          onEdit();
+      isEditable &&
+        !editRestriction && {
+          icon: 'Edit',
+          label: 'Edit',
+          action() {
+            onEdit();
+          },
         },
-      },
       {
         icon: 'Copy',
         label: 'Copy',
@@ -313,7 +331,15 @@ const JSONEditor: React.FunctionComponent<JSONEditorProps> = ({
       },
     ];
     return all.filter((action) => action !== false);
-  }, [editing, onEdit, onMarkForDeletion, handleClone, handleCopy, isEditable]);
+  }, [
+    editing,
+    onEdit,
+    onMarkForDeletion,
+    handleClone,
+    handleCopy,
+    isEditable,
+    editRestriction,
+  ]);
 
   useEffect(() => {
     const writeEvents = [
@@ -418,6 +444,9 @@ const JSONEditor: React.FunctionComponent<JSONEditorProps> = ({
 
   return (
     <div data-testid="editable-json">
+      {editable && editRestriction && (
+        <Banner variant={BannerVariant.Warning}>{editRestriction}</Banner>
+      )}
       {isShort && isUnchanged && !editing ? (
         <JSONView
           text={initialValue}
@@ -444,7 +473,9 @@ const JSONEditor: React.FunctionComponent<JSONEditorProps> = ({
           formattable={false}
           customActions={actions}
           minLines={3}
-          readOnly={writesBlocked || !editing || writePending}
+          readOnly={
+            writesBlocked || !editing || writePending || !!editRestriction
+          }
           showLineNumbers={editing}
           className={cx(editorStyles, darkMode && editorDarkModeStyles)}
           actionsClassName={actionsGroupStyles}
@@ -504,7 +535,7 @@ function isPlainDocument(value: unknown): value is Record<string, unknown> {
 }
 
 function parseReplacement(text: string): Record<string, unknown> {
-  const value: unknown = EJSON.parse(text, { relaxed: false });
+  const value = parseInsertEJSON(text);
   if (!isPlainDocument(value)) {
     throw new Error('The provided definition is not a valid document.');
   }

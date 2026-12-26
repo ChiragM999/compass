@@ -510,6 +510,21 @@ describe('stageEditor', function () {
     });
   });
 
+  it('marks ObjectId dates as an error while the pipeline has an output stage', async function () {
+    const store = createStore({});
+    const error = () => store.getState().stages[0].syntaxError?.message;
+    const message = "Dates in ObjectId() can't be used with $out or $merge";
+
+    await store.dispatch(changeStageValue(0, `{_id: ObjectId('2025-12-01')}`));
+    expect(error()).to.equal(message);
+    store.dispatch(changeStageDisabled(2, true));
+    expect(error()).to.be.undefined;
+    store.dispatch(changeStageDisabled(2, false));
+    expect(error()).to.equal(message);
+    store.dispatch(removeStage(2));
+    expect(error()).to.be.undefined;
+  });
+
   describe('changeStageCollapsed', function () {
     it('should update stage collapsed state', function () {
       expect(store.getState().stages[0]).to.have.property('collapsed', false);

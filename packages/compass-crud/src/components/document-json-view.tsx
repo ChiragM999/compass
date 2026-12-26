@@ -9,6 +9,7 @@ import {
 
 import type Document from '@mongodb-js/hadron-document';
 import type { JSONEditorProps } from './json-editor';
+import { documentCardStyles } from './document-card-styles';
 import ScrolledJSONEditor from './scrolled-json-editor';
 import { estimateDocumentHeight } from './estimate-document-height';
 
@@ -62,7 +63,7 @@ class DocumentJsonView extends React.Component<DocumentJsonViewProps> {
     return this.props.docs.map((doc, i) => {
       return (
         <li className={listItemStyles} data-testid="document-json-item" key={i}>
-          <KeylineCard className={keylineCardCSS}>
+          <KeylineCard className={cx(documentCardStyles, keylineCardCSS)}>
             <RenderInView
               key={doc.uuid}
               estimatedHeight={estimateDocumentHeight(doc.elements.size)}

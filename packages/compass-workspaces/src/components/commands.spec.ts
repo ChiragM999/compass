@@ -2,8 +2,11 @@ import type { ContextType } from 'react';
 import { createElement } from 'react';
 import { Provider } from 'react-redux';
 import { expect } from 'chai';
+import { spy, stub, useFakeTimers } from 'sinon';
+import { WorkspaceTabs } from '@mongodb-js/compass-components';
 import { TestMongoDBInstanceManager } from '@mongodb-js/compass-app-stores/provider';
 import {
+  act,
   fireEvent,
   render,
   renderHookWithConnections,
@@ -21,14 +24,15 @@ import {
   selectTab,
   type WorkspacesState,
 } from '../stores/workspaces';
+import { WorkspacesStoreContext } from '../stores/context';
 import {
   getCollectionCommands,
   getViewKey,
   type DocumentCommands,
 } from './collection-commands';
 import GoToLauncher from './go-to-launcher';
-import { WorkspaceTabContent } from './split-view';
-import { WorkspacesStoreContext } from '../stores/context';
+import { getDisconnectTarget, TOGGLE_SIDEBAR_EVENT } from './commands';
+import { SplitHotkeys, WorkspaceTabContent } from './split-view';
 import { indexCommands, matchDestinations } from './go-to-index';
 
 type WorkspaceContext = ContextType<typeof WorkspacesStoreContext>;
@@ -46,9 +50,15 @@ describe('Collection commands', function () {
   }
 
   function setup() {
-    const Plugin = WorkspacesPlugin.withMockServices({
-      instancesManager: new TestMongoDBInstanceManager(),
-    });
+    const instancesManager = new TestMongoDBInstanceManager();
+    const instance = instancesManager.getMongoDBInstanceForConnection();
+    stub(instancesManager, 'listMongoDBInstances').returns(
+      new Map([
+        ['lab', instance],
+        ['other', instance],
+      ])
+    );
+    const Plugin = WorkspacesPlugin.withMockServices({ instancesManager });
     const { result } = renderHookWithConnections(() =>
       Plugin.useActivate({ onActiveWorkspaceTabChange: () => undefined })
     );
@@ -343,10 +353,242 @@ describe('Collection commands', function () {
       { type: 'My Queries' },
     ] satisfies Parameters<typeof openWorkspace>[0][]) {
       store.dispatch(openWorkspace(tab, { newTab: true }));
-      expect(press(document.body, 'KeyK', mod)).to.equal(true);
+      expect(press(document.body, 'KeyK', mod)).to.equal(false);
+      press(document.body, 'Escape', { key: 'Escape' });
       expect(press(document.body, 'F5')).to.equal(true);
     }
     expect(calls).to.be.empty;
+  });
+
+  it('runs the leader while the modifier stays held and swallows the next key alone', function () {
+    const { store, open } = setup();
+    open('test.a');
+    const toggleSidebar = spy();
+    window.addEventListener(TOGGLE_SIDEBAR_EVENT, toggleSidebar);
+    try {
+      render(
+        createElement(StoreProvider, {
+          context: WorkspacesStoreContext,
+          store,
+          children: [
+            createElement(GoToLauncher, { key: 'launcher' }),
+            createElement('input', { key: 'editor', 'aria-label': 'Editor' }),
+          ],
+        })
+      );
+      const editor = screen.getByRole('textbox', { name: 'Editor' });
+      press(editor, 'KeyK', mod);
+      expect(press(editor, 'KeyB', mod)).to.equal(false);
+      expect(getActiveTab(store.getState())).to.include({ subTab: 'Schema' });
+      expect(toggleSidebar.called).to.equal(false);
+      press(editor, 'KeyK', mod);
+      expect(press(editor, 'KeyY', mod)).to.equal(false);
+      expect(press(editor, 'KeyB')).to.equal(true);
+      press(editor, 'KeyK', mod);
+      expect(press(editor, 'Escape', { key: 'Escape' })).to.equal(false);
+      expect(press(editor, 'KeyB')).to.equal(true);
+      press(editor, 'KeyK', mod);
+      expect(press(editor, 'KeyB', { isComposing: true })).to.equal(true);
+      expect(press(editor, 'KeyB')).to.equal(true);
+      press(editor, 'KeyK', mod);
+      expect(
+        press(editor, 'KeyQ', {
+          ctrlKey: true,
+          altKey: true,
+          modifierAltGraph: true,
+        })
+      ).to.equal(true);
+      expect(press(editor, 'KeyB')).to.equal(true);
+    } finally {
+      window.removeEventListener(TOGGLE_SIDEBAR_EVENT, toggleSidebar);
+    }
+  });
+
+  it('shows the available leader keys without moving focus or timing out', function () {
+    const { store, open } = setup();
+    open('test.a');
+    render(
+      createElement(StoreProvider, {
+        context: WorkspacesStoreContext,
+        store,
+        children: [
+          createElement(GoToLauncher, { key: 'launcher' }),
+          createElement('input', { key: 'editor', 'aria-label': 'Editor' }),
+        ],
+      })
+    );
+    const editor = screen.getByRole('textbox', { name: 'Editor' });
+    if (!(editor instanceof HTMLElement)) throw Error('Missing editor');
+    editor.focus();
+    const clock = useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      press(editor, 'KeyK', mod);
+      expect(screen.queryByText('Show Schema')).to.equal(null);
+      act(() => {
+        clock.tick(400);
+      });
+      expect(screen.getByText('Show Schema')).to.exist;
+      expect(document.activeElement).to.equal(editor);
+      act(() => {
+        clock.tick(2200);
+      });
+      press(editor, 'KeyB', mod);
+      expect(getActiveTab(store.getState())).to.include({ subTab: 'Schema' });
+      expect(screen.queryByText('Show Schema')).to.equal(null);
+    } finally {
+      clock.restore();
+    }
+  });
+
+  it('closes other tabs with the leader without closing the active tab', function () {
+    const { store } = setup();
+    store.dispatch(openWorkspace({ type: 'My Queries' }, { newTab: true }));
+    store.dispatch(openWorkspace({ type: 'Data Modeling' }, { newTab: true }));
+    const activeId = getActiveTab(store.getState())?.id;
+    const onCloseTab = spy();
+    const noop = () => undefined;
+    render(
+      createElement(StoreProvider, {
+        context: WorkspacesStoreContext,
+        store,
+        children: [
+          createElement(WorkspaceTabs, {
+            key: 'tabs',
+            'aria-label': 'Workspace tabs',
+            tabs: [],
+            selectedTabIndex: -1,
+            onCloseTab,
+            onCreateNewTab: noop,
+            onSelectTab: noop,
+            onSelectNextTab: noop,
+            onSelectPrevTab: noop,
+            onDuplicateTab: noop,
+            onCloseAllOtherTabs: noop,
+            onMoveTab: noop,
+          }),
+          createElement(GoToLauncher, { key: 'launcher' }),
+        ],
+      })
+    );
+    press(document.body, 'KeyK', mod);
+    press(document.body, 'KeyW', mod);
+    press(document.body, 'KeyW', { ...mod, repeat: true });
+    expect(onCloseTab.called).to.equal(false);
+    expect(store.getState().tabs.map(({ id }) => id)).to.deep.equal([activeId]);
+    press(document.body, 'KeyW', mod);
+    expect(onCloseTab.calledOnce).to.equal(true);
+    expect(press(document.body, 'KeyW', { ...mod, shiftKey: true })).to.equal(
+      true
+    );
+    expect(
+      press(document.body, 'KeyW', { ...mod, shiftKey: true, repeat: true })
+    ).to.equal(false);
+    expect(onCloseTab.calledOnce).to.equal(true);
+  });
+
+  it('targets the focused connection, falls back to the active tab, and handles no target', function () {
+    const { store, open } = setup();
+    render(
+      createElement('div', {
+        tabIndex: 0,
+        role: 'treeitem',
+        children: createElement('div', { 'data-connection-id': 'other' }),
+      })
+    );
+    expect(getDisconnectTarget(store)).to.equal(undefined);
+    open('test.a');
+    expect(getDisconnectTarget(store)).to.equal('lab');
+    const item = screen.getByRole('treeitem');
+    if (!(item instanceof HTMLElement)) throw Error('Missing tree item');
+    item.focus();
+    expect(getDisconnectTarget(store)).to.equal('other');
+    item.blur();
+    expect(getDisconnectTarget(store)).to.equal('lab');
+  });
+
+  it('selects tabs by number and gives 1 and 2 to the split sides when split', function () {
+    const { store, open } = setup();
+    for (let i = 0; i < 10; i++) open(`test.tab${i}`);
+    const { tabs } = store.getState();
+    const noop = () => undefined;
+    const onSelectSide = spy((side: 'left' | 'right') =>
+      store.dispatch(selectSide(side))
+    );
+    function contents(isSplit: boolean) {
+      return createElement(StoreProvider, {
+        context: WorkspacesStoreContext,
+        store,
+        children: [
+          createElement(GoToLauncher, { key: 'launcher' }),
+          createElement(SplitHotkeys, {
+            key: 'split',
+            containerRef: { current: null },
+            isSplit,
+            onMove: noop,
+            onToggleSplit: noop,
+            onSelectSide,
+          }),
+        ],
+      });
+    }
+    const { rerender } = render(contents(false));
+    for (let digit = 1; digit <= 9; digit++) {
+      const event = { ...mod, key: String(digit), code: `Digit${digit}` };
+      fireEvent.keyDown(document.body, event);
+      fireEvent.keyUp(document.body, event);
+      expect(getActiveTab(store.getState())?.id).to.equal(
+        tabs[digit === 9 ? tabs.length - 1 : digit - 1].id
+      );
+    }
+    store.dispatch(toggleSplit());
+    rerender(contents(true));
+    for (let digit = 1; digit <= 9; digit++) {
+      const event = { ...mod, key: String(digit), code: `Digit${digit}` };
+      fireEvent.keyDown(document.body, event);
+      fireEvent.keyUp(document.body, event);
+    }
+    expect(onSelectSide.args).to.deep.equal([['left'], ['right']]);
+  });
+
+  it('runs, explains and refreshes Aggregations from a stage editor', function () {
+    const { store, open } = setup();
+    const registry = open('test.a');
+    const calls: string[] = [];
+    registry.on(
+      'get-aggregation-commands',
+      (accept: (handlers: Record<string, () => void>) => void) => {
+        accept({
+          run: () => calls.push('run'),
+          explain: () => calls.push('explain'),
+          refresh: () => calls.push('refresh'),
+        });
+      }
+    );
+    const tab = getActiveTab(store.getState());
+    if (!tab) throw Error('Missing collection tab');
+    store.dispatch(collectionSubtabSelected(tab.id, 'Aggregations'));
+    render(
+      createElement(StoreProvider, {
+        context: WorkspacesStoreContext,
+        store,
+        children: [
+          createElement(GoToLauncher, { key: 'launcher' }),
+          createElement('div', {
+            key: 'editor',
+            role: 'textbox',
+            contentEditable: true,
+            className: 'cm-content',
+            onKeyDown: (event) => event.preventDefault(),
+          }),
+        ],
+      })
+    );
+    const editor = screen.getByRole('textbox');
+    press(editor, 'Enter', mod);
+    press(editor, 'KeyE', mod);
+    press(editor, 'F5');
+    press(editor, 'F5', { repeat: true });
+    expect(calls).to.deep.equal(['run', 'explain', 'refresh']);
   });
 
   it('targets only the active pane and hides unavailable actions', function () {
@@ -399,6 +641,46 @@ describe('Collection commands', function () {
     );
     insert?.run();
     expect(inserts).to.equal(1);
+  });
+
+  it('offers the query for another connection only when it can be sent', function () {
+    const { store, open, run } = setup();
+    const registry = open('test.a');
+    let commands: DocumentCommands = {};
+    let opened = 0;
+    registry.on(
+      'get-document-commands',
+      (accept: (commands: DocumentCommands) => void) => accept(commands)
+    );
+    const keys = () => getCollectionCommands(store).map(({ key }) => key);
+    expect(keys()).to.not.include('G');
+    commands = { elsewhere: () => opened++ };
+    expect(keys().filter((key) => key === 'G')).to.have.length(1);
+    run('G');
+    expect(opened).to.equal(1);
+  });
+
+  it('offers loaded search only while Documents can open it', function () {
+    const { store, open, run } = setup();
+    const registry = open('test.a');
+    let handlers: DocumentCommands = {};
+    let searches = 0;
+    registry.on(
+      'get-document-commands',
+      (accept: (commands: DocumentCommands) => void) => accept(handlers)
+    );
+
+    const search = () =>
+      getCollectionCommands(store).find(
+        ({ label }) => label === 'Search loaded documents'
+      );
+    expect(search()).to.equal(undefined);
+    handlers = { searchLoaded: () => searches++ };
+    expect(search()).to.exist;
+    run('Q');
+    expect(searches).to.equal(1);
+    run('A');
+    expect(search()).to.equal(undefined);
   });
 
   it('waits for Documents once and cancels on navigation', function () {

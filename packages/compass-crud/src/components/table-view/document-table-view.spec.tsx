@@ -2,6 +2,7 @@ import React from 'react';
 import HadronDocument from '@mongodb-js/hadron-document';
 import { expect } from 'chai';
 import sinon from 'sinon';
+import { ObjectId } from 'bson';
 import { useTabState } from '@mongodb-js/compass-workspaces/provider';
 import {
   act,
@@ -10,6 +11,7 @@ import {
   renderHook,
   screen,
   userEvent,
+  waitFor,
   within,
 } from '@mongodb-js/testing-library-compass';
 import {
@@ -61,6 +63,85 @@ function expectField(index: number, column: number) {
 
 describe('<DocumentTableView />', function () {
   useTableViewport(1080, 306);
+
+  it('offers query operators on a date cell without collection links', function () {
+    const day = new Date('2025-12-01T00:00:00Z');
+    const { props } = tableProps([
+      new HadronDocument({ _id: 'order', created: day }),
+    ]);
+    const update = sinon.spy();
+    render(<DocumentTableView {...props} onUpdateQuery={update} />);
+    fireEvent.contextMenu(cell(0, 'created'));
+    expect(screen.getByText('Add to query')).to.exist;
+    expect(screen.getByText('Greater than')).to.exist;
+    fireEvent.click(screen.getByText('Less than'));
+    expect(update.lastCall.args).to.deep.equal(['created', day, '$lt']);
+  });
+
+  it('shows an ObjectId creation time only after hovering a fast table cell', function () {
+    const id = new ObjectId('692cda800000000000000000');
+    const { props } = tableProps([new HadronDocument({ _id: id })]);
+    render(<DocumentTableView {...props} />);
+    const value = within(cell(0, '_id')).getByTitle(id.toHexString());
+    fireEvent.mouseEnter(value);
+    expect(value.title).to.include('Created ');
+  });
+
+  it('shows a possible date when hovering a plain number cell', function () {
+    renderTable([new HadronDocument({ _id: 1, time: 1764547200000 })]);
+    const value = cell(0, 'time').querySelector<HTMLElement>('.element-value');
+    if (!value) throw new Error('Number did not render');
+    expect(value.title).to.include('1764547200000');
+    expect(value.title).not.to.include('If this is a time');
+    fireEvent.pointerOver(value);
+    expect(value.title).to.include('If this is a time: December 1, 2025');
+  });
+
+  it('reveals a search hit in an off-screen row and temporarily shows its hidden column', async function () {
+    const docs = documents(70, 5);
+    const { props } = tableProps(docs);
+    const layout = { pinnedColumns: ['f0'], onlyChosen: true };
+    const { rerender } = render(<DocumentTableView {...props} {...layout} />);
+    expect(queryCell(0, 'f4')).to.equal(undefined);
+    rerender(
+      <DocumentTableView
+        {...props}
+        {...layout}
+        found={{ docIndex: 47, uuid: docs[47].uuid, path: ['f4'], sequence: 1 }}
+      />
+    );
+    await waitFor(() =>
+      expect(cell(47, 'f4')).to.have.attribute('data-loaded-search-match')
+    );
+    rerender(<DocumentTableView {...props} {...layout} />);
+    expect(queryCell(47, 'f4')).to.equal(undefined);
+  });
+
+  it('shows the full table when editing a document in Only chosen mode', function () {
+    renderTable(
+      [new HadronDocument({ _id: 1, chosen: 'before', hidden: 'other' })],
+      [],
+      { pinnedColumns: ['chosen'], onlyChosen: true }
+    );
+    expect(queryCell(0, 'hidden')).to.equal(undefined);
+    editCell(0, 'chosen');
+    expect(cell(0, 'hidden').textContent).to.include('other');
+  });
+
+  it('keeps time-series rows readable without edit or delete actions', function () {
+    const doc = new HadronDocument({ _id: 'measurement', reading: 'ready' });
+    const { props, actions } = tableProps([doc]);
+    render(<DocumentTableView {...props} isTimeSeries />);
+    expect(cell(0, 'reading')).to.contain.text('ready');
+    editCell(0, 'reading');
+    expect(screen.queryByRole('textbox', { name: 'Value' })).not.to.exist;
+    expect(screen.queryByRole('button', { name: /edit document/i })).not.to
+      .exist;
+    expect(screen.queryByRole('button', { name: /delete document/i })).not.to
+      .exist;
+    expect(actions.updateDocument).not.to.have.been.called;
+    expect(actions.removeDocument).not.to.have.been.called;
+  });
 
   describe('#render', function () {
     context('when the documents have objects for ids', function () {

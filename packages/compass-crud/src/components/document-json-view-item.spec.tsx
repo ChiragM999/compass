@@ -1,5 +1,10 @@
 import React from 'react';
-import { render, screen, userEvent } from '@mongodb-js/testing-library-compass';
+import {
+  fireEvent,
+  render,
+  screen,
+  userEvent,
+} from '@mongodb-js/testing-library-compass';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import HadronDocument from '@mongodb-js/hadron-document';
@@ -66,6 +71,44 @@ describe('DocumentJsonViewItem', function () {
     expect(screen.getByText('Copy document as EJSON')).to.exist;
     expect(screen.getByText('Clone document...')).to.exist;
     expect(screen.getByText('Delete document')).to.exist;
+  });
+
+  it('opens the JSON editor from the Edit document menu item', function () {
+    render(
+      <DocumentJsonViewItem
+        doc={doc}
+        docRef={null}
+        docIndex={0}
+        namespace="test.test"
+        isEditable
+      />
+    );
+
+    fireEvent.contextMenu(screen.getByTestId('editable-json'));
+    fireEvent.click(screen.getByText('Edit document'));
+
+    expect(screen.getByRole('button', { name: 'Replace' })).to.be.visible;
+    expect(screen.getByRole('button', { name: 'Cancel' })).to.be.visible;
+  });
+
+  it('keeps Edit out of the menu for documents restricted to List view', function () {
+    const restrictedDoc = new HadronDocument({
+      saved: { $numberInt: '7', extra: 'retain' },
+    });
+    render(
+      <DocumentJsonViewItem
+        doc={restrictedDoc}
+        docRef={null}
+        docIndex={0}
+        namespace="test.test"
+        isEditable
+      />
+    );
+
+    fireEvent.contextMenu(screen.getByTestId('editable-json'));
+
+    expect(screen.getByText('Copy document as EJSON')).to.be.visible;
+    expect(screen.queryByText('Edit document')).to.equal(null);
   });
 
   it('renders scroll trigger when docIndex is 0', function () {

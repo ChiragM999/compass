@@ -68,6 +68,36 @@ describe('PipelineActions', function () {
       });
     });
 
+    it('registers the run, explain and refresh shortcuts with the local registry', function () {
+      const { localAppRegistry } = renderPipelineActions({
+        showAIEntry: false,
+        showRunButton: true,
+        showExplainButton: true,
+        onRunAggregation: onRunAggregationSpy,
+        onExplainAggregation: onExplainAggregationSpy,
+        onToggleOptions: onToggleOptionsSpy,
+        onUpdateView: () => {},
+        onCollectionScanInsightActionButtonClick: () => {},
+        onShowAIInputClick: () => {},
+        stages: [],
+      });
+      let found = false;
+      localAppRegistry.emit(
+        'get-aggregation-commands',
+        (commands: Record<'run' | 'explain' | 'refresh', () => void>) => {
+          found = true;
+          commands.run();
+          commands.explain();
+          commands.refresh();
+        }
+      );
+      expect(found).to.equal(true);
+      expect(onRunAggregationSpy.callCount).to.equal(2);
+      expect(onExplainAggregationSpy.calledOnceWith('visual-tree')).to.equal(
+        true
+      );
+    });
+
     it('calls onRunAggregation callback on click', function () {
       const button = screen.getByRole('button', { name: 'Run aggregation' });
       expect(button).to.exist;

@@ -420,7 +420,8 @@ module.exports = (_env, args) => {
           {
             // Otherwise everything an index file exports is loaded at startup,
             // also what only a tab that is loaded later uses
-            test: /[\\/]packages[\\/](compass-(?!components[\\/]src[\\/]force-|crud[\\/]src[\\/]stores[\\/]disable-)[^\\/]+|databases-collections|hadron-document|connection-form|mock-data-generator)[\\/]src[\\/].*\.[jt]sx?$/,
+            // Not compass-user-data: its zod re-export breaks, as in main above
+            test: /[\\/]packages[\\/](compass-(?!components[\\/]src[\\/]force-|crud[\\/]src[\\/]stores[\\/]disable-|user-data[\\/])[^\\/]+|databases-collections|hadron-document|connection-form|mock-data-generator)[\\/]src[\\/].*\.[jt]sx?$/,
             sideEffects: false,
           },
           {
@@ -520,8 +521,21 @@ module.exports = (_env, args) => {
             test: /[\\/]diagramming[\\/]dist[\\/]modelling\.es\.js$/,
             loader: replaceTextLoader,
             options: {
-              from: 'ze(XYn, { nodeId: d, nodeType: m, isHovering: J, fields: I })',
-              to: '(Nn ? ze("div", { style: { height: 16 + k5 * I.filter((f) => f.isVisible).length } }) : ze(XYn, { nodeId: d, nodeType: m, isHovering: J, fields: I }))',
+              replacements: [
+                [
+                  'ze(XYn, { nodeId: d, nodeType: m, isHovering: J, fields: I })',
+                  '(Nn || !measuredHeight ? ze("div", { style: { height: 16 + k5 * I.filter((f) => f.isVisible).length } }) : ze(XYn, { nodeId: d, nodeType: m, isHovering: J, fields: I }))',
+                ],
+                // The first time all boxes are drawn to measure them, also those
+                // outside of the window
+                [
+                  `  isConnectable: A,
+  data: { title: C, fields: I, borderVariant: v, disabled: D, variant: q }`,
+                  `  isConnectable: A,
+  height: measuredHeight,
+  data: { title: C, fields: I, borderVariant: v, disabled: D, variant: q }`,
+                ],
+              ],
             },
           },
           {
@@ -531,6 +545,38 @@ module.exports = (_env, args) => {
             options: {
               from: 'let newStacks = this.stacks = [];',
               to: 'let newStacks = this.stacks = this.spareStacks ?? []; while (newStacks.length) newStacks.pop(); this.spareStacks = stacks;',
+            },
+          },
+          {
+            // Waited at least 4 ms after every field when it made the schema, in a
+            // hidden window up to a second: minutes for a collection with ids as
+            // keys. Now it gives the window a turn every 12 ms, without a timer
+            test: /[\\/]mongodb-schema[\\/]dist[\\/]util\.js$/,
+            loader: replaceTextLoader,
+            options: {
+              from: `async function allowAbort(signal) {
+    return new Promise((resolve, reject) => setTimeout(() => {
+        if (signal?.aborted)
+            return reject(signal?.reason || new Error('Operation aborted'));
+        resolve();
+    }));
+}`,
+              to: `let nextPause = 0;
+async function allowAbort(signal) {
+    if (!(performance.now() < nextPause)) {
+        await new Promise((resolve) => {
+            const { port1, port2 } = new MessageChannel();
+            port1.onmessage = () => {
+                port1.close();
+                resolve();
+            };
+            port2.postMessage(0);
+        });
+        nextPause = performance.now() + 12;
+    }
+    if (signal?.aborted)
+        throw signal.reason || new Error('Operation aborted');
+}`,
             },
           },
           {

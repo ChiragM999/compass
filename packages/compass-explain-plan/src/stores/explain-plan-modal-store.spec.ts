@@ -9,6 +9,8 @@ import * as compassComponents from '@mongodb-js/compass-components';
 import { waitFor } from '@mongodb-js/testing-library-compass';
 import {
   closeExplainPlanModal,
+  keepBaseline,
+  removeBaseline,
   openExplainPlanModal,
   openExplainPlanForInterpret,
 } from './explain-plan-modal-store';
@@ -58,6 +60,7 @@ const simplePlan = {
 describe('explain plan modal store', function () {
   const sandbox = Sinon.createSandbox();
   let deactivatePlugin: () => void;
+  let disconnect: (connectionId: string) => void;
   let dataService: ExplainPlanModalServices['dataService'];
   let interpretExplainPlanSpy: Sinon.SinonSpy<
     [
@@ -94,6 +97,14 @@ describe('explain plan modal store', function () {
       { namespace: 'test.test', isDataLake: false },
       {
         localAppRegistry,
+        connections: {
+          on: sandbox
+            .stub()
+            .callsFake((_event: string, listener: typeof disconnect) => {
+              disconnect = listener;
+            }),
+          removeListener: sandbox.stub(),
+        },
         dataService,
         logger: {
           log: { warn() {}, error() {} },
@@ -153,6 +164,141 @@ describe('explain plan modal store', function () {
     expect(store.getState()).to.have.property('status', 'ready');
     expect(store.getState()).to.have.property('explainPlan').not.eq(null);
     expect(store.getState()).to.have.property('rawExplainPlan').not.eq(null);
+  });
+
+  it('keeps one summary across closes and clears it on disconnect or removal', async function () {
+    const store = configureStore();
+    await store.dispatch(
+      openExplainPlanModal({ query: { filter: { status: 'open' } } })
+    );
+    store.dispatch(keepBaseline());
+    const { baseline } = store.getState();
+    expect(baseline).to.include({ returned: 1000, keysExamined: 0 });
+    expect(baseline).not.to.have.property('rawExplainPlan');
+
+    store.dispatch(closeExplainPlanModal());
+    await store.dispatch(
+      openExplainPlanModal({ query: { filter: { status: 'closed' } } })
+    );
+    store.dispatch(keepBaseline());
+    expect(store.getState().baseline).to.equal(baseline);
+    expect(store.getState().currentSummary?.filterOrPipeline).to.deep.equal({
+      status: 'closed',
+    });
+
+    disconnect('OTHER');
+    expect(store.getState().baseline).to.equal(baseline);
+    store.dispatch(removeBaseline());
+    expect(store.getState().baseline).to.equal(null);
+
+    store.dispatch(keepBaseline());
+    disconnect('TEST');
+    expect(store.getState()).to.include({
+      baseline: null,
+      currentSummary: null,
+      isModalOpen: false,
+    });
+  });
+
+  it('keeps planner stage types and leaves absent execution metrics unavailable', async function () {
+    const store = configureStore({
+      queryPlanner: simplePlan.queryPlanner,
+      ok: 1,
+    });
+    await store.dispatch(openExplainPlanModal({ query: { filter: {} } }));
+    store.dispatch(keepBaseline());
+    expect(store.getState().baseline).to.include({
+      returned: null,
+      documentsExamined: null,
+      keysExamined: null,
+      time: null,
+    });
+    expect(store.getState().baseline?.stages).to.deep.equal([
+      { shard: null, names: ['COLLSCAN'] },
+    ]);
+  });
+
+  it('retains index assignments and identifies the maximum shard time', async function () {
+    const indexStage = {
+      stage: 'IXSCAN',
+      indexName: 'status_1',
+      keyPattern: { status: 1 },
+    };
+    const store = configureStore({
+      splitPipeline: { shardsPart: [], mergerPart: [] },
+      shards: {
+        A: {
+          ...simplePlan,
+          queryPlanner: { ...simplePlan.queryPlanner, winningPlan: indexStage },
+          executionStats: {
+            ...simplePlan.executionStats,
+            executionTimeMillis: 17,
+            executionStages: { stage: 'FETCH', inputStage: indexStage },
+          },
+        },
+        B: simplePlan,
+      },
+      ok: 1,
+    });
+    await store.dispatch(
+      openExplainPlanModal({ aggregation: { pipeline: [] } })
+    );
+    expect(store.getState().currentSummary).to.include({
+      time: 17,
+      timeIsShardMaximum: true,
+    });
+    expect(store.getState().currentSummary?.stages).to.deep.equal([
+      { shard: 'A', names: ['IXSCAN', 'FETCH'] },
+      { shard: 'B', names: ['COLLSCAN'] },
+      { shard: null, names: ['SHARD_MERGE'] },
+    ]);
+    expect(store.getState().currentSummary?.indexes).to.deep.equal([
+      { shard: 'A', names: ['status_1'] },
+      { shard: 'B', names: [] },
+    ]);
+  });
+
+  it('keeps all shards in a planner-only sharded find', async function () {
+    const store = configureStore({
+      queryPlanner: {
+        winningPlan: {
+          stage: 'SHARD_MERGE',
+          shards: [
+            { ...simplePlan.queryPlanner, shardName: 'A' },
+            {
+              ...simplePlan.queryPlanner,
+              shardName: 'B',
+              winningPlan: {
+                stage: 'IXSCAN',
+                indexName: 'status_1',
+                keyPattern: { status: 1 },
+              },
+            },
+          ],
+        },
+      },
+      ok: 1,
+    });
+    await store.dispatch(openExplainPlanModal({ query: { filter: {} } }));
+    expect(store.getState().currentSummary?.time).to.equal(null);
+    expect(store.getState().currentSummary?.indexes).to.deep.equal([
+      { shard: 'A', names: [] },
+      { shard: 'B', names: ['status_1'] },
+    ]);
+  });
+
+  it('ignores a pending result after disconnect', async function () {
+    const store = configureStore();
+    const pending = store.dispatch(
+      openExplainPlanModal({ query: { filter: {} } })
+    );
+    disconnect('TEST');
+    await pending;
+    expect(store.getState()).to.include({
+      baseline: null,
+      currentSummary: null,
+      status: 'initial',
+    });
   });
 
   it('should keep error if explain throws', async function () {

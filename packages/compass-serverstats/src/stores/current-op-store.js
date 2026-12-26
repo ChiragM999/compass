@@ -182,6 +182,8 @@ const CurrentOpStore = Reflux.createStore({
       totals = this.allOps[this.endPause];
       error = this.errored[this.endPause];
     } else {
+      // Only the last xLength samples are ever shown. Not trimmed while paused,
+      // because endPause is an index into these lists
       if (this.allOps.length > this.xLength * 2) {
         this.allOps = this.allOps.slice(-this.xLength);
         this.errored = this.errored.slice(-this.xLength);

@@ -7,7 +7,15 @@ import {
   isSupportedTimezone,
   timezoneObservesDaylightSavings,
 } from './timezone';
-import { storedUserPreferencesProps } from './preferences-schema';
+import {
+  BUILTIN_DATE_SHORTCUTS,
+  resolveDateRange,
+  validateDateShortcuts,
+} from './date-shortcuts';
+import {
+  getPreferencesValidator,
+  storedUserPreferencesProps,
+} from './preferences-schema';
 
 function filterSystemTimezone(...candidates: string[]): string {
   const timeZone = candidates.find((tz) => tz !== getSystemTimezone());
@@ -152,6 +160,77 @@ describe('timezone', function () {
       expect(() => validator.parse('Not/AZone')).to.throw(
         'Not a supported IANA timezone name'
       );
+    });
+  });
+});
+
+describe('date shortcuts', function () {
+  const [today, lastSevenDays, thisMonth, last168Hours] =
+    BUILTIN_DATE_SHORTCUTS;
+
+  it('keeps calendar ranges in the selected zone through DST', function () {
+    const now = new Date('2026-03-08T15:00Z');
+    expect(resolveDateRange(today, 'America/New_York', now)).to.deep.equal({
+      from: new Date('2026-03-08T05:00Z'),
+      to: new Date('2026-03-09T04:00Z'),
+    });
+    expect(
+      resolveDateRange(lastSevenDays, 'America/New_York', now)
+    ).to.deep.equal({
+      from: new Date('2026-03-02T05:00Z'),
+      to: new Date('2026-03-09T04:00Z'),
+    });
+    expect(
+      resolveDateRange(last168Hours, 'America/New_York', now)
+    ).to.deep.equal({
+      from: new Date('2026-03-01T15:00Z'),
+      to: now,
+    });
+  });
+
+  it('anchors the month in the local year and rejects skipped dates', function () {
+    expect(
+      resolveDateRange(thisMonth, 'Asia/Kolkata', new Date('2025-12-31T20:00Z'))
+    ).to.deep.equal({
+      from: new Date('2025-12-31T18:30Z'),
+      to: new Date('2026-01-31T18:30Z'),
+    });
+    expect(
+      resolveDateRange(today, 'Pacific/Apia', new Date('2011-12-29T19:00Z'))
+    ).to.be.undefined;
+    expect(resolveDateRange(today, 'Not/AZone', new Date('2026-01-01'))).to.be
+      .undefined;
+  });
+
+  it('validates normalized names and rejects invalid stored offsets', function () {
+    const row = { name: ' Yesterday ', unit: 'day', start: -1, end: 0 };
+    expect(
+      validateDateShortcuts({ version: 1, items: [row] })?.items[0].name
+    ).to.equal('Yesterday');
+    expect(
+      validateDateShortcuts({
+        version: 1,
+        items: [row, { ...row, name: 'yesterday' }],
+      })
+    ).to.be.undefined;
+    expect(
+      validateDateShortcuts({
+        version: 1,
+        items: [{ ...row, name: ' TODAY ' }],
+      })
+    ).to.be.undefined;
+    const invalid = {
+      dateShortcuts: { version: 1, items: [{ ...row, start: -3661 }] },
+    };
+    expect(getPreferencesValidator().safeParse(invalid).success).to.equal(
+      false
+    );
+    expect(
+      getPreferencesValidator({ recoverDateShortcuts: true }).parse(invalid)
+        .dateShortcuts
+    ).to.deep.equal({
+      version: 1,
+      items: [],
     });
   });
 });

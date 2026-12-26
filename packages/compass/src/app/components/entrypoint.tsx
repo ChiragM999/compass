@@ -102,9 +102,23 @@ export const WithStorageProviders: React.FC<{
       });
     },
   });
+  const preferences = usePreferencesContext();
   const recentQueryStorage = useInitialValue<RecentQueryStorageAccess>({
     getStorage(options) {
-      return createElectronRecentQueryStorage({ basepath: options?.basepath });
+      return createElectronRecentQueryStorage({
+        basepath: options?.basepath,
+        history: options?.basepath ? undefined : preferences.queryHistory,
+        showRecents: () => {
+          const {
+            enableMyQueries,
+            enableQueryHistory,
+            queryHistoryKeepValues,
+          } = preferences.getPreferences();
+          return (
+            enableMyQueries && enableQueryHistory && queryHistoryKeepValues
+          );
+        },
+      });
     },
   });
 

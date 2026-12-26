@@ -94,6 +94,39 @@ describe('VirtualizedDocumentListView', function () {
     expect(screen.getAllByTestId('editable-document')).to.have.lengthOf(2);
   });
 
+  it('keeps the same document in view when Only chosen changes the estimated heights', function () {
+    const docs = Array.from(
+      { length: 20 },
+      (_, index) => new HadronDocument(createBigDocument(index))
+    );
+    const listRef: VirtualListRef = React.createRef();
+    const layout = {
+      fields: ['_id'],
+      only: false,
+      canPin: true,
+      toggle() {},
+      setRevealed() {},
+    };
+    const view = (only: boolean) => (
+      <VirtualizedDocumentListView
+        docs={docs}
+        fieldLayout={{ ...layout, only }}
+        isEditable
+        listRef={listRef}
+        __TEST_OVERSCAN_COUNT={0}
+        __TEST_LIST_HEIGHT={80}
+      />
+    );
+    const { rerender } = renderWithQueryBar(view(false), { preferences });
+    act(() => listRef.current?.scrollToItem(12, 'start'));
+    const visibleDocuments = () =>
+      screen.getAllByTestId('hadron-document').map((card) => card.dataset.id);
+    expect(visibleDocuments()).to.include(docs[12].uuid);
+    rerender(view(true));
+    expect(visibleDocuments()).to.include(docs[12].uuid);
+    expect(visibleDocuments()).not.to.include(docs[0].uuid);
+  });
+
   it('preserves the state of document when a document goes out of visible viewport when scrolling', function () {
     const bigDocuments = Array.from(
       { length: 10 },

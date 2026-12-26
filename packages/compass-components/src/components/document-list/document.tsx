@@ -5,7 +5,9 @@ import React, {
   useMemo,
   useState,
 } from 'react';
-import { css } from '@leafygreen-ui/emotion';
+import { css, cx } from '@leafygreen-ui/emotion';
+import { fontFamilies, spacing } from '@leafygreen-ui/tokens';
+import { palette } from '@leafygreen-ui/palette';
 import type {
   default as HadronDocumentType,
   Element as HadronElementType,
@@ -16,12 +18,32 @@ import {
   ElementEvents,
 } from '@mongodb-js/hadron-document';
 import { useSyncStateOnPropChange } from '../../hooks/use-sync-state-on-prop-change';
+import { useDarkMode } from '../../hooks/use-theme';
+import { CollectionLinkFieldsContext } from '../../collection-links';
 import { AutoFocusContext } from './auto-focus-context';
 import { useForceUpdate } from './use-force-update';
 import { calculateShowMoreToggleOffset, useCompactFields } from './element';
 import VisibleFieldsToggle from './visible-field-toggle';
 import { documentTypography } from './typography';
-import { CollectionLinkFieldsContext } from '../../collection-links';
+import { DocumentFieldsContext } from './document-fields-context';
+import { arrangeElements } from './arrange-elements';
+import { showNumberDateTitle } from './number-date';
+import { useBSONDisplayOptions } from './bson-display-options-context';
+
+const otherFieldsStyles = css({
+  display: 'block',
+  background: 'none',
+  border: 0,
+  padding: 0,
+  fontFamily: fontFamilies.default,
+  fontSize: 12.5,
+  lineHeight: '20px',
+  cursor: 'pointer',
+  '&:hover': { color: 'inherit' },
+  '&:focus-visible': { outline: `2px solid ${palette.blue.light1}` },
+});
+const otherFieldsLight = css({ color: palette.gray.dark1 });
+const otherFieldsDark = css({ color: palette.gray.light1 });
 
 function useHadronDocument(doc: HadronDocumentType) {
   'use no memo';
@@ -93,6 +115,7 @@ const HadronDocument: React.FunctionComponent<{
   value: HadronDocumentType;
   editable?: boolean;
   editing?: boolean;
+  showAll?: boolean;
   onEditStart?: () => void;
   extraGutterWidth?: number;
   onUpdateQuery?: (field: string, value: unknown) => void;
@@ -102,6 +125,7 @@ const HadronDocument: React.FunctionComponent<{
   value: document,
   editable = false,
   editing = false,
+  showAll = editing,
   onEditStart,
   extraGutterWidth,
   onUpdateQuery,
@@ -109,6 +133,52 @@ const HadronDocument: React.FunctionComponent<{
   className = '',
 }) => {
   const { id, limit, elements, visibleElements } = useHadronDocument(document);
+  const layout = useContext(DocumentFieldsContext);
+  const darkMode = useDarkMode();
+  const { timezone } = useBSONDisplayOptions();
+  const [fixed, setFixed] = useState<{
+    document: HadronDocumentType;
+    chosen: HadronElementType[];
+  }>();
+  const fixedOrder =
+    showAll && fixed?.document === document ? fixed.chosen : undefined;
+  const defaultOrder =
+    !layout?.fields.length ||
+    (layout.fields.length === 1 &&
+      layout.fields[0] === '_id' &&
+      (!elements[0] || elements[0].currentKey === '_id'));
+  const arranged =
+    layout && (layout.only || !defaultOrder || fixedOrder)
+      ? arrangeElements(elements, layout.fields, fixedOrder)
+      : undefined;
+  if (showAll && editing && layout && !fixedOrder) {
+    setFixed({
+      document,
+      chosen:
+        arranged?.chosen ??
+        (layout.fields.length && elements[0] ? [elements[0]] : []),
+    });
+  } else if (fixed && !fixedOrder) {
+    setFixed(undefined);
+  }
+  const only = !!layout?.only && !showAll;
+  const revealed = layout?.revealed?.has(document) ?? false;
+  const display = arranged
+    ? only && !revealed
+      ? arranged.chosen
+      : showAll || only
+        ? [...arranged.chosen, ...arranged.rest]
+        : [...arranged.chosen, ...arranged.rest].filter(
+            (element, index) =>
+              index < limit ||
+              element.isAdded() ||
+              element.isModified() ||
+              element.isRemoved() ||
+              !element.isCurrentTypeValid()
+          )
+    : showAll && layout
+      ? elements
+      : visibleElements;
   const [autoFocus, setAutoFocus] = useState<{
     id: string;
     type: 'key' | 'value' | 'type';
@@ -133,7 +203,9 @@ const HadronDocument: React.FunctionComponent<{
     editable,
     editingEnabled: editing,
     onEditStart: editable ? startEdit : undefined,
-    lineNumberSize: visibleElements.length,
+    lineNumberSize: display.length,
+    documentFields: layout && !showAll ? layout : undefined,
+    useElementKeys: !!layout,
     onAddElement: addElement,
     extraGutterWidth,
     onUpdateQuery,
@@ -160,7 +232,7 @@ const HadronDocument: React.FunctionComponent<{
     [editable, extraGutterWidth]
   );
 
-  const emptyDocumentOffset = useMemo(
+  const fieldNameOffset = useMemo(
     () =>
       calculateShowMoreToggleOffset({
         editable,
@@ -177,36 +249,63 @@ const HadronDocument: React.FunctionComponent<{
         className={hadronDocument}
         data-testid="hadron-document"
         data-id={id}
+        onPointerOver={(event) => showNumberDateTitle(event.target, timezone)}
       >
-        {!editable && elements.length === 0 && (
+        {!only && !editable && elements.length === 0 && (
           <div
             data-testid="readonly-document-empty"
-            style={{ paddingLeft: emptyDocumentOffset }}
+            style={{ paddingLeft: fieldNameOffset }}
           >
             <em>(empty document)</em>
           </div>
         )}
         <AutoFocusContext.Provider value={editing ? autoFocus : null}>
-          {visibleElements.map(renderField)}
+          {only && !arranged?.chosen.length && (
+            <div>None of the chosen fields</div>
+          )}
+          {display.map(renderField)}
         </AutoFocusContext.Provider>
       </div>
-      <VisibleFieldsToggle
-        // TODO: "Hide items" button will only be shown when document is not
-        // edited because it's not decided how to handle changes to the fields
-        // that are changed but then hidden
-        // https://jira.mongodb.org/browse/COMPASS-5587
-        showHideButton={!editing}
-        currentSize={limit}
-        totalSize={elements.length}
-        minSize={DEFAULT_VISIBLE_DOCUMENT_ELEMENTS}
-        // In the editing mode we allow to show / hide less fields because
-        // historically Compass was doing this for "performance" reasons
-        step={editing ? 100 : 1000}
-        onSizeChange={handleVisibleFieldsChanged}
-        style={{
-          paddingLeft: showMoreToggleOffset,
-        }}
-      ></VisibleFieldsToggle>
+      {only && layout && !!arranged?.rest.length && (
+        <button
+          type="button"
+          className={cx(
+            darkMode ? otherFieldsDark : otherFieldsLight,
+            otherFieldsStyles
+          )}
+          style={{
+            marginInlineStart: fieldNameOffset + spacing[50],
+          }}
+          aria-expanded={revealed}
+          data-testid="other-document-fields-toggle"
+          onClick={() => layout.setRevealed(document, !revealed)}
+        >
+          {revealed
+            ? 'Fewer fields'
+            : `${arranged.rest.length} more ${
+                arranged.rest.length === 1 ? 'field' : 'fields'
+              }`}
+        </button>
+      )}
+      {!only && !(showAll && layout) && (
+        <VisibleFieldsToggle
+          // TODO: "Hide items" button will only be shown when document is not
+          // edited because it's not decided how to handle changes to the fields
+          // that are changed but then hidden
+          // https://jira.mongodb.org/browse/COMPASS-5587
+          showHideButton={!editing}
+          currentSize={limit}
+          totalSize={elements.length}
+          minSize={DEFAULT_VISIBLE_DOCUMENT_ELEMENTS}
+          // In the editing mode we allow to show / hide less fields because
+          // historically Compass was doing this for "performance" reasons
+          step={editing ? 100 : 1000}
+          onSizeChange={handleVisibleFieldsChanged}
+          style={{
+            paddingLeft: showMoreToggleOffset,
+          }}
+        />
+      )}
     </div>
   );
 };

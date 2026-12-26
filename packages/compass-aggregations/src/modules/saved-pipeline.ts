@@ -267,7 +267,8 @@ export const saveCurrentPipeline =
 
     const stagesLength = await getPipelineFromBuilderState(
       getState(),
-      pipelineBuilder
+      pipelineBuilder,
+      true
     ).then(
       (stages) => stages.length,
       // For the case where pipeline contains syntax errors

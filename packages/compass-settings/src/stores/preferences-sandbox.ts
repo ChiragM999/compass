@@ -66,9 +66,14 @@ export class PreferencesSandbox {
     return { userPreferences, preferenceStates, updatedFields };
   }
 
-  async applySandboxChangesToPreferences() {
+  async applySandboxChangesToPreferences(
+    dateShortcutChanges?: Pick<UserConfigurablePreferences, 'dateShortcuts'>
+  ) {
     const { userPreferences, updatedFields } = await this.getSandboxState();
-    const patch = pick(userPreferences, updatedFields);
+    const patch = {
+      ...pick(userPreferences, updatedFields),
+      ...dateShortcutChanges,
+    };
     await this.preferences.savePreferences(patch);
     this.initialValues = { ...this.initialValues, ...patch };
   }

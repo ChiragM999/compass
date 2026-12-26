@@ -77,9 +77,9 @@ describe('WorkspaceTabs', function () {
     });
 
     it('routes close and new tab shortcuts in the empty group', function () {
-      fireEvent.keyDown(window, { ctrlKey: true, code: 'KeyW' });
+      fireEvent.keyDown(document.body, { ctrlKey: true, code: 'KeyW' });
       expect(onCloseTabSpy).to.have.been.calledOnceWith(-1);
-      fireEvent.keyDown(window, { ctrlKey: true, code: 'KeyT' });
+      fireEvent.keyDown(document.body, { ctrlKey: true, code: 'KeyT' });
       expect(onCreateNewTabSpy).to.have.been.calledOnce;
       screen.getByLabelText('End split view').click();
       expect(onSelectSpy).to.have.been.calledOnce;
@@ -139,12 +139,12 @@ describe('WorkspaceTabs', function () {
     }
     it('ignores shortcuts when the dialog does not have focus', function () {
       render(<div role="alertdialog" aria-modal="true" />);
-      fireEvent.keyDown(window, { ctrlKey: true, code: 'KeyT' });
+      fireEvent.keyDown(document.body, { ctrlKey: true, code: 'KeyT' });
       expect(onCreateNewTabSpy).not.to.have.been.called;
     });
 
     it('cancels an active preview when a dialog appears', async function () {
-      fireEvent.keyDown(window, { ctrlKey: true, key: 'Tab' });
+      fireEvent.keyDown(document.body, { ctrlKey: true, key: 'Tab' });
       expect(screen.getByRole('listbox')).to.exist;
       render(<div role="dialog" />);
       await waitFor(() => {
@@ -167,11 +167,11 @@ describe('WorkspaceTabs', function () {
     });
 
     it('previews in strip order, wraps and commits on Control release', function () {
-      fireEvent.keyDown(window, { ctrlKey: true, key: 'Tab' });
+      fireEvent.keyDown(document.body, { ctrlKey: true, key: 'Tab' });
       expect(
         screen.getByRole('listbox').getAttribute('aria-activedescendant')
       ).to.equal('preview-3-content');
-      fireEvent.keyDown(window, { ctrlKey: true, key: 'Tab' });
+      fireEvent.keyDown(document.body, { ctrlKey: true, key: 'Tab' });
       expect(onSelectSpy).not.to.have.been.called;
       fireEvent.keyUp(window, { key: 'Control' });
       expect(onSelectSpy).to.have.been.calledOnceWith(0);
@@ -179,32 +179,36 @@ describe('WorkspaceTabs', function () {
     it('moves the preview with the up and down arrow keys', function () {
       const selected = () => screen.getByRole('option', { selected: true }).id;
       expect(
-        fireEvent.keyDown(window, { ctrlKey: true, key: 'ArrowDown' })
+        fireEvent.keyDown(document.body, { ctrlKey: true, key: 'ArrowDown' })
       ).to.equal(true);
       expect(screen.queryByRole('listbox')).to.not.exist;
 
-      fireEvent.keyDown(window, { ctrlKey: true, key: 'Tab' });
+      fireEvent.keyDown(document.body, { ctrlKey: true, key: 'Tab' });
       expect(selected()).to.equal('preview-3-content');
       expect(
-        fireEvent.keyDown(window, { ctrlKey: true, key: 'ArrowUp' })
+        fireEvent.keyDown(document.body, { ctrlKey: true, key: 'ArrowUp' })
       ).to.equal(false);
       expect(selected()).to.equal('preview-2-content');
-      fireEvent.keyDown(window, { ctrlKey: true, key: 'ArrowDown' });
-      fireEvent.keyDown(window, { ctrlKey: true, key: 'ArrowDown' });
+      fireEvent.keyDown(document.body, { ctrlKey: true, key: 'ArrowDown' });
+      fireEvent.keyDown(document.body, { ctrlKey: true, key: 'ArrowDown' });
       expect(selected()).to.equal('preview-1-content');
       expect(onSelectSpy).not.to.have.been.called;
       fireEvent.keyUp(window, { key: 'Control' });
       expect(onSelectSpy).to.have.been.calledOnceWith(0);
     });
     it('cancels a reverse preview and supports clicking a row', function () {
-      fireEvent.keyDown(window, { ctrlKey: true, shiftKey: true, key: 'Tab' });
+      fireEvent.keyDown(document.body, {
+        ctrlKey: true,
+        shiftKey: true,
+        key: 'Tab',
+      });
       expect(screen.getByRole('option', { selected: true }).id).to.equal(
         'preview-1-content'
       );
-      fireEvent.keyDown(window, { key: 'Escape' });
+      fireEvent.keyDown(document.body, { key: 'Escape' });
       fireEvent.keyUp(window, { key: 'Control' });
       expect(onSelectSpy).not.to.have.been.called;
-      fireEvent.keyDown(window, { ctrlKey: true, key: 'Tab' });
+      fireEvent.keyDown(document.body, { ctrlKey: true, key: 'Tab' });
       fireEvent.click(screen.getAllByRole('option')[0]);
       expect(onSelectSpy).to.have.been.calledOnceWith(0);
     });

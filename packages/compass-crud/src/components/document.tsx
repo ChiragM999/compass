@@ -1,12 +1,15 @@
-import React, { useMemo } from 'react';
+import React, { useContext, useMemo } from 'react';
 import HadronDocument from '@mongodb-js/hadron-document';
+import { DocumentList, RenderInView } from '@mongodb-js/compass-components';
 import type { BSONObject } from '../stores/crud-store';
 import type { EditableDocumentProps } from './editable-document';
 import EditableDocument from './editable-document';
 import type { ReadonlyDocumentProps } from './readonly-document';
 import ReadonlyDocument from './readonly-document';
-import { RenderInView } from '@mongodb-js/compass-components';
-import { estimateDocumentHeight } from './estimate-document-height';
+import {
+  countChosenFields,
+  estimateDocumentHeight,
+} from './estimate-document-height';
 
 export type DocumentProps = {
   doc: HadronDocument | BSONObject;
@@ -59,6 +62,7 @@ const Document = (props: DocumentProps) => {
     query,
   } = props;
 
+  const layout = useContext(DocumentList.DocumentFieldsContext);
   const getDoc = useMemo(() => makeLazyDocument(_doc), [_doc]);
 
   if (!editable) {
@@ -71,7 +75,17 @@ const Document = (props: DocumentProps) => {
       />
     );
     return lazy ? (
-      <RenderInView estimatedHeight={estimateDocumentHeight(countFields(_doc))}>
+      <RenderInView
+        estimatedHeight={
+          layout?.only
+            ? estimateDocumentHeight(
+                Math.max(1, countChosenFields(_doc, layout.fields)),
+                Infinity,
+                true
+              )
+            : estimateDocumentHeight(countFields(_doc))
+        }
+      >
         {render}
       </RenderInView>
     ) : (

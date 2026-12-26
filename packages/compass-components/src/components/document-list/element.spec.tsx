@@ -42,6 +42,35 @@ describe('HadronElement', function () {
       clipboardWriteTextStub.restore();
     });
 
+    it('offers exclusion and existence for strings and range actions for ObjectIds', function () {
+      const update = sinon.spy();
+      const value = doc.get('_id');
+      if (!value) throw new Error('Missing _id');
+      const props = {
+        editable: false,
+        editingEnabled: false,
+        lineNumberSize: 1,
+        onAddElement: () => undefined,
+        onUpdateQuery: update,
+      };
+      const view = render(<HadronElement value={element} {...props} />);
+      fireEvent.contextMenu(screen.getByText('field'));
+      expect(screen.queryByText('Greater than')).to.equal(null);
+      fireEvent.click(screen.getByText('Exclude this value'));
+      expect(update.lastCall.args).to.deep.equal(['field', 'value', '$ne']);
+      view.rerender(<HadronElement value={value} {...props} />);
+      fireEvent.contextMenu(screen.getByText('_id'));
+      fireEvent.click(screen.getByText('Greater than'));
+      expect(update.lastCall.args).to.deep.equal([
+        '_id',
+        value.currentValue,
+        '$gt',
+      ]);
+      fireEvent.contextMenu(screen.getByText('_id'));
+      fireEvent.click(screen.getByText('Field exists'));
+      expect(update.lastCall.args).to.deep.equal(['_id', true, '$exists']);
+    });
+
     it('can add to query and then remove from query', function () {
       const nestedDoc = new HadronDocument({ user: { name: 'John' } });
       const nestedElement = nestedDoc.get('user')!.get('name')!;
@@ -300,6 +329,41 @@ describe('HadronElement', function () {
 
       expect(screen.queryByText('Add to query')).to.not.exist;
     });
+
+    for (const key of ['with.dot', '$operator', '']) {
+      for (const path of [[key], [key, 'child']]) {
+        it(`omits query actions for ${JSON.stringify(path)}`, function () {
+          const doc = new HadronDocument({
+            [key]: path.length === 1 ? 1 : { child: 1 },
+          });
+          const element = doc.getChild(path);
+          if (!element) throw new Error('Expected the test field');
+          render(
+            <HadronElement
+              value={element}
+              editable={true}
+              editingEnabled={true}
+              lineNumberSize={1}
+              onAddElement={() => {}}
+              onUpdateQuery={sinon.spy()}
+            />
+          );
+          fireEvent.contextMenu(
+            screen.getAllByTestId('hadron-document-element')[0]
+          );
+          for (const item of [
+            'Add to query',
+            'Remove from query',
+            'Exclude this value',
+            'Greater than',
+            'Less than',
+            'Field exists',
+          ]) {
+            expect(screen.queryByText(item)).not.to.exist;
+          }
+        });
+      }
+    }
 
     it('calls the correct parameters when "Add to query" is clicked', function () {
       const nestedDoc = new HadronDocument({ user: { name: 'John' } });

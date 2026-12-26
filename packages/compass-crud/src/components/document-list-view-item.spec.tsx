@@ -1,5 +1,10 @@
 import React from 'react';
-import { screen, userEvent } from '@mongodb-js/testing-library-compass';
+import {
+  act,
+  fireEvent,
+  screen,
+  userEvent,
+} from '@mongodb-js/testing-library-compass';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import HadronDocument from '@mongodb-js/hadron-document';
@@ -71,6 +76,37 @@ describe('DocumentListViewItem', function () {
     expect(screen.getByText('Copy document as EJSON')).to.exist;
     expect(screen.getByText('Clone document...')).to.exist;
     expect(screen.getByText('Delete document')).to.exist;
+  });
+
+  it('keeps a draft when a previously opened Edit action is clicked', function () {
+    renderDocumentListViewItem();
+    const document = screen.getByTestId('editable-document');
+    fireEvent.contextMenu(document);
+    const editAction = screen.getByText('Edit document');
+
+    act(() => doc.startEditing());
+    fireEvent.change(screen.getByDisplayValue('test'), {
+      target: { value: 'draft' },
+    });
+    fireEvent.click(editAction);
+    expect(screen.getByDisplayValue('draft')).to.be.visible;
+
+    fireEvent.contextMenu(document);
+    expect(screen.queryByText('Edit document')).to.equal(null);
+    expect(screen.queryByText('Delete document')).to.equal(null);
+    fireEvent.click(screen.getByText('Cancel editing'));
+    expect(screen.queryByDisplayValue('draft')).to.equal(null);
+    expect(screen.getByTitle('"test"')).to.be.visible;
+  });
+
+  it('offers Collapse after expanding all fields from the menu', function () {
+    renderDocumentListViewItem();
+    const document = screen.getByTestId('editable-document');
+    fireEvent.contextMenu(document);
+    fireEvent.click(screen.getByText('Expand all fields'));
+
+    fireEvent.contextMenu(document);
+    expect(screen.getByText('Collapse all fields')).to.be.visible;
   });
 
   it('renders scroll trigger when docIndex is 0', function () {

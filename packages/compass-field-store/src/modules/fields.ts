@@ -20,7 +20,7 @@ const SCHEMA_FIELD_FIELDS = ['name', 'path', 'count', 'type'] as const;
 export type SchemaFieldSubset = Pick<
   SchemaField,
   (typeof SCHEMA_FIELD_FIELDS)[number]
->;
+> & { elementTypes?: string[] };
 
 /**
  * For the field store we generate a flattened map of path strings
@@ -45,6 +45,13 @@ export function mergeFields(
         return isNumber(objectValue) && isNumber(sourceValue)
           ? objectValue + sourceValue
           : sourceValue;
+      }
+      if (
+        key === 'elementTypes' &&
+        Array.isArray(objectValue) &&
+        Array.isArray(sourceValue)
+      ) {
+        return uniq([...objectValue, ...sourceValue]);
       }
       if (key === 'type') {
         // Avoid the merge of 'Array' with 'Array' case becoming
@@ -83,6 +90,13 @@ export function flattenArray(
   }
 }
 
+function collectArrayElementTypes(type: SchemaType): string[] {
+  if (type.name === 'Array' && 'types' in type) {
+    return type.types.flatMap(collectArrayElementTypes);
+  }
+  return [type.name];
+}
+
 export function flattenFields(
   fields: Record<string, SchemaFieldSubset>,
   nestedFields: SchemaField[]
@@ -95,9 +109,21 @@ export function flattenFields(
     const fieldPathId = getFlattenedPathIdString(field.path);
 
     const existingField = fields[fieldPathId];
-    const newField = pick(field, SCHEMA_FIELD_FIELDS);
+    const newField: SchemaFieldSubset = pick(field, SCHEMA_FIELD_FIELDS);
+    for (const type of field.types) {
+      if (type.name === 'Array' && 'types' in type) {
+        newField.elementTypes = [
+          ...(newField.elementTypes ?? []),
+          ...type.types.flatMap(collectArrayElementTypes),
+        ];
+      }
+    }
 
-    if (existingField && existingField.type === field.type) {
+    if (
+      existingField &&
+      existingField.type === field.type &&
+      !newField.elementTypes?.length
+    ) {
       // Most fields of a page are known already, with the same type
       fields[fieldPathId] = {
         ...existingField,

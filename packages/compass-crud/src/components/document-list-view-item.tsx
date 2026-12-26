@@ -1,12 +1,11 @@
-import React, { useCallback } from 'react';
+import React from 'react';
 import type HadronDocument from '@mongodb-js/hadron-document';
 import { KeylineCard, useMergeRefs } from '@mongodb-js/compass-components';
-import {
-  useChangeQueryBarQuery,
-  useGetQueryBarFilter,
-} from '@mongodb-js/compass-query-bar';
+import { useGetQueryBarFilter } from '@mongodb-js/compass-query-bar';
+import { useUpdateFieldQuery } from '../hooks/use-update-field-query';
 import Document, { type DocumentProps } from './document';
 import { useDocumentItemContextMenu } from './use-document-item-context-menu';
+import { documentCardStyles } from './document-card-styles';
 
 export type DocumentListViewItemProps = {
   doc: HadronDocument;
@@ -19,7 +18,6 @@ export type DocumentListViewItemProps = {
   DocumentProps,
   | 'copyToClipboard'
   | 'removeDocument'
-  | 'replaceDocument'
   | 'updateDocument'
   | 'openInsertDocumentDialog'
 >;
@@ -33,45 +31,34 @@ const DocumentListViewItem: React.FC<DocumentListViewItemProps> = ({
   scrollTriggerRef,
   copyToClipboard,
   removeDocument,
-  replaceDocument,
   updateDocument,
   openInsertDocumentDialog,
 }) => {
   const contextMenuRef = useDocumentItemContextMenu({
     doc,
     isEditable,
+    isTimeSeries,
     copyToClipboard,
     openInsertDocumentDialog,
   });
 
-  const changeQuery = useChangeQueryBarQuery();
+  const updateFieldQuery = useUpdateFieldQuery();
   const getFilter = useGetQueryBarFilter();
-
-  const handleAddToQuery = useCallback(
-    (field: string, value: unknown) => {
-      changeQuery('toggleDistinctValue', {
-        field,
-        value,
-      });
-    },
-    [changeQuery]
-  );
 
   const mergedRef = useMergeRefs([docRef, contextMenuRef]);
 
   return (
-    <KeylineCard ref={mergedRef}>
+    <KeylineCard className={documentCardStyles} ref={mergedRef}>
       {scrollTriggerRef && docIndex === 0 && <div ref={scrollTriggerRef} />}
       <Document
         doc={doc}
         key={doc.uuid}
         query={getFilter}
-        onUpdateQuery={handleAddToQuery}
+        onUpdateQuery={updateFieldQuery}
         editable={isEditable}
         isTimeSeries={isTimeSeries}
         copyToClipboard={copyToClipboard}
         removeDocument={removeDocument}
-        replaceDocument={replaceDocument}
         updateDocument={updateDocument}
         openInsertDocumentDialog={openInsertDocumentDialog}
       />

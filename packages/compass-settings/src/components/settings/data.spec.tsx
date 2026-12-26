@@ -5,11 +5,13 @@ import {
   screen,
   within,
   userEvent,
+  waitFor,
 } from '@mongodb-js/testing-library-compass';
 import { expect } from 'chai';
+import { CompassWebPreferencesAccess } from '@mongodb-js/compass-preferences-model/provider';
 import { Provider } from 'react-redux';
 import configureStore from '../../../test/configure-store';
-import { fetchSettings } from '../../stores/settings';
+import { closeModal, fetchSettings, saveSettings } from '../../stores/settings';
 import { DataSettings } from './data';
 
 describe('DataSettings', function () {
@@ -96,6 +98,111 @@ describe('DataSettings', function () {
       expect(getSettings()).to.have.property(option, 42);
       userEvent.clear(field);
       expect(getSettings()).to.have.property(option, undefined);
+    });
+  });
+
+  it('saves named shortcuts to preferences and discards later unsaved edits', async function () {
+    cleanup();
+    const preferences = new CompassWebPreferencesAccess({}, {}, 'web');
+    store = configureStore({ preferences });
+    await store.dispatch(fetchSettings());
+    render(
+      <Provider store={store}>
+        <DataSettings />
+      </Provider>
+    );
+    userEvent.click(screen.getByRole('button', { name: 'Add shortcut' }));
+    userEvent.type(screen.getByRole('textbox', { name: 'Name' }), 'Yesterday');
+    expect(preferences.getPreferences().dateShortcuts.items).to.be.empty;
+    await store.dispatch(saveSettings());
+    expect(preferences.getPreferences().dateShortcuts.items).to.deep.equal([
+      { name: 'Yesterday', unit: 'day', start: -1, end: 0 },
+    ]);
+    await store.dispatch(fetchSettings());
+    expect(screen.getByRole('textbox', { name: 'Name' })).to.have.value(
+      'Yesterday'
+    );
+    userEvent.click(screen.getByRole('button', { name: 'Reset shortcuts' }));
+    store.dispatch(closeModal());
+    await store.dispatch(fetchSettings());
+    expect(screen.getByRole('textbox', { name: 'Name' })).to.have.value(
+      'Yesterday'
+    );
+  });
+
+  context('query history', function () {
+    let clears: number;
+
+    beforeEach(async function () {
+      cleanup();
+      clears = 0;
+      class PreferencesWithHistory extends CompassWebPreferencesAccess {
+        queryHistory = {
+          add: () => Promise.resolve(false),
+          snapshot: () => Promise.resolve(undefined),
+          size: () => Promise.resolve(0),
+          onSizeChanged: () => () => {},
+          remove: () => Promise.resolve(),
+          clear: () => {
+            clears++;
+            return Promise.resolve();
+          },
+        };
+      }
+      const preferences = new PreferencesWithHistory({}, {}, 'desktop');
+      store = configureStore({ preferences });
+      await store.dispatch(fetchSettings());
+      render(
+        <Provider store={store}>
+          <DataSettings />
+        </Provider>
+      );
+    });
+
+    it('defaults to 500 queries with values and supports other retention limits', async function () {
+      expect(screen.getByTestId('enableQueryHistory')).to.have.property(
+        'checked',
+        true
+      );
+      expect(screen.getByTestId('queryHistoryKeepValues')).to.have.property(
+        'checked',
+        true
+      );
+      expect(getSettings().queryHistoryLimit).to.equal(500);
+      userEvent.click(screen.getByRole('button', { name: /queries to keep/i }));
+      userEvent.click(await screen.findByText('2,000'));
+      await waitFor(() =>
+        expect(getSettings().queryHistoryLimit).to.equal(2_000)
+      );
+      userEvent.click(screen.getByRole('button', { name: /queries to keep/i }));
+      userEvent.click(await screen.findByText('Custom'));
+      const custom = screen.getByRole('spinbutton', {
+        name: 'Custom number of queries',
+      });
+      userEvent.clear(custom);
+      userEvent.type(custom, '5001');
+      userEvent.tab();
+      expect(getSettings().queryHistoryLimit).to.equal(2_000);
+      userEvent.clear(custom);
+      userEvent.type(custom, '99');
+      userEvent.tab();
+      expect(getSettings().queryHistoryLimit).to.equal(2_000);
+      userEvent.clear(custom);
+      userEvent.type(custom, '4321');
+      userEvent.tab();
+      await waitFor(() =>
+        expect(getSettings().queryHistoryLimit).to.equal(4321)
+      );
+    });
+
+    it('requires confirmation before clearing history', async function () {
+      userEvent.click(screen.getByRole('button', { name: 'Clear history' }));
+      expect(clears).to.equal(0);
+      userEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+      expect(clears).to.equal(0);
+      userEvent.click(screen.getByRole('button', { name: 'Clear history' }));
+      userEvent.click(await screen.findByRole('button', { name: 'Delete' }));
+      expect(clears).to.equal(1);
     });
   });
 

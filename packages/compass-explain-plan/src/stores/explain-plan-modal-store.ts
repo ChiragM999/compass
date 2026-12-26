@@ -7,6 +7,12 @@ import { capMaxTimeMSAtPreferenceLimit } from '@mongodb-js/compass-preferences-m
 import type { Action, AnyAction, Reducer } from 'redux';
 import type { ThunkAction } from 'redux-thunk';
 import { openToast } from '@mongodb-js/compass-components';
+import { cloneDeep } from 'lodash';
+import { summarizeExplain } from './explain-plan-comparison';
+import type {
+  ExplainComparisonSummary,
+  ExplainInputSnapshot,
+} from './explain-plan-comparison';
 import type {
   ExplainPlanModalServices,
   OpenExplainPlanModalEvent,
@@ -23,6 +29,9 @@ export function isAction<A extends AnyAction>(
 export type { SerializedExplainPlan };
 
 const ExplainPlanModalActionTypes = {
+  KeepBaseline: 'compass-explain-plan-modal/KeepBaseline',
+  RemoveBaseline: 'compass-explain-plan-modal/RemoveBaseline',
+  Reset: 'compass-explain-plan-modal/Reset',
   CloseExplainPlanModal: 'compass-explain-plan-modal/CloseExplainPlanModal',
   FetchExplainPlanModalLoading:
     'compass-explain-plan-modal/FetchExplainPlanModalLoading',
@@ -45,8 +54,9 @@ type FetchExplainPlanModalLoadingAction = {
 
 type FetchExplainPlanModalSuccessAction = {
   type: typeof ExplainPlanModalActionTypes.FetchExplainPlanModalSuccess;
-  explainPlan: SerializedExplainPlan;
+  explainPlan: SerializedExplainPlan | null;
   rawExplainPlan: unknown;
+  currentSummary: ExplainComparisonSummary | null;
 };
 
 type FetchExplainPlanModalErrorAction = {
@@ -64,6 +74,8 @@ export type ExplainPlanModalState = {
   explainPlan: SerializedExplainPlan | null;
   rawExplainPlan: unknown;
   explainPlanFetchId: number;
+  currentSummary: ExplainComparisonSummary | null;
+  baseline: ExplainComparisonSummary | null;
   operationType: 'query' | 'aggregation' | null;
   initialViewType: 'tree' | 'json';
 };
@@ -84,6 +96,8 @@ export const INITIAL_STATE: ExplainPlanModalState = {
   explainPlan: null,
   rawExplainPlan: null,
   explainPlanFetchId: -1,
+  currentSummary: null,
+  baseline: null,
   operationType: null,
   initialViewType: 'tree',
 };
@@ -92,6 +106,22 @@ export const reducer: Reducer<ExplainPlanModalState, Action> = (
   state = INITIAL_STATE,
   action
 ) => {
+  if (action.type === ExplainPlanModalActionTypes.Reset) {
+    return {
+      ...INITIAL_STATE,
+      namespace: state.namespace,
+      isDataLake: state.isDataLake,
+    };
+  }
+  if (action.type === ExplainPlanModalActionTypes.KeepBaseline) {
+    return state.isModalOpen && state.status === 'ready' && !state.baseline
+      ? { ...state, baseline: state.currentSummary }
+      : state;
+  }
+  if (action.type === ExplainPlanModalActionTypes.RemoveBaseline) {
+    return { ...state, baseline: null };
+  }
+
   if (
     isAction<FetchExplainPlanModalLoadingAction>(
       action,
@@ -102,6 +132,7 @@ export const reducer: Reducer<ExplainPlanModalState, Action> = (
       ...state,
       isModalOpen: true,
       status: 'loading',
+      currentSummary: null,
       error: null,
       explainPlan: null,
       rawExplainPlan: null,
@@ -121,6 +152,7 @@ export const reducer: Reducer<ExplainPlanModalState, Action> = (
       ...state,
       status: 'ready',
       explainPlan: action.explainPlan,
+      currentSummary: action.currentSummary,
       rawExplainPlan: action.rawExplainPlan,
       explainPlanFetchId: -1,
     };
@@ -153,6 +185,7 @@ export const reducer: Reducer<ExplainPlanModalState, Action> = (
       // We don't reset the state completely so that the closing modal content
       // doesn't jump during closing animation
       isModalOpen: false,
+      explainPlanFetchId: -1,
     };
   }
 
@@ -202,12 +235,14 @@ type ExplainFetchResult = {
   rawExplainPlan: unknown;
   operationType: 'query' | 'aggregation';
   namespace: string;
+  currentSummary: ExplainComparisonSummary | null;
 } | null;
 
 // Shared explain fetch helper; does not update modal state.
 const fetchExplainPlanData = (
   event: OpenExplainPlanModalEvent | OpenExplainPlanForInterpretEvent,
-  signal: AbortSignal
+  signal: AbortSignal,
+  captureSummary = false
 ): ExplainPlanModalThunkAction<Promise<ExplainFetchResult>> => {
   return async (
     _dispatch,
@@ -229,6 +264,19 @@ const fetchExplainPlanData = (
 
     let rawExplainPlan: unknown = null;
     let explainPlan: SerializedExplainPlan | null = null;
+    let parsedPlan: ExplainPlan | null = null;
+    let input: ExplainInputSnapshot | null = null;
+
+    function capture(filterOrPipeline: unknown, options: unknown) {
+      if (captureSummary) {
+        input = cloneDeep({
+          namespace,
+          operation: operationType,
+          filterOrPipeline,
+          options,
+        });
+      }
+    }
 
     if (event.aggregation) {
       const { collation, maxTimeMS } = event.aggregation;
@@ -247,17 +295,18 @@ const fetchExplainPlanData = (
         maxTimeMS ?? DEFAULT_MAX_TIME_MS
       );
 
+      const options = { collation, maxTimeMS: maxTimeMSValue };
+      capture(pipeline, options);
       rawExplainPlan = await dataService.explainAggregate(
         namespace,
         pipeline,
-        { collation, maxTimeMS: maxTimeMSValue },
+        options,
         { explainVerbosity, maxTimeMS: maxTimeMSValue, abortSignal: signal }
       );
 
       try {
-        explainPlan = await new ExplainPlan(
-          rawExplainPlan as Stage
-        ).serialize();
+        parsedPlan = new ExplainPlan(rawExplainPlan as Stage);
+        explainPlan = await parsedPlan.serialize();
       } catch (err) {
         log.warn(
           mongoLogId(1_001_000_137),
@@ -286,17 +335,18 @@ const fetchExplainPlanData = (
         queryMaxTimeMS ?? DEFAULT_MAX_TIME_MS
       );
 
+      const explainOptions = { ...options, maxTimeMS: maxTimeMSValue };
+      capture(filter, explainOptions);
       rawExplainPlan = await dataService.explainFind(
         namespace,
         filter,
-        { ...options, maxTimeMS: maxTimeMSValue },
+        explainOptions,
         { explainVerbosity, maxTimeMS: maxTimeMSValue, abortSignal: signal }
       );
 
       try {
-        explainPlan = await new ExplainPlan(
-          rawExplainPlan as Stage
-        ).serialize();
+        parsedPlan = new ExplainPlan(rawExplainPlan as Stage);
+        explainPlan = await parsedPlan.serialize();
       } catch (err) {
         log.warn(
           mongoLogId(1_001_000_192),
@@ -318,7 +368,16 @@ const fetchExplainPlanData = (
     }
 
     return explainPlan
-      ? { explainPlan, rawExplainPlan, operationType, namespace }
+      ? {
+          explainPlan,
+          rawExplainPlan,
+          operationType,
+          namespace,
+          currentSummary:
+            parsedPlan && input && !signal.aborted
+              ? summarizeExplain(parsedPlan, explainPlan, input, !isDataLake)
+              : null,
+        }
       : null;
   };
 };
@@ -328,9 +387,10 @@ export const openExplainPlanModal = (
 ): ExplainPlanModalThunkAction<Promise<void>> => {
   return async (
     dispatch,
-    _getState,
+    getState,
     { dataService, logger: { log, mongoLogId } }
   ) => {
+    abort(getState().explainPlanFetchId);
     const { id: fetchId, signal } = getAbortSignal();
     const operationType = event.query ? 'query' : 'aggregation';
 
@@ -342,14 +402,19 @@ export const openExplainPlanModal = (
     });
 
     try {
-      const result = await dispatch(fetchExplainPlanData(event, signal));
+      const result = await dispatch(fetchExplainPlanData(event, signal, true));
+      if (getState().explainPlanFetchId !== fetchId) return;
       dispatch({
         type: ExplainPlanModalActionTypes.FetchExplainPlanModalSuccess,
         explainPlan: result?.explainPlan ?? null,
         rawExplainPlan: result?.rawExplainPlan ?? null,
+        currentSummary: result?.currentSummary ?? null,
       });
     } catch (err) {
-      if (dataService.isCancelError(err)) {
+      if (
+        getState().explainPlanFetchId !== fetchId ||
+        dataService.isCancelError(err)
+      ) {
         // Cancellation is caused by close modal action — handled there
         return;
       }
@@ -428,6 +493,21 @@ export const closeExplainPlanModal = (): ExplainPlanModalThunkAction<void> => {
     dispatch({
       type: ExplainPlanModalActionTypes.CloseExplainPlanModal,
     });
+  };
+};
+
+export const keepBaseline = (): Action => ({
+  type: ExplainPlanModalActionTypes.KeepBaseline,
+});
+
+export const removeBaseline = (): Action => ({
+  type: ExplainPlanModalActionTypes.RemoveBaseline,
+});
+
+export const resetExplainPlan = (): ExplainPlanModalThunkAction<void> => {
+  return (dispatch, getState) => {
+    abort(getState().explainPlanFetchId);
+    dispatch({ type: ExplainPlanModalActionTypes.Reset });
   };
 };
 

@@ -17,8 +17,12 @@ export function isAction<A extends AnyAction>(
 /**
  * Same as _.isEqual, except it takes key order into account
  */
+// The driver sends undefined as null
+const options = { ignoreUndefined: false };
+
 export function isQueryEqual(value: Document, other: Document): boolean {
   return (
-    value === other || isEqual(BSON.serialize(value), BSON.serialize(other))
+    value === other ||
+    isEqual(BSON.serialize(value, options), BSON.serialize(other, options))
   );
 }

@@ -9,18 +9,8 @@ import HadronDocument, { Document } from '@mongodb-js/hadron-document';
 import type { PreferencesAccess } from '@mongodb-js/compass-preferences-model/provider';
 import { capMaxTimeMSAtPreferenceLimit } from '@mongodb-js/compass-preferences-model/provider';
 import { ParseMode, toJSString, parse } from '@mongodb-js/shell-bson-parser';
-import type { Stage } from '@mongodb-js/explain-plan-helper';
 import { ExplainPlan } from '@mongodb-js/explain-plan-helper';
-import {
-  BSONSymbol,
-  calculateObjectSize,
-  Decimal128,
-  Double,
-  EJSON,
-  Int32,
-  Long,
-  serialize,
-} from 'bson';
+import { Code, DBRef, EJSON, serialize } from 'bson';
 import type {
   FavoriteQueryStorage,
   FavoriteQueryStorageAccess,
@@ -51,6 +41,7 @@ import type { TrackFunction } from '@mongodb-js/compass-telemetry';
 import type { CollationOptions, MongoServerError } from 'mongodb';
 import configureActions from '../actions';
 import type { DataService } from '../utils/data-service';
+import { createPageValueSource } from '../utils/page-values';
 import {
   openBulkDeleteFailureToast,
   openBulkDeleteProgressToast,
@@ -74,13 +65,31 @@ import {
   objectContainsRegularExpression,
   validateSort,
 } from '../utils';
+import {
+  BSON_UNDEFINED_ERROR,
+  EXTENDED_JSON_ERROR,
+  EXTENDED_JSON_HEADER,
+  getJSONDocumentEditRestriction,
+  toWriteShellText,
+} from '../utils/ejson-conversion';
+import {
+  ArrayElementChangedError,
+  containsBSONUndefined,
+  findBSONUndefinedPath,
+  hasUnknownFieldOrder,
+  changedList,
+  listChanged,
+  planDocumentReplacement,
+  planDocumentUpdate,
+  projectConflict,
+  sameBSON,
+} from './document-conflict';
 import { BaseRefluxStore } from './base-reflux-store';
 import configureGridStore from './grid-store';
 import type { GridStore, TableHeaderType } from './grid-store';
 
 export type BSONObject = TypeCastMap['Object'];
 export type BSONArray = TypeCastMap['Array'];
-type Mutable<T> = { -readonly [P in keyof T]: T[P] };
 export type CopyDocumentFormat = 'ejson' | 'shell-syntax';
 
 export type EmittedAppRegistryEvents =
@@ -100,16 +109,16 @@ export type CrudActions = {
       rowIndex: number;
     }
   ): void;
-  updateDocument(doc: Document): Promise<void>;
+  updateDocument(doc: Document, review?: boolean): Promise<void>;
   removeDocument(doc: Document): Promise<void>;
   replaceDocument(
     doc: Document,
-    options?: { replacement: BSONObject; force: boolean }
+    options: { replacement: BSONObject; force: boolean; review?: boolean }
   ): Promise<void>;
   openInsertDocumentDialog(doc: BSONObject, cloned: boolean): Promise<void>;
   copyToClipboard(doc: Document, format?: CopyDocumentFormat): void; //XXX
   openBulkDeleteDialog(): void;
-  runBulkUpdate(): Promise<void>;
+  runBulkUpdate(visibleText?: string): Promise<void>;
   closeBulkDeleteDialog(): void;
   runBulkDelete(): Promise<void>;
   openQueryExportToLanguageDialog(): void;
@@ -293,7 +302,8 @@ export async function fetchDocuments(
         canCalculateDocSize &&
         !signal?.aborted &&
         err instanceof Error &&
-        err.name === 'MongoServerError'
+        err.name === 'MongoServerError' &&
+        !isFindTimeout(err)
       ) {
         return await read(false, options);
       }
@@ -436,8 +446,15 @@ type InsertState = {
   inProgress?: boolean;
 };
 
+export const CONDITION_BULK_WRITE_BLOCK_REASON =
+  'Finish editing the filter conditions and run Find to enable bulk writes.';
+
+const REOPEN_BULK_DIALOG_REASON =
+  'Filter conditions changed. Close this dialog and reopen it after running Find.';
+
 type BulkUpdateState = {
   isOpen: boolean;
+  writeBlockedReason?: string;
   updateText: string;
   preview: UpdatePreview;
   syntaxError?: Error;
@@ -459,6 +476,7 @@ export type TableState = {
 };
 
 export type BulkDeleteState = {
+  writeBlockedReason?: string;
   previews: Document[];
   status: 'open' | 'closed' | 'in-progress';
   affected?: number;
@@ -484,6 +502,20 @@ export function eligibleBulkQuery(
   return displayed;
 }
 
+export function isFindTimeout(error: Error) {
+  if (error.name !== 'MongoServerError' || !('code' in error)) {
+    return false;
+  }
+  const { code } = error;
+  return (
+    code === 50 ||
+    (typeof code === 'object' &&
+      code !== null &&
+      'value' in code &&
+      code.value === 50)
+  );
+}
+
 type CrudState = {
   displayedQuery: Query | null;
   ns: string;
@@ -499,12 +531,19 @@ type CrudState = {
   count: number | null;
   insert: InsertState;
   bulkUpdate: BulkUpdateState;
+  conditionBulkWriteBlocked: boolean;
   table: TableState;
   isDataLake: boolean;
   isReadonly: boolean;
   isTimeSeries: boolean;
   status: DOCUMENTS_STATUSES;
-  lastCountRunMaxTimeMS: number;
+  estimatedCount?: number;
+  canRetryCount?: boolean;
+  retryingCount?: boolean;
+  canRetryFind?: boolean;
+  queryTimeMS?: number;
+  queryIndex?: string;
+  queryCollectionScan?: 'all' | 'some';
   debouncingLoad: boolean;
   loadingCount: boolean;
   loadingMore: number;
@@ -556,8 +595,16 @@ class CrudStoreImpl
   insertDialogRequestId = 0;
   insertPending = false;
   refreshController?: AbortController;
+  private countRetryController?: AbortController;
+  private countQuery?: Query;
+  private failedFind?: Query;
+  private pendingSavedBulkUpdate?: symbol;
+  private conditionBulkWriteEpoch = 0;
+  private parsedBulkUpdate?: BSONObject | BSONObject[];
   displayedSort?: Query['sort'];
   disposed = false;
+  conflictReviewController?: AbortController;
+  private conflictReadControllers = new Map<Document, AbortController>();
 
   constructor(
     options: CrudStoreOptions & CrudStoreActionsOptions,
@@ -612,8 +659,16 @@ class CrudStoreImpl
       page: 0,
       view: this.getInitialDocumentView(),
       count: null,
+      estimatedCount: undefined,
+      canRetryCount: false,
+      retryingCount: false,
+      canRetryFind: false,
+      queryTimeMS: undefined,
+      queryIndex: undefined,
+      queryCollectionScan: undefined,
       insert: this.getInitialInsertState(),
       bulkUpdate: this.getInitialBulkUpdateState(),
+      conditionBulkWriteBlocked: false,
       bulkDelete: this.getInitialBulkDeleteState(),
       table: this.getInitialTableState(),
       isDataLake,
@@ -625,7 +680,6 @@ class CrudStoreImpl
       loadingCount: false,
       loadingMore: 0,
       incompleteResult: false,
-      lastCountRunMaxTimeMS: COUNT_MAX_TIME_MS_CAP,
       shardKeys: null,
       resultId: resultId(),
       isWritable: this.instance.isWritable,
@@ -762,37 +816,30 @@ class CrudStoreImpl
    * @param {Document} doc - The hadron document.
    */
   async removeDocument(doc: Document) {
-    if (doc.writePending || doc.isJSONEditing) return;
+    if (this.state.isTimeSeries || doc.writePending || doc.isJSONEditing)
+      return;
     this.track(
       'Document Deleted',
       { mode: this.modeForTelemetry() },
       this.connectionInfoRef.current
     );
-    const { resultId, shardKeys, ns } = this.state;
+    const { resultId, ns } = this.state;
     if (doc.get('_id')) {
       doc.onRemoveStart();
       try {
-        const query = doc.getQueryForOriginalKeysAndValuesForSpecifiedKeys({
-          alwaysIncludeKeys: [
-            ['_id'],
-            ...Object.keys(shardKeys ?? {}).map((key) => key.split('.')),
-          ],
+        const identity = this.documentIdentity(doc);
+        const result = await this.dataService.deleteOne(ns, identity, {
+          collation: { locale: 'simple' },
         });
-        const result = await this.dataService.deleteOne(
-          ns,
-          Object.fromEntries(
-            Object.entries(query).map(([key, value]) => [
-              key,
-              key === '$expr' ? value : { $eq: value },
-            ])
-          ),
-          { collation: { locale: 'simple' } }
-        );
         if (!result.acknowledged) {
           throw new Error('The delete was not acknowledged.');
         }
         if (result.deletedCount === 0) {
-          throw new Error('The document was modified or deleted.');
+          throw new Error(
+            hasUnknownFieldOrder(identity)
+              ? UNKNOWN_ID_ORDER_ERROR
+              : 'The document was modified or deleted.'
+          );
         }
         // emit on the document(list view) and success state(json view)
         doc.onRemoveSuccess();
@@ -833,7 +880,7 @@ class CrudStoreImpl
    * @param {Document} doc A HadronDocument instance
    * @returns {boolean} Whether updating is allowed.
    */
-  async _verifyUpdateAllowed(ns: string, doc: Document) {
+  async _verifyUpdateAllowed(ns: string, doc: Document, original?: BSONObject) {
     if (this.dataService.getCSFLEMode?.() === 'enabled') {
       // Editing the document and then being informed that
       // doing so is disallowed might not be great UX, but
@@ -841,7 +888,7 @@ class CrudStoreImpl
       // it's probably not worth spending too much time on this.
       const isAllowed = await this.dataService.isUpdateAllowed?.(
         ns,
-        doc.generateOriginalObject()
+        original ?? doc.generateOriginalObject()
       );
       if (!isAllowed) {
         doc.onUpdateError(
@@ -895,97 +942,13 @@ class CrudStoreImpl
    *
    * @param {Document} doc - The hadron document.
    */
-  async updateDocument(doc: Document) {
-    if (doc.writePending || doc.isJSONEditing || doc.markedForDeletion) return;
-    doc.completeEdits();
-    if (doc.getInvalidElements().size) {
-      doc.onUpdateError(new Error('The document contains invalid fields.'));
-      return;
-    }
-    this.track(
-      'Document Updated',
-      { mode: this.modeForTelemetry() },
-      this.connectionInfoRef.current
-    );
-    const { resultId } = this.state;
-    try {
-      doc.onUpdateStart();
-      // We add the shard keys here, if there are any, because that is
-      // required for updated documents in sharded collections.
-      const { query, updateDoc } =
-        doc.generateUpdateUnlessChangedInBackgroundQuery(
-          // '.' in shard keys means nested doc
-          {
-            alwaysIncludeKeys: Object.keys(this.state.shardKeys || {}).map(
-              (key) => key.split('.')
-            ),
-          }
-        );
-      this.logger.debug('Performing findOneAndUpdate', { query, updateDoc });
-
-      if (Object.keys(updateDoc).length === 0) {
-        doc.onUpdateError(EMPTY_UPDATE_ERROR);
-        return;
-      }
-
-      if (!(await this._verifyUpdateAllowed(this.state.ns, doc))) {
-        // _verifyUpdateAllowed emitted update-error
-        return;
-      }
-      const [error, d] = await findAndModifyWithFLEFallback(
-        this.dataService,
-        this.state.ns,
-        query,
-        updateDoc,
-        'update'
-      );
-
-      if (error) {
-        if (
-          error.codeName === 'InvalidPipelineOperator' &&
-          error.message.match(/\$[gs]etField/)
-        ) {
-          const nbsp = '\u00a0';
-          error.message += ` (Updating fields whose names contain dots or start with $ require MongoDB${nbsp}5.0 or above.)`;
-        }
-        doc.onUpdateError(error as Error);
-      } else if (d) {
-        this.recordSavedDocument(doc, resultId, d);
-        doc.onUpdateSuccess(d);
-        this.connectionScopedAppRegistry.emit('documents-refreshed', {
-          ns: this.state.ns,
-        });
-        const docs = this.replaceVisibleDocument(doc, resultId, d);
-        if (docs) {
-          this.setState({ docs });
-        }
-      } else {
-        doc.onUpdateBlocked();
-      }
-    } catch (err: any) {
-      doc.onUpdateError(
-        new Error(
-          `An error occured when attempting to update the document: ${String(
-            err.message
-          )}`
-        )
-      );
-    }
-  }
-
-  /**
-   * Replace the document in the database with the provided document.
-   *
-   * @param {Document} doc - The hadron document.
-   */
-  async replaceDocument(
-    doc: Document,
-    options?: { replacement: BSONObject; force: boolean }
-  ) {
+  async updateDocument(doc: Document, review = false) {
     if (
+      this.state.isTimeSeries ||
       doc.writePending ||
+      doc.isJSONEditing ||
       doc.markedForDeletion ||
-      (doc.isJSONEditing && !options)
+      (review && doc.updateBlockedReason !== 'conflict')
     )
       return;
     doc.completeEdits();
@@ -999,143 +962,467 @@ class CrudStoreImpl
       this.connectionInfoRef.current
     );
     const { resultId } = this.state;
+    const refresh = this.refreshController;
     try {
       doc.onUpdateStart();
+      if (review) {
+        if (!(await this._verifyUpdateAllowed(this.state.ns, doc))) return;
+        await this.reviewDocument(doc, resultId, this.documentIdentity(doc));
+        return;
+      }
+      const { query: baseline, updateDoc } =
+        doc.generateUpdateUnlessChangedInBackgroundQuery({
+          alwaysIncludeKeys: Object.keys(this.state.shardKeys ?? {}).map(
+            (key) => key.split('.')
+          ),
+        });
+      assertNoBSONUndefined(updateDoc);
+      if (!Object.keys(updateDoc).length) {
+        doc.onUpdateError(EMPTY_UPDATE_ERROR);
+        return;
+      }
+      if (!(await this._verifyUpdateAllowed(this.state.ns, doc))) return;
 
-      if (!(await this._verifyUpdateAllowed(this.state.ns, doc))) {
-        // _verifyUpdateAllowed emitted update-error
+      const identity = this.documentIdentity(doc);
+      const plan = planDocumentUpdate(
+        identity,
+        updateDoc,
+        doc.doc,
+        doc.getUpdatePaths(),
+        baseline
+      );
+      if (plan.readFirst) {
+        const signal = refresh?.signal.aborted ? undefined : refresh?.signal;
+        const current = await this.readConflictDocument(identity, signal);
+        if (signal?.aborted || this.disposed) {
+          doc.onUpdateBlocked();
+          return;
+        }
+        if (!current || !plan.matches(current)) {
+          if (current && !plan.listMatches(current))
+            throw new ArrayElementChangedError();
+          if (current) doc.onUpdateBlocked();
+          else markDocumentMissing(doc, identity);
+          return;
+        }
+      }
+      const query = plan.filter;
+      this.logger.debug('Performing findOneAndUpdate');
+      const [error, d] = await findAndModifyWithFLEFallback(
+        this.dataService,
+        this.state.ns,
+        query,
+        updateDoc,
+        'update',
+        this.guardedWriteOptions()
+      );
+
+      if (error) {
+        if (
+          error.codeName === 'InvalidPipelineOperator' &&
+          error.message.match(/\$[gs]etField/)
+        ) {
+          const nbsp = '\u00a0';
+          error.message += ` (Updating fields whose names contain dots or start with $ require MongoDB${nbsp}5.0 or above.)`;
+        }
+        doc.onUpdateError(this.saveError(error));
+      } else if (d) {
+        this.finishDocumentUpdate(doc, resultId, d);
+      } else {
+        await this.markDocumentConflict(doc, resultId, refresh);
+      }
+    } catch (error) {
+      if (error instanceof ArrayElementChangedError) {
+        doc.onUpdateError(error);
+        return;
+      }
+      doc.onUpdateError(
+        new Error(
+          `An error occurred when attempting to update the document: ${error instanceof Error ? error.message : String(error)}`
+        )
+      );
+    }
+  }
+
+  private finishDocumentUpdate(
+    doc: Document,
+    resultId: number,
+    updated: BSONObject
+  ) {
+    this.recordSavedDocument(doc, resultId, updated);
+    doc.onUpdateSuccess(updated);
+    this.connectionScopedAppRegistry.emit('documents-refreshed', {
+      ns: this.state.ns,
+    });
+    const docs = this.replaceVisibleDocument(doc, resultId, updated);
+    if (docs) this.setState({ docs });
+  }
+
+  private documentIdentity(
+    doc: Document,
+    includableEncryptedKeys?: string[][]
+  ): BSONObject {
+    if (!Object.hasOwn(doc.doc, '_id')) {
+      throw new Error('Cannot save a document without an _id field.');
+    }
+    const shardKeys = Object.keys(this.state.shardKeys ?? {});
+    for (const key of ['_id', ...shardKeys]) {
+      let value: unknown = doc.doc;
+      let present = true;
+      for (const segment of key.split('.')) {
+        if (
+          !value ||
+          typeof value !== 'object' ||
+          !Object.hasOwn(value, segment)
+        ) {
+          present = false;
+          break;
+        }
+        value = Reflect.get(value, segment);
+      }
+      if (!present) continue;
+      const field = key === '_id' ? 'an _id' : `a shard key (${key})`;
+      if (containsBSONUndefined(value)) {
+        throw new Error(
+          `This document has ${field} containing BSON undefined. The document cannot be changed or deleted.`
+        );
+      }
+    }
+    const { $expr, ...keys } =
+      doc.getQueryForOriginalKeysAndValuesForSpecifiedKeys({
+        alwaysIncludeKeys: [['_id'], ...shardKeys.map((key) => key.split('.'))],
+        includableEncryptedKeys,
+      });
+    if (!$expr) {
+      for (const key of shardKeys) {
+        if (!Object.hasOwn(keys, key)) {
+          Object.defineProperty(keys, key, { value: null, enumerable: true });
+        }
+      }
+    }
+    return {
+      _id: { $eq: doc.doc._id },
+      ...Object.fromEntries(
+        Object.entries(keys).map(([key, value]) => [key, { $eq: value }])
+      ),
+      ...($expr ? { $expr } : {}),
+    };
+  }
+
+  private guardedWriteOptions() {
+    return {
+      ...GUARDED_WRITE_OPTIONS,
+      maxTimeMS: Math.max(
+        MIN_WRITE_TIME_LIMIT_MS,
+        capMaxTimeMSAtPreferenceLimit(this.preferences, undefined) ?? 0
+      ),
+    };
+  }
+
+  private saveError(error: { message: string; code?: number; name?: string }) {
+    // A timeout while waiting for the write concern comes after the write.
+    if (error.code === 50 && error.name !== 'MongoWriteConcernError') {
+      return new Error(
+        this.instance.topologyDescription.type === 'Sharded'
+          ? 'The save took too long and was stopped. Refresh to see whether it was saved.'
+          : 'The save took too long and was stopped. Nothing was saved.'
+      );
+    }
+    return error instanceof Error ? error : new Error(error.message);
+  }
+
+  private async readConflictDocument(
+    identity: BSONObject,
+    signal?: AbortSignal
+  ) {
+    const { promoteValues, bsonRegExp, collation } = GUARDED_WRITE_OPTIONS;
+    const documents = await this.dataService.find(
+      this.state.ns,
+      identity,
+      {
+        promoteValues,
+        bsonRegExp,
+        collation,
+        readPreference: 'primary',
+        maxTimeMS: capMaxTimeMSAtPreferenceLimit(this.preferences, undefined),
+        limit: 2,
+      },
+      signal && { abortSignal: signal }
+    );
+    if (documents.length > 1) {
+      throw new Error(
+        'More than one document matched the original _id and shard keys.'
+      );
+    }
+    return documents[0];
+  }
+
+  private async markDocumentConflict(
+    doc: Document,
+    resultId: number,
+    refresh: AbortController | undefined
+  ) {
+    if (
+      this.disposed ||
+      this.state.resultId !== resultId ||
+      this.refreshController !== refresh ||
+      refresh?.signal.aborted
+    ) {
+      doc.onUpdateBlocked();
+      return;
+    }
+    this.conflictReadControllers.get(doc)?.abort();
+    const controller = new AbortController();
+    this.conflictReadControllers.set(doc, controller);
+    const { signal } = controller;
+    try {
+      const identity = this.documentIdentity(doc);
+      const current = await this.readConflictDocument(identity, signal);
+      if (signal.aborted || current) doc.onUpdateBlocked();
+      else markDocumentMissing(doc, identity);
+    } catch (error) {
+      if (!signal.aborted) throw error;
+      doc.onUpdateBlocked();
+    } finally {
+      if (this.conflictReadControllers.get(doc) === controller) {
+        this.conflictReadControllers.delete(doc);
+      }
+    }
+  }
+
+  cancelConflictReads() {
+    this.conflictReviewController?.abort();
+    for (const controller of this.conflictReadControllers.values()) {
+      controller.abort();
+    }
+    this.conflictReadControllers.clear();
+  }
+
+  private async reviewDocument(
+    doc: Document,
+    resultId: number,
+    identity: BSONObject,
+    replacement?: BSONObject,
+    encryptedReplacement = false
+  ) {
+    const controller = new AbortController();
+    this.conflictReviewController?.abort();
+    this.conflictReviewController = controller;
+    const { signal } = controller;
+    const { ns } = this.state;
+    try {
+      const modal = await import('../components/document-conflict-review.js');
+      const paths = replacement ? [] : doc.getUpdatePaths();
+      const edited = replacement ?? doc.generateObject();
+      const { updateDoc } = replacement
+        ? { updateDoc: undefined }
+        : doc.generateUpdateUnlessChangedInBackgroundQuery();
+      if (updateDoc && !paths.length) throw EMPTY_UPDATE_ERROR;
+      if (updateDoc) assertNoBSONUndefined(updateDoc);
+      const encrypted =
+        !replacement && this.dataService.getCSFLEMode?.() === 'enabled'
+          ? (await this.dataService.knownSchemaForCollection(ns))
+              .encryptedFields.encryptedFields
+          : [];
+      const touchesEncryptedField = paths.some((path) =>
+        encrypted.some((encryptedPath) => {
+          const keys = path
+            .filter((segment) => !segment.isArrayIndex)
+            .map(({ key }) => key);
+          return keys
+            .slice(0, encryptedPath.length)
+            .every((key, index) => key === encryptedPath[index]);
+        })
+      );
+      let changedAgain = false;
+      while (!signal.aborted && !this.disposed) {
+        const current = await this.readConflictDocument(identity, signal);
+        if (!current) {
+          markDocumentMissing(doc, identity);
+          return;
+        }
+        if (!(await this._verifyUpdateAllowed(ns, doc, current))) return;
+
+        if (
+          replacement
+            ? listChanged(doc.doc, current)
+            : changedList(doc.doc, current, paths)
+        )
+          throw new ArrayElementChangedError();
+
+        const plan =
+          updateDoc && planDocumentUpdate(identity, updateDoc, current, paths);
+        const replacePlan =
+          replacement && !encryptedReplacement
+            ? planDocumentReplacement(identity, current, replacement)
+            : undefined;
+        if (signal.aborted || this.disposed) break;
+        const confirmed = await modal.reviewDocumentConflict({
+          ...(replacement
+            ? {
+                before: current,
+                after: replacement,
+                retained: [],
+                reviewedElements: {},
+              }
+            : projectConflict(doc.doc, current, edited, paths)),
+          replacement: Boolean(replacement),
+          changedAgain,
+          blocked: touchesEncryptedField
+            ? 'Compass cannot safely update these encrypted fields from the review.'
+            : undefined,
+          signal,
+        });
+        if (
+          !confirmed ||
+          touchesEncryptedField ||
+          signal.aborted ||
+          this.disposed
+        )
+          break;
+
+        if (
+          (replacement && (!replacePlan || replacePlan.readFirst)) ||
+          plan?.readFirst
+        ) {
+          const latest = await this.readConflictDocument(identity, signal);
+          if (!latest) {
+            markDocumentMissing(doc, identity);
+            return;
+          }
+          if (signal.aborted || this.disposed) break;
+          if (
+            replacement ? !sameBSON(current, latest) : !plan?.matches(latest)
+          ) {
+            changedAgain = true;
+            continue;
+          }
+        }
+        const [error, saved] = await findAndModifyWithFLEFallback(
+          this.dataService,
+          ns,
+          replacePlan?.filter ?? plan?.filter ?? identity,
+          replacement ?? updateDoc ?? {},
+          replacement ? 'replace' : 'update',
+          this.guardedWriteOptions()
+        );
+        if (error) {
+          doc.onUpdateError(this.saveError(error));
+          return;
+        }
+        if (saved) {
+          this.finishDocumentUpdate(doc, resultId, saved);
+          return;
+        }
+        changedAgain = true;
+      }
+      doc.onUpdateBlocked();
+    } catch (error) {
+      if (!signal.aborted) throw error;
+      doc.onUpdateBlocked();
+    } finally {
+      if (this.conflictReviewController === controller) {
+        this.conflictReviewController = undefined;
+      }
+    }
+  }
+
+  async replaceDocument(
+    doc: Document,
+    options: { replacement: BSONObject; force: boolean; review?: boolean }
+  ) {
+    if (this.state.isTimeSeries || doc.writePending || doc.markedForDeletion)
+      return;
+    const reason = doc.updateBlockedReason;
+    if (reason === 'deleted') return;
+    doc.completeEdits();
+    if (doc.getInvalidElements().size) {
+      doc.onUpdateError(new Error('The document contains invalid fields.'));
+      return;
+    }
+    this.track(
+      'Document Updated',
+      { mode: this.modeForTelemetry() },
+      this.connectionInfoRef.current
+    );
+    const { resultId, ns } = this.state;
+    const refresh = this.refreshController;
+    try {
+      doc.onUpdateStart();
+      if (!(await this._verifyUpdateAllowed(ns, doc))) return;
+
+      const replacement = { ...options.replacement };
+      assertNoBSONUndefined(replacement);
+      if (mayContainNormalizedUndefined(doc.doc, replacement)) {
+        throw new Error(BSON_UNDEFINED_ERROR);
+      }
+      const csfleEnabled = this.dataService.getCSFLEMode?.() === 'enabled';
+      const schema = csfleEnabled
+        ? await this.dataService.knownSchemaForCollection(ns)
+        : undefined;
+      const identity = this.documentIdentity(
+        doc,
+        schema?.encryptedFields.equalityQueryableEncryptedFields
+      );
+
+      const editRestriction = getJSONDocumentEditRestriction(doc);
+      if (editRestriction) throw new Error(editRestriction);
+      if (
+        replacement.__safeContent__ &&
+        schema?.hasSchema &&
+        isEqual(
+          replacement.__safeContent__,
+          doc.generateOriginalObject().__safeContent__
+        )
+      ) {
+        // SERVER-66662 rejects writes of this field on Queryable Encryption collections.
+        delete replacement.__safeContent__;
+      }
+
+      const encrypted = Boolean(schema?.encryptedFields.encryptedFields.length);
+      if (options.review && reason === 'conflict') {
+        await this.reviewDocument(
+          doc,
+          resultId,
+          identity,
+          replacement,
+          encrypted
+        );
         return;
       }
 
-      const guarded = options && !options.force;
-      const object = options
-        ? { ...options.replacement }
-        : doc.generateObject();
-      const original = doc.doc;
-      const queryKeyInclusionOptions: Mutable<
-        Parameters<
-          typeof doc.getQueryForOriginalKeysAndValuesForSpecifiedKeys
-        >[0]
-      > = {
-        alwaysIncludeKeys: [
-          ['_id'],
-          // '.' in shard keys means nested doc
-          ...Object.keys(this.state.shardKeys || {}).map((key) =>
-            key.split('.')
-          ),
-        ],
-      };
-
-      const csfleEnabled = this.dataService.getCSFLEMode?.() === 'enabled';
-      if (csfleEnabled) {
-        const knownSchemaForCollection =
-          await this.dataService.knownSchemaForCollection(this.state.ns);
-
-        if (
-          guarded &&
-          knownSchemaForCollection.encryptedFields.encryptedFields.length
-        ) {
-          throw new Error(
-            'Cannot verify the original document for a JSON replacement on this encrypted collection.'
-          );
+      const plan = encrypted
+        ? undefined
+        : planDocumentReplacement(identity, doc.doc, replacement);
+      if (!plan || plan.readFirst) {
+        const signal = refresh?.signal.aborted ? undefined : refresh?.signal;
+        const current = await this.readConflictDocument(identity, signal);
+        if (signal?.aborted || this.disposed) {
+          doc.onUpdateBlocked();
+          return;
         }
-
-        // The find/query portion will typically exclude encrypted fields,
-        // because those cannot be queried to make sure that the original
-        // value matches the current one; however, if we know that the
-        // field is equality-searchable, we can (and should) still include it.
-        queryKeyInclusionOptions.includableEncryptedKeys =
-          knownSchemaForCollection.encryptedFields.equalityQueryableEncryptedFields;
-
-        if (
-          object.__safeContent__ &&
-          isEqual(
-            object.__safeContent__,
-            doc.generateOriginalObject().__safeContent__
-          ) &&
-          knownSchemaForCollection.hasSchema
-        ) {
-          // SERVER-66662 blocks writes of __safeContent__ for queryable-encryption-enabled
-          // collections. We remove it unless it was edited, in which case we assume that the
-          // user really knows what they are doing.
-          delete object.__safeContent__;
+        if (!current || !sameBSON(doc.doc, current)) {
+          if (current) doc.onUpdateBlocked();
+          else markDocumentMissing(doc, identity);
+          return;
         }
       }
-
-      const identity = doc.getQueryForOriginalKeysAndValuesForSpecifiedKeys(
-        queryKeyInclusionOptions
+      const [error, saved] = await findAndModifyWithFLEFallback(
+        this.dataService,
+        ns,
+        plan?.filter ?? identity,
+        replacement,
+        'replace',
+        this.guardedWriteOptions()
       );
-      let error: ErrorOrResult[0];
-      let d: BSONObject | null | undefined;
-      if (options && (!csfleEnabled || guarded)) {
-        if (!Object.hasOwn(original, '_id')) {
-          throw new Error(
-            'Cannot replace documents that do not have an _id field.'
-          );
-        }
-        const { $expr, ...keys } = identity;
-        const identityQuery = Object.fromEntries(
-          Object.entries(keys).map(([key, value]) => [key, { $eq: value }])
-        );
-        if (guarded && depthOf(original) > MAX_GUARDED_DEPTH) {
-          doc.onUpdateBlocked('guard-unavailable');
-          return;
-        }
-        const precondition = guarded ? unchangedDocument(original) : undefined;
-        if (precondition && !canSendWith(precondition, object)) {
-          doc.onUpdateBlocked('guard-unavailable');
-          return;
-        }
-        const expression =
-          $expr && precondition
-            ? { $and: [$expr, precondition] }
-            : ($expr ?? precondition);
-        const query = {
-          ...identityQuery,
-          ...(expression ? { $expr: expression } : {}),
-        };
-        d = await this.dataService.findOneAndReplace(
-          this.state.ns,
-          query,
-          object,
-          {
-            returnDocument: 'after',
-            promoteValues: false,
-            bsonRegExp: true,
-            collation: { locale: 'simple' },
-          }
-        );
-      } else {
-        this.logger.debug('Performing findOneAndReplace', {
-          query: identity,
-          object,
-        });
-        [error, d] = await findAndModifyWithFLEFallback(
-          this.dataService,
-          this.state.ns,
-          identity,
-          object,
-          'replace'
-        );
-      }
       if (error) {
-        doc.onUpdateError(error as Error);
-      } else if (d) {
-        this.recordSavedDocument(doc, resultId, d);
-        doc.onUpdateSuccess(d);
-        this.connectionScopedAppRegistry.emit('documents-refreshed', {
-          ns: this.state.ns,
-        });
-        const docs = this.replaceVisibleDocument(doc, resultId, d);
-        if (docs) {
-          this.setState({ docs });
-        }
+        doc.onUpdateError(this.saveError(error));
+        return;
+      }
+      if (saved) {
+        this.finishDocumentUpdate(doc, resultId, saved);
       } else {
-        doc.onUpdateBlocked(
-          guarded && hasReorderedKeys(original)
-            ? 'guard-unavailable'
-            : 'conflict'
-        );
+        await this.markDocumentConflict(doc, resultId, refresh);
       }
     } catch (error) {
       doc.onUpdateError(
@@ -1184,11 +1471,15 @@ class CrudStoreImpl
     page: number,
     status: DOCUMENTS_STATUSES,
     shardKeys = this.state.shardKeys,
-    displayedQuery = this.state.displayedQuery
+    displayedQuery = this.state.displayedQuery,
+    queryTimeMS?: number
   ) {
     const { first, remaining } = batch;
     // Merge into the live page so an edit or deletion during getMore survives.
-    if (first) this.savedIds.clear();
+    if (first) {
+      this.cancelConflictReads();
+      this.savedIds.clear();
+    }
     const visible = this.state.docs ?? [];
     const docs = first
       ? batch.docs
@@ -1208,6 +1499,7 @@ class CrudStoreImpl
             debouncingLoad: false,
           }
         : {}),
+      ...(queryTimeMS !== undefined ? { queryTimeMS } : {}),
       docs,
       start: docs.length ? offset + 1 : 0,
       end: docs.length ? offset + docs.length : 0,
@@ -1325,6 +1617,7 @@ class CrudStoreImpl
         );
         return;
       }
+      this.cancelConflictReads();
       this.setState({
         error: error instanceof Error ? error : new Error(String(error)),
         debouncingLoad: false,
@@ -1364,6 +1657,7 @@ class CrudStoreImpl
    * Closing the bulk update dialog just resets the state to the default.
    */
   closeBulkUpdateModal() {
+    this.parsedBulkUpdate = undefined;
     this.state.bulkUpdate.previewAbortController?.abort();
     this.setState({ bulkUpdate: this.getInitialBulkUpdateState() });
   }
@@ -1426,15 +1720,27 @@ class CrudStoreImpl
       csfleState.state = 'csfle-disabled';
     }
 
+    const insertView = 'shell';
+    const value = hadronDoc.generateObject();
+    let editorText = toWriteShellText(value) ?? '';
+    if (editorText.includes(`// ${EXTENDED_JSON_ERROR}`)) {
+      const legacy = toJSString(value);
+      if (legacy) {
+        try {
+          if (sameBSON(value, await parseShellBSON(legacy)))
+            editorText = legacy;
+        } catch {
+          // The error in the generated editor text remains actionable.
+        }
+      }
+    }
     if (requestId !== this.insertDialogRequestId || this.disposed) {
       return;
     }
-    const insertView = 'shell';
-
     this.setState({
       insert: {
         doc: hadronDoc,
-        editorText: serializeInsertDocument(insertView, hadronDoc),
+        editorText,
         insertView,
         error: undefined,
         csfleState,
@@ -1446,8 +1752,45 @@ class CrudStoreImpl
     });
   }
 
+  private isConditionBulkWriteBlocked(): boolean {
+    return this.queryBar.isBulkWriteBlocked?.() ?? false;
+  }
+
+  updateConditionBulkWriteGuard() {
+    if (this.disposed) return;
+    const blocked = this.isConditionBulkWriteBlocked();
+    if (blocked === this.state.conditionBulkWriteBlocked) return;
+    const { bulkUpdate, bulkDelete } = this.state;
+    if (blocked) {
+      this.conditionBulkWriteEpoch++;
+      this.cancelPendingSavedBulkUpdate();
+    }
+    this.setState({
+      conditionBulkWriteBlocked: blocked,
+      ...(blocked &&
+        bulkUpdate.isOpen && {
+          bulkUpdate: {
+            ...bulkUpdate,
+            writeBlockedReason: REOPEN_BULK_DIALOG_REASON,
+          },
+        }),
+      ...(blocked &&
+        bulkDelete.status === 'open' && {
+          bulkDelete: {
+            ...bulkDelete,
+            writeBlockedReason: REOPEN_BULK_DIALOG_REASON,
+          },
+        }),
+    });
+  }
+
   getBulkQuery(): Query | undefined {
-    if (this.disposed || this.state.incompleteResult) return;
+    if (
+      this.disposed ||
+      this.state.incompleteResult ||
+      this.isConditionBulkWriteBlocked()
+    )
+      return;
     return eligibleBulkQuery(
       this.state.displayedQuery,
       this.state.status,
@@ -1455,7 +1798,50 @@ class CrudStoreImpl
     );
   }
 
+  cancelPendingSavedBulkUpdate() {
+    this.pendingSavedBulkUpdate = undefined;
+  }
+
+  async openSavedBulkUpdate(updateText: string) {
+    if (
+      this.disposed ||
+      this.isConditionBulkWriteBlocked() ||
+      this.hasUnsavedEdits() ||
+      this.state.bulkUpdate.isOpen ||
+      this.state.insert.isOpen ||
+      this.state.bulkDelete.status !== 'closed'
+    ) {
+      return;
+    }
+    const request = Symbol();
+    this.pendingSavedBulkUpdate = request;
+    await Promise.resolve();
+    if (
+      this.pendingSavedBulkUpdate !== request ||
+      this.disposed ||
+      this.isConditionBulkWriteBlocked()
+    )
+      return;
+    const previous = this.refreshController;
+    const refresh = this.refreshDocuments();
+    const controller = this.refreshController;
+    await refresh;
+    if (this.pendingSavedBulkUpdate !== request) return;
+    this.cancelPendingSavedBulkUpdate();
+    if (
+      !this.disposed &&
+      controller &&
+      controller !== previous &&
+      !controller.signal.aborted &&
+      !this.hasUnsavedEdits()
+    ) {
+      await this.openBulkUpdateModal(updateText);
+    }
+  }
+
   async openBulkUpdateModal(updateText?: string) {
+    this.cancelPendingSavedBulkUpdate();
+    if (this.state.bulkUpdate.isOpen) return;
     const query = this.getBulkQuery();
     if (!query) {
       return;
@@ -1470,6 +1856,7 @@ class CrudStoreImpl
 
     this.state.bulkUpdate.previewAbortController?.abort();
     const text = updateText ?? INITIAL_BULK_UPDATE_TEXT;
+    this.parsedBulkUpdate = undefined;
     this.setState({
       bulkUpdate: {
         ...this.getInitialBulkUpdateState(),
@@ -1484,11 +1871,23 @@ class CrudStoreImpl
   }
 
   async updateBulkUpdatePreview(updateText: string) {
-    const { query, isOpen } = this.state.bulkUpdate;
+    const {
+      query,
+      isOpen,
+      updateText: currentText,
+      previewAbortController,
+    } = this.state.bulkUpdate;
     if (!query || !isOpen) {
       return;
     }
-    this.state.bulkUpdate.previewAbortController?.abort();
+    if (
+      updateText === currentText &&
+      (previewAbortController || this.parsedBulkUpdate)
+    ) {
+      return;
+    }
+    previewAbortController?.abort();
+    this.parsedBulkUpdate = undefined;
     const abortController = new AbortController();
 
     // Store the text and abort controller before awaiting anything so that
@@ -1502,57 +1901,10 @@ class CrudStoreImpl
       },
     });
 
-    // Don't try and calculate the update preview if we know it won't work. Just
-    // see if the update will parse.
-    if (!this.state.isUpdatePreviewSupported) {
-      try {
-        await parseShellBSON(updateText);
-      } catch (err: any) {
-        if (abortController.signal.aborted) {
-          return;
-        }
-
-        this.setState({
-          bulkUpdate: {
-            ...this.state.bulkUpdate,
-            updateText,
-            preview: {
-              changes: [],
-            },
-            serverError: undefined,
-            syntaxError: err,
-            previewAbortController: undefined,
-            isValidating: false,
-          },
-        });
-        return;
-      }
-
-      if (abortController.signal.aborted) {
-        return;
-      }
-
-      // if there's no syntax error, then just clear it
-      this.setState({
-        bulkUpdate: {
-          ...this.state.bulkUpdate,
-          updateText,
-          preview: {
-            changes: [],
-          },
-          serverError: undefined,
-          syntaxError: undefined,
-          previewAbortController: undefined,
-          isValidating: false,
-        },
-      });
-
-      return;
-    }
-
     let update: BSONObject | BSONObject[];
     try {
       update = await parseShellBSON(updateText);
+      assertNoBSONUndefined(update);
     } catch (err: any) {
       if (abortController.signal.aborted) {
         // ignore this result because it is stale
@@ -1584,14 +1936,16 @@ class CrudStoreImpl
     const { ns } = this.state;
     const { filter = {}, collation, hint } = query;
 
-    let preview;
+    let preview: UpdatePreview = { changes: [] };
     try {
-      preview = await this.dataService.previewUpdate(ns, filter, update, {
-        sample: 3,
-        collation: queryCollation(collation),
-        hint: hint ?? undefined,
-        abortSignal: abortController.signal,
-      });
+      if (this.state.isUpdatePreviewSupported) {
+        preview = await this.dataService.previewUpdate(ns, filter, update, {
+          sample: 3,
+          collation: queryCollation(collation),
+          hint: hint ?? undefined,
+          abortSignal: abortController.signal,
+        });
+      }
     } catch (err: any) {
       if (abortController.signal.aborted) {
         // ignore this result because it is stale
@@ -1620,6 +1974,7 @@ class CrudStoreImpl
       return;
     }
 
+    this.parsedBulkUpdate = update;
     this.setState({
       bulkUpdate: {
         ...this.state.bulkUpdate,
@@ -1633,7 +1988,7 @@ class CrudStoreImpl
     });
   }
 
-  async runBulkUpdate() {
+  async runBulkUpdate(visibleText?: string) {
     const {
       isOpen,
       isValidating,
@@ -1642,12 +1997,18 @@ class CrudStoreImpl
       query,
       updateText,
       affected,
+      writeBlockedReason,
     } = this.state.bulkUpdate;
+    const update = this.parsedBulkUpdate;
     if (
+      !update ||
       this.disposed ||
       this.state.incompleteResult ||
+      this.isConditionBulkWriteBlocked() ||
+      writeBlockedReason ||
       !isOpen ||
       !query ||
+      (visibleText !== undefined && visibleText !== updateText) ||
       isValidating ||
       syntaxError ||
       serverError
@@ -1655,6 +2016,7 @@ class CrudStoreImpl
       return;
     }
 
+    const epoch = this.conditionBulkWriteEpoch;
     const { ns } = this.state;
     const { filter = {}, collation, hint } = query;
     const writeOptions = {
@@ -1671,16 +2033,11 @@ class CrudStoreImpl
     );
     this.closeBulkUpdateModal();
 
-    let update;
-    try {
-      update = await parseShellBSON(updateText);
-    } catch {
+    if (
+      this.isConditionBulkWriteBlocked() ||
+      epoch !== this.conditionBulkWriteEpoch
+    )
       return;
-    }
-
-    if (this.disposed) {
-      return;
-    }
     openBulkUpdateProgressToast({ affectedDocuments: affected });
 
     try {
@@ -1690,15 +2047,15 @@ class CrudStoreImpl
         update,
         writeOptions
       );
-      void this.recentQueriesStorage
-        ?.saveQuery({
-          _ns: ns,
-          filter,
-          ...(collation && { collation }),
-          ...(hint && { hint }),
-          update,
-        })
-        .catch(() => {});
+      const recentQuery = {
+        _ns: ns,
+        _connectionId: this.connectionInfoRef.current.id,
+        filter,
+        ...(collation && { collation }),
+        ...(hint && { hint }),
+        update,
+      };
+      void this.recentQueriesStorage?.saveQuery(recentQuery).catch(() => {});
       this.connectionScopedAppRegistry.emit('documents-refreshed', { ns });
       openBulkUpdateSuccessToast({
         affectedDocuments: result.acknowledged
@@ -1725,6 +2082,7 @@ class CrudStoreImpl
    * Emits a global app registry event the plugin listens to.
    */
   openImportFileDialog() {
+    this.cancelPendingSavedBulkUpdate();
     this.connectionScopedAppRegistry.emit('open-import', {
       namespace: this.state.ns,
       origin: 'empty-state',
@@ -1736,6 +2094,7 @@ class CrudStoreImpl
    * Emits a global app registry event the plugin listens to.
    */
   openExportFileDialog(exportFullCollection?: boolean) {
+    this.cancelPendingSavedBulkUpdate();
     const { filter, project, collation, limit, skip, sort } =
       this.queryBar.getLastAppliedQuery('crud');
 
@@ -1787,18 +2146,26 @@ class CrudStoreImpl
       isCommentNeeded: this.state.insert.isCommentNeeded,
     };
 
-    const converted = await this.convertInsertDocument(
-      from,
-      view,
-      doc,
-      editorText
-    );
-    if (hasInsertChanged()) {
-      return;
+    try {
+      const converted = await this.convertInsertDocument(
+        from,
+        view,
+        doc,
+        editorText
+      );
+      if (hasInsertChanged()) return;
+      this.setState({ insert: { ...common, insertView: view, ...converted } });
+    } catch (error) {
+      if (hasInsertChanged()) return;
+      this.setState({
+        insert: {
+          ...this.state.insert,
+          error: {
+            message: error instanceof Error ? error.message : String(error),
+          },
+        },
+      });
     }
-    this.setState({
-      insert: { ...common, insertView: view, ...converted },
-    });
   }
 
   async convertInsertDocument(
@@ -1895,6 +2262,7 @@ class CrudStoreImpl
         const raw: unknown =
           insertView === 'json' && schemaFields ? JSON.parse(text) : undefined;
         docs = parsed.map((document, index) => {
+          assertNoBSONUndefined(document.doc);
           if (schemaFields) {
             const source: unknown =
               insertView === 'shell'
@@ -1912,6 +2280,7 @@ class CrudStoreImpl
       if (!currentDialog()) {
         return;
       }
+      for (const document of docs) assertNoBSONUndefined(document);
       writeStarted = true;
       refresh = multiple;
       const { acknowledged } = multiple
@@ -1969,7 +2338,7 @@ class CrudStoreImpl
         const remaining = docs.slice(inserted);
         remainingText =
           insertView === 'shell'
-            ? (toJSString(remaining) ?? editorText)
+            ? (toWriteShellText(remaining) ?? editorText)
             : canonicalEJSON(remaining);
         writeError.message = `${inserted} of ${docs.length} documents were inserted. ${writeError.message}`;
       } else if (
@@ -2148,16 +2517,177 @@ class CrudStoreImpl
     );
   }
 
+  private getEstimatedCount(stats: CollectionStats | null) {
+    const query = this.countQuery;
+    const count = stats?.document_count;
+    if (
+      !query ||
+      !isEmpty(query.filter) ||
+      typeof count !== 'number' ||
+      !Number.isFinite(count)
+    ) {
+      return;
+    }
+    const remaining = Math.max(0, count - (query.skip ?? 0));
+    return query.limit ? Math.min(remaining, query.limit) : remaining;
+  }
+
   collectionStatsChanged(model: Collection) {
+    const collectionStats = extractCollectionStats(model);
     this.setState({
-      collectionStats: extractCollectionStats(model),
+      collectionStats,
+      estimatedCount: this.getEstimatedCount(collectionStats),
     });
+  }
+
+  retryTimedOutFind() {
+    if (this.failedFind) {
+      return this.refreshDocuments(true, false, this.failedFind);
+    }
+  }
+
+  explainTimedOutFind() {
+    if (this.failedFind) {
+      const { project, ...query } = this.failedFind;
+      this.localAppRegistry.emit('open-explain-plan-modal', {
+        query: { ...query, projection: project },
+      });
+    }
+  }
+
+  async retryCount() {
+    const query = this.countQuery;
+    if (
+      !query ||
+      !this.state.canRetryCount ||
+      this.state.loadingCount ||
+      this.state.status === DOCUMENTS_STATUS_ERROR ||
+      this.disposed
+    ) {
+      return;
+    }
+    const controller = new AbortController();
+    this.countRetryController = controller;
+    this.setState({ loadingCount: true, retryingCount: true });
+    await this.runCount(query, controller.signal, true);
+  }
+
+  stopCountRetry() {
+    if (!this.countRetryController) return;
+    this.countRetryController.abort();
+    this.countRetryController = undefined;
+    this.setState({
+      loadingCount: false,
+      retryingCount: false,
+      ...(this.state.abortController === this.refreshController
+        ? { abortController: null }
+        : {}),
+    });
+  }
+
+  private async runCount(query: Query, signal: AbortSignal, retry = false) {
+    if (signal.aborted) return;
+    const { ns } = this.state;
+    const queryMaxTimeMS = query.maxTimeMS ?? DEFAULT_INITIAL_MAX_TIME_MS;
+    const options = {
+      skip: query.skip,
+      limit: query.limit || undefined,
+      collation: queryCollation(query.collation),
+      hint: query.hint || (this.isCountHintSafe(query) ? '_id_' : undefined),
+      maxTimeMS: retry
+        ? queryMaxTimeMS
+        : Math.min(
+            queryMaxTimeMS || COUNT_MAX_TIME_MS_CAP,
+            COUNT_MAX_TIME_MS_CAP
+          ),
+      signal,
+    };
+    const logFailure = (err: unknown) => {
+      if (!signal.aborted && !this.dataService.isCancelError(err)) {
+        this.logger.log.warn(
+          mongoLogId(1_001_000_288),
+          'Documents',
+          'Failed to count documents',
+          err
+        );
+      }
+    };
+    let count: number | null = null;
+    try {
+      count = await countDocuments(
+        this.dataService,
+        this.preferences,
+        ns,
+        query.filter ?? {},
+        options,
+        logFailure
+      );
+    } catch (err) {
+      logFailure(err);
+    }
+    if (signal.aborted) return;
+    if (retry) this.countRetryController = undefined;
+    this.setState({
+      count,
+      loadingCount: false,
+      retryingCount: false,
+      ...(this.state.abortController === this.refreshController
+        ? { abortController: null }
+        : {}),
+    });
+  }
+
+  private async loadQueryPlan(
+    query: Query,
+    options: Parameters<DataService['explainFind']>[2],
+    signal: AbortSignal
+  ) {
+    if (signal.aborted) return;
+    try {
+      const raw = await this.dataService.explainFind(
+        this.state.ns,
+        query.filter ?? {},
+        options,
+        { explainVerbosity: 'queryPlanner', abortSignal: signal }
+      );
+      if (signal.aborted) return;
+      const planner: unknown = raw.queryPlanner;
+      const winning = isPlainDocument(planner) ? planner.winningPlan : null;
+      const shards: unknown = isPlainDocument(winning) ? winning.shards : null;
+      const plans =
+        Array.isArray(shards) && shards.length
+          ? shards.map(
+              (queryPlanner: unknown) =>
+                new ExplainPlan({ stage: '', queryPlanner })
+            )
+          : [new ExplainPlan({ stage: '', ...raw })];
+      const scanned = plans.filter((plan) => plan.isCollectionScan).length;
+      const indexes = (
+        await Promise.all(plans.map((plan) => plan.getUsedIndexes()))
+      ).flat();
+      if (signal.aborted) return;
+      const names = new Set(indexes.map(({ index }) => index).filter(Boolean));
+      this.setState({
+        ...(process.env.COMPASS_DISABLE_INSIGHTS !== '1'
+          ? { isCollectionScan: scanned === plans.length }
+          : {}),
+        queryCollectionScan:
+          scanned === plans.length ? 'all' : scanned ? 'some' : undefined,
+        queryIndex: [...names].join(', ') || undefined,
+      });
+    } catch {
+      // Planner details are optional and may be unsupported or cancelled.
+    }
   }
 
   /**
    * This function is called when the collection filter changes.
    */
-  async refreshDocuments(onApply = false, refreshStats = false) {
+  async refreshDocuments(
+    onApply = false,
+    refreshStats = false,
+    retryQuery?: Query
+  ) {
     if (this.disposed) {
       return;
     }
@@ -2170,8 +2700,22 @@ class CrudStoreImpl
       return;
     }
 
+    this.cancelConflictReads();
+    const revision =
+      onApply && !retryQuery ? this.queryBar.getFindRevision?.() : undefined;
+    const startedAt = performance.now();
     const { ns, docsPerPage } = this.state;
-    const query = { ...this.queryBar.getLastAppliedQuery('crud') };
+    const query = {
+      ...(retryQuery ?? this.queryBar.getLastAppliedQuery('crud')),
+    };
+    const maxTimeMS = capMaxTimeMSAtPreferenceLimit(
+      this.preferences,
+      retryQuery ? 300_000 : query.maxTimeMS
+    );
+    this.failedFind = undefined;
+    this.countQuery = query;
+    this.countRetryController?.abort();
+    this.countRetryController = undefined;
     this.state.abortController?.abort();
     this.refreshController?.abort();
 
@@ -2214,34 +2758,7 @@ class CrudStoreImpl
 
     // Paging can cancel a partial result without cancelling its count.
     const pageController = new AbortController();
-    const fetchShardingKeysOptions = {
-      maxTimeMS: capMaxTimeMSAtPreferenceLimit(
-        this.preferences,
-        query.maxTimeMS
-      ),
-      signal,
-    };
-
-    const countOptions: Parameters<typeof countDocuments>[4] = {
-      skip: query.skip,
-      collation: queryCollation(query.collation),
-      maxTimeMS: capMaxTimeMSAtPreferenceLimit(
-        this.preferences,
-        (query.maxTimeMS ?? 0) > COUNT_MAX_TIME_MS_CAP
-          ? COUNT_MAX_TIME_MS_CAP
-          : query.maxTimeMS
-      ),
-      signal,
-      ...(query.hint
-        ? {
-            hint: query.hint,
-          }
-        : {}),
-    };
-
-    if (!countOptions.hint && this.isCountHintSafe(query)) {
-      countOptions.hint = '_id_';
-    }
+    const fetchShardingKeysOptions = { maxTimeMS, signal };
 
     const isView = this.options.isReadonly && this.options.sourceName;
     // Default sort options that we allow to choose from in settings will have a
@@ -2253,7 +2770,13 @@ class CrudStoreImpl
     const { defaultSortOrder } = this.preferences.getPreferences();
 
     this.setState({
-      lastCountRunMaxTimeMS: countOptions.maxTimeMS,
+      estimatedCount: this.getEstimatedCount(this.state.collectionStats),
+      canRetryCount: !isEmpty(query.filter),
+      retryingCount: false,
+      canRetryFind: false,
+      queryTimeMS: undefined,
+      queryIndex: undefined,
+      queryCollectionScan: undefined,
       status: DOCUMENTS_STATUS_FETCHING,
       abortController: pageController,
       loadingMore: 0,
@@ -2283,17 +2806,13 @@ class CrudStoreImpl
       limit: docsPerPage,
       collation: queryCollation(query.collation),
       hint: query.hint ?? undefined,
-      maxTimeMS: capMaxTimeMSAtPreferenceLimit(
-        this.preferences,
-        query.maxTimeMS
-      ),
+      maxTimeMS,
       promoteValues: false,
       bsonRegExp: true,
     };
 
     // only set limit if it's > 0, read-only views cannot handle 0 limit.
     if (query.limit && query.limit > 0) {
-      countOptions.limit = query.limit;
       findOptions.limit = Math.min(docsPerPage, query.limit);
     }
 
@@ -2305,75 +2824,10 @@ class CrudStoreImpl
         ns,
         withFilter: !isEmpty(query.filter),
         findOptions,
-        countOptions,
       }
     );
 
-    // Only check if index was used if query filter or sort is not empty
-    if (
-      process.env.COMPASS_DISABLE_INSIGHTS !== '1' &&
-      (!isEmpty(query.filter) || !isEmpty(query.sort))
-    ) {
-      void this.dataService
-        .explainFind(ns, query.filter ?? {}, findOptions, {
-          explainVerbosity: 'queryPlanner',
-          abortSignal: signal,
-        })
-        .then((rawExplainPlan) => {
-          if (signal.aborted || this.refreshController !== abortController) {
-            return;
-          }
-          const explainPlan = new ExplainPlan(rawExplainPlan as Stage);
-          this.setState({
-            isCollectionScan: explainPlan.isCollectionScan,
-          });
-        })
-        .catch(() => {
-          // We are only fetching this to get information about index usage for
-          // insight badge, if this fails for any reason, server, cancel, or
-          // error parsing explan, we don't care and ignore it
-        });
-    }
-
-    const finishCount = (count: number | null) => {
-      if (signal.aborted) {
-        return;
-      }
-      this.setState({
-        count,
-        loadingCount: false,
-        ...(this.state.abortController === abortController &&
-        this.state.status !== DOCUMENTS_STATUS_FETCHING
-          ? { abortController: null }
-          : {}),
-      });
-    };
-
-    void countDocuments(
-      this.dataService,
-      this.preferences,
-      ns,
-      query.filter ?? {},
-      countOptions,
-      (err) => {
-        this.logger.log.warn(
-          mongoLogId(1_001_000_288),
-          'Documents',
-          'Failed to count documents',
-          err
-        );
-      }
-    ).then(finishCount, (err: unknown) => {
-      if (!this.dataService.isCancelError(err)) {
-        this.logger.log.warn(
-          mongoLogId(1_001_000_288),
-          'Documents',
-          'Failed to count documents',
-          err
-        );
-      }
-      finishCount(null);
-    });
+    void this.runCount(query, signal);
 
     if (signal.aborted) {
       cancelDebounceLoad();
@@ -2381,6 +2835,7 @@ class CrudStoreImpl
     }
 
     let published = false;
+    let displayedResultId: number | undefined;
     let shardKeysKnown = true;
     const shardKeys = fetchShardingKeys(
       this.dataService,
@@ -2413,6 +2868,10 @@ class CrudStoreImpl
           async (batch) => {
             const keys = await shardKeys;
             if (signal.aborted || pageController.signal.aborted) return;
+            const queryTimeMS =
+              batch.first && onApply
+                ? Math.round(performance.now() - startedAt)
+                : undefined;
             if (batch.first) {
               cancelDebounceLoad();
               this.displayedSort = sort;
@@ -2425,15 +2884,34 @@ class CrudStoreImpl
                 ? DOCUMENTS_STATUS_FETCHED_INITIAL
                 : DOCUMENTS_STATUS_FETCHED_CUSTOM,
               shardKeysKnown ? keys : null,
-              query
+              query,
+              queryTimeMS
             );
+            if (batch.first) displayedResultId = this.state.resultId;
+            if (
+              queryTimeMS !== undefined &&
+              (!isEmpty(query.filter) || !isEmpty(query.sort))
+            ) {
+              void this.loadQueryPlan(query, findOptions, signal);
+            }
           }
         ),
       ]);
+      if (
+        revision !== undefined &&
+        !signal.aborted &&
+        !pageController.signal.aborted &&
+        this.refreshController === abortController &&
+        displayedResultId === this.state.resultId &&
+        revision === this.queryBar.getFindRevision?.()
+      ) {
+        this.queryBar.acknowledgeFind?.(revision);
+      }
     } catch (error) {
       if (signal.aborted || pageController.signal.aborted) return;
       pageController.abort();
       abortController.abort();
+      this.stopCountRetry();
       this.logger.log.error(
         mongoLogId(1_001_000_074),
         'Documents',
@@ -2444,11 +2922,14 @@ class CrudStoreImpl
         this.keepIncompleteResult(null);
         return;
       }
+      if (error instanceof Error && isFindTimeout(error))
+        this.failedFind = query;
       this.setState({
         error: error instanceof Error ? error : new Error(String(error)),
         status: DOCUMENTS_STATUS_ERROR,
         loadingMore: 0,
         abortController: null,
+        canRetryFind: !!this.failedFind,
         count: null,
         loadingCount: false,
         debouncingLoad: false,
@@ -2469,7 +2950,9 @@ class CrudStoreImpl
       loadingMore: 0,
       debouncingLoad: false,
       abortController,
-      ...(!abortController ? { loadingCount: false } : {}),
+      ...(!abortController
+        ? { loadingCount: false, retryingCount: false }
+        : {}),
       bulkUpdate: this.getInitialBulkUpdateState(),
       bulkDelete: this.getInitialBulkDeleteState(),
     });
@@ -2484,22 +2967,23 @@ class CrudStoreImpl
     }
   }
 
+  stopLoadingPage() {
+    if (!this.state.loadingMore) return;
+    this.state.abortController?.abort();
+    this.keepIncompleteResult(
+      this.state.loadingCount ? (this.refreshController ?? null) : null
+    );
+  }
+
   cancelOperation() {
-    if (this.state.loadingMore && !this.disposed) {
-      this.state.abortController?.abort();
-      this.setState({
-        loadingMore: 0,
-        abortController: this.state.loadingCount
-          ? (this.refreshController ?? null)
-          : null,
-      });
-      return;
-    }
     const error = new Error('This operation was aborted');
     this.state.abortController?.abort(error);
     this.refreshController?.abort(error);
     this.refreshController = undefined;
+    this.countRetryController?.abort(error);
+    this.countRetryController = undefined;
     this.setState({
+      retryingCount: false,
       abortController: null,
       loadingCount: false,
       debouncingLoad: false,
@@ -2524,16 +3008,19 @@ class CrudStoreImpl
   }
 
   openCreateIndexModal() {
+    this.cancelPendingSavedBulkUpdate();
     this.localAppRegistry.emit('open-create-index-modal', {
       query: EJSON.serialize(this.queryBar.getLastAppliedQuery('crud')?.filter),
     });
   }
 
   openCreateSearchIndexModal() {
+    this.cancelPendingSavedBulkUpdate();
     this.localAppRegistry.emit('open-create-search-index-modal');
   }
 
   openBulkDeleteDialog() {
+    this.cancelPendingSavedBulkUpdate();
     const query = this.getBulkQuery();
     if (!query) {
       return;
@@ -2561,15 +3048,19 @@ class CrudStoreImpl
   }
 
   async runBulkDelete() {
-    const { query, affected, status } = this.state.bulkDelete;
+    const { query, affected, status, writeBlockedReason } =
+      this.state.bulkDelete;
     if (
       this.disposed ||
       this.state.incompleteResult ||
+      this.isConditionBulkWriteBlocked() ||
+      writeBlockedReason ||
       !query ||
       status !== 'open'
     ) {
       return;
     }
+    const epoch = this.conditionBulkWriteEpoch;
     const { ns, view } = this.state;
     const { filter = {}, collation, hint } = query;
     this.closeBulkDeleteDialog();
@@ -2585,7 +3076,13 @@ class CrudStoreImpl
       variant: 'danger',
     });
 
-    if (!confirmation || this.disposed || this.state.incompleteResult) {
+    if (
+      !confirmation ||
+      this.disposed ||
+      this.state.incompleteResult ||
+      this.isConditionBulkWriteBlocked() ||
+      epoch !== this.conditionBulkWriteEpoch
+    ) {
       return;
     }
     openBulkDeleteProgressToast({ affectedDocuments: affected });
@@ -2626,6 +3123,7 @@ class CrudStoreImpl
   }
 
   openQueryExportToLanguageDialog(): void {
+    this.cancelPendingSavedBulkUpdate();
     const query = this.queryBar.getLastAppliedQuery('crud');
     this.localAppRegistry.emit(
       'open-query-export-to-language',
@@ -2643,6 +3141,7 @@ class CrudStoreImpl
   }
 
   openDeleteQueryExportToLanguageDialog(): void {
+    this.cancelPendingSavedBulkUpdate();
     const { filter = {}, collation } = this.state.bulkDelete.query ?? {};
     this.localAppRegistry.emit(
       'open-query-export-to-language',
@@ -2663,20 +3162,10 @@ class CrudStoreImpl
       this.connectionInfoRef.current
     );
 
-    const { query, updateText } = this.state.bulkUpdate;
-    if (!query) {
-      return;
-    }
+    const { query, isValidating } = this.state.bulkUpdate;
+    const update = this.parsedBulkUpdate;
+    if (!query || !update || isValidating) return;
     const { filter, collation, hint } = query;
-    let update;
-    try {
-      update = await parseShellBSON(updateText);
-    } catch {
-      // If this couldn't parse then the update button should have been
-      // disabled. So if we get here it is a race condition and ignoring is
-      // probably OK - the button will soon appear disabled to the user anyway.
-      return;
-    }
 
     try {
       await this.favoriteQueriesStorage?.saveQuery({
@@ -2768,23 +3257,58 @@ export function activateDocumentsPlugin(
     )
   ) as CrudStore;
 
+  addCleanup(
+    queryBar.registerLoadedDocuments(() =>
+      (store.state.docs ?? []).map((doc) => doc.doc)
+    )
+  );
+
+  if (queryBar.registerPageValueSource) {
+    const source = createPageValueSource(() => ({
+      docs: store.state.docs,
+      resultId: store.state.resultId,
+      collectionEncrypted:
+        !collection.isView &&
+        'fle2' in collection &&
+        typeof collection.fle2 === 'boolean'
+          ? collection.fle2
+          : undefined,
+      encryptionMode: dataService.getCSFLEMode?.(),
+    }));
+    const unregister = queryBar.registerPageValueSource(source);
+    addCleanup(() => {
+      source.dispose();
+      unregister();
+    });
+  }
+
+  if (
+    queryBar.enableConditionControls &&
+    queryBar.isBulkWriteBlocked &&
+    queryBar.subscribeToBulkWriteGuard &&
+    queryBar.getFindRevision &&
+    queryBar.acknowledgeFind
+  ) {
+    addCleanup(
+      queryBar.subscribeToBulkWriteGuard(() =>
+        store.updateConditionBulkWriteGuard()
+      )
+    );
+    addCleanup(queryBar.enableConditionControls());
+    store.updateConditionBulkWriteGuard();
+  }
+
+  on(localAppRegistry, 'collection-tab-interacted', () => {
+    store.cancelPendingSavedBulkUpdate();
+  });
+
   on(
     localAppRegistry,
     'favorites-open-bulk-update-favorite',
     (query: { update: BSONObject }) => {
-      if (store.hasUnsavedEdits()) {
-        store.refreshUnlessEditing();
-        return;
-      }
-      const refresh = store.refreshDocuments();
-      const controller = store.refreshController;
-      void refresh.then(() => {
-        if (!controller?.signal.aborted) {
-          void store.openBulkUpdateModal(
-            toJSString(query.update) || INITIAL_BULK_UPDATE_TEXT
-          );
-        }
-      });
+      void store.openSavedBulkUpdate(
+        toWriteShellText(query.update) || INITIAL_BULK_UPDATE_TEXT
+      );
     }
   );
 
@@ -2837,18 +3361,12 @@ export function activateDocumentsPlugin(
   const initialUpdate = isPlainDocument(options.query)
     ? options.query.update
     : undefined;
-  if (!options.noRefreshOnConfigure || initialUpdate) {
-    queueMicrotask(() => {
-      const refresh = store.refreshDocuments();
-      const controller = store.refreshController;
-      if (initialUpdate) {
-        void refresh.then(() => {
-          if (!controller?.signal.aborted) {
-            void store.openBulkUpdateModal(toJSString(initialUpdate));
-          }
-        });
-      }
-    });
+  if (initialUpdate) {
+    void store.openSavedBulkUpdate(
+      toWriteShellText(initialUpdate) || INITIAL_BULK_UPDATE_TEXT
+    );
+  } else if (!options.noRefreshOnConfigure) {
+    queueMicrotask(() => void store.refreshDocuments());
   }
 
   const gridStore = configureGridStore({ actions });
@@ -2859,6 +3377,8 @@ export function activateDocumentsPlugin(
     actions,
     deactivate() {
       store.disposed = true;
+      store.cancelPendingSavedBulkUpdate();
+      store.cancelConflictReads();
       store.cancelOperation();
       store.closeBulkUpdateModal();
       store.closeBulkDeleteDialog();
@@ -2867,106 +3387,26 @@ export function activateDocumentsPlugin(
   };
 }
 
-// Less than the 16 MB and the 200 levels that the server accepts: the command
-// has more parts, and the precondition needs about four levels for each one
-const MAX_REPLACE_SIZE = 15 * 1024 * 1024;
-const MAX_GUARDED_DEPTH = 40;
+const GUARDED_WRITE_OPTIONS = {
+  returnDocument: 'after',
+  promoteValues: false,
+  bsonRegExp: true,
+  collation: { locale: 'simple' },
+} satisfies Parameters<DataService['findOneAndReplace']>[3];
+const MIN_WRITE_TIME_LIMIT_MS = 60_000;
 
-function canSendWith(
-  precondition: BSONObject,
-  replacement: BSONObject
-): boolean {
-  return (
-    calculateObjectSize(precondition) + calculateObjectSize(replacement) <=
-    MAX_REPLACE_SIZE
-  );
-}
+const UNKNOWN_ID_ORDER_ERROR =
+  'Compass cannot find this document, because its _id contains number-like field names. Change it in the shell instead.';
 
-function depthOf(value: unknown): number {
-  if (!Array.isArray(value) && !isPlainDocument(value)) {
-    return 0;
-  }
-  let deepest = 0;
-  for (const entry of Object.values(value)) {
-    deepest = Math.max(deepest, depthOf(entry));
-  }
-  return deepest + 1;
-}
-
-/**
- * JavaScript moves keys that look like array indexes to the front. The order in
- * the database is lost then, and comparing with it finds a difference.
- */
-function hasReorderedKeys(value: unknown): boolean {
-  if (Array.isArray(value)) return value.some(hasReorderedKeys);
-  if (!isPlainDocument(value)) return false;
-  const keys = Object.keys(value);
-  return (
-    (keys.length > 1 && keys.some((key) => /^(0|[1-9]\d{0,9})$/.test(key))) ||
-    Object.values(value).some(hasReorderedKeys)
-  );
-}
-
-function unchangedDocument(original: BSONObject): BSONObject {
-  const equal = { $eq: ['$$ROOT', { $literal: original }] };
-  const types = sameAmbiguousBSONTypes(original, '$$ROOT');
-  // The equality check establishes the shape and field order before any
-  // positional access. MongoDB equality alone can equate different BSON types.
-  return types ? { $cond: [equal, types, false] } : equal;
-}
-
-function sameAmbiguousBSONTypes(
-  value: unknown,
-  expression: unknown
-): BSONObject | undefined {
-  if (Array.isArray(value) || isPlainDocument(value)) {
-    const isArray = Array.isArray(value);
-    const values: unknown[] = isArray ? value : Object.values(value);
-    const checks = values.flatMap((entry, index) => {
-      const check = sameAmbiguousBSONTypes(entry, {
-        $arrayElemAt: ['$$values', index],
-      });
-      return check ? [check] : [];
-    });
-    if (!checks.length) {
-      return;
-    }
-    return {
-      $let: {
-        vars: {
-          values: isArray
-            ? expression
-            : {
-                $map: { input: { $objectToArray: expression }, in: '$$this.v' },
-              },
-        },
-        in: { $and: checks },
-      },
-    };
-  }
-
-  let type: string;
-  if (value instanceof Int32) {
-    type = 'int';
-  } else if (value instanceof Double) {
-    type = 'double';
-  } else if (value instanceof Decimal128) {
-    type = 'decimal';
-  } else if (value instanceof Long && value._bsontype === 'Long') {
-    type = 'long';
-  } else if (value instanceof BSONSymbol) {
-    type = 'symbol';
-  } else if (typeof value === 'string') {
-    type = 'string';
-  } else if (value === null) {
-    type = 'null';
+function markDocumentMissing(doc: Document, identity: BSONObject) {
+  if (hasUnknownFieldOrder(identity)) {
+    doc.onUpdateError(new Error(UNKNOWN_ID_ORDER_ERROR));
   } else {
-    return;
+    doc.onUpdateBlocked('deleted');
   }
-  return { $eq: [{ $type: expression }, type] };
 }
 
-function queryCollation(
+export function queryCollation(
   collation: Query['collation']
 ): CollationOptions | undefined {
   if (collation) {
@@ -3000,14 +3440,19 @@ export async function findAndModifyWithFLEFallback(
   ns: string,
   query: BSONObject,
   object: { $set?: BSONObject; $unset?: BSONObject } | BSONObject | BSONArray,
-  modificationType: 'update' | 'replace'
+  modificationType: 'update' | 'replace',
+  guardedOptions?: typeof GUARDED_WRITE_OPTIONS & { maxTimeMS: number }
 ): Promise<ErrorOrResult> {
   let error: (Error & { codeName?: string; code?: any }) | undefined;
 
-  const options = {
-    returnDocument: 'after',
-    promoteValues: false,
-  } as const;
+  const { collation, maxTimeMS } = guardedOptions ?? {};
+  const options =
+    guardedOptions ??
+    ({
+      returnDocument: 'after',
+      promoteValues: false,
+      bsonRegExp: true,
+    } as const);
   try {
     return [
       undefined,
@@ -3025,8 +3470,18 @@ export async function findAndModifyWithFLEFallback(
   ) {
     try {
       const result = await (modificationType === 'update'
-        ? ds.updateOne(ns, query, object)
-        : ds.replaceOne(ns, query, object));
+        ? ds.updateOne(
+            ns,
+            query,
+            object,
+            guardedOptions && { collation, maxTimeMS }
+          )
+        : ds.replaceOne(
+            ns,
+            query,
+            object,
+            guardedOptions && { collation, maxTimeMS }
+          ));
       if (!result.acknowledged) {
         return [
           new Error(
@@ -3050,10 +3505,25 @@ export async function findAndModifyWithFLEFallback(
     try {
       const docs = await ds.find(
         ns,
-        { _id: query._id as any },
-        { promoteValues: false }
+        Object.fromEntries(
+          Object.entries(query).filter(([key]) => key === '_id')
+        ),
+        guardedOptions
+          ? {
+              promoteValues: false,
+              bsonRegExp: true,
+              collation,
+              limit: 2,
+            }
+          : { promoteValues: false, bsonRegExp: true }
       );
-      return [undefined, docs[0]] as ErrorOrResult;
+      if (!guardedOptions || docs.length === 1) return [undefined, docs[0]];
+      return [
+        new Error(
+          'The server saved the update. Refresh to see the current document.'
+        ),
+        undefined,
+      ];
     } catch {
       /* fallthrough */
     }
@@ -3068,11 +3538,13 @@ export async function findAndModifyWithFLEFallback(
 export async function parseShellBSON(
   source: string
 ): Promise<BSONObject | BSONObject[]> {
-  const parsed = await parse(source, {
-    mode: ParseMode.Strict,
-    allowComments: true,
-    allowMethods: true,
-  });
+  const parsed: unknown = isShellExtendedJSON(source)
+    ? parseShellExtendedJSON(source)
+    : await parse(source, {
+        mode: ParseMode.Strict,
+        allowComments: true,
+        allowMethods: true,
+      });
   if (!parsed || typeof parsed !== 'object') {
     throw new Error('The provided definition is invalid.');
   }
@@ -3118,6 +3590,10 @@ export async function parseInsertDocumentText(
 }
 
 export function parseInsertEJSON(text: string): unknown {
+  const raw: unknown = JSON.parse(text);
+  const field = findBSONUndefinedPath(raw, '', true);
+  if (field !== undefined)
+    throw new Error(`${BSON_UNDEFINED_ERROR} Field: ${field}.`);
   return EJSON.parse(text, { relaxed: false });
 }
 
@@ -3164,6 +3640,74 @@ export async function parseInsertDocumentArray(
   );
 }
 
+function assertNoBSONUndefined(value: unknown) {
+  const field = findBSONUndefinedPath(value);
+  if (field !== undefined)
+    throw new Error(`${BSON_UNDEFINED_ERROR} Field: ${field}.`);
+}
+
+function containsNull(value: unknown): boolean {
+  if (value === null) return true;
+  if (value instanceof Code) return containsNull(value.scope);
+  if (value instanceof DBRef) return containsNull(value.fields);
+  if (Array.isArray(value)) return value.some(containsNull);
+  return isPlainDocument(value) && Object.values(value).some(containsNull);
+}
+
+function mayContainNormalizedUndefined(
+  original: unknown,
+  replacement: unknown
+): boolean {
+  if (original === undefined) return replacement === null;
+  if (original instanceof Code && replacement instanceof Code) {
+    return mayContainNormalizedUndefined(original.scope, replacement.scope);
+  }
+  if (original instanceof DBRef && replacement instanceof DBRef) {
+    return mayContainNormalizedUndefined(original.fields, replacement.fields);
+  }
+  if (Array.isArray(original) && Array.isArray(replacement)) {
+    if (!containsBSONUndefined(original)) return false;
+    const existing = original.filter(containsNull);
+    let index = 0;
+    for (const entry of replacement) {
+      if (!containsNull(entry)) continue;
+      while (index < existing.length && !isEqual(existing[index], entry))
+        index++;
+      if (index === existing.length) return true;
+      index++;
+    }
+    return (
+      original.length === replacement.length &&
+      replacement.some((entry, index) =>
+        mayContainNormalizedUndefined(original[index], entry)
+      )
+    );
+  }
+  if (isPlainDocument(original) && isPlainDocument(replacement)) {
+    return Object.entries(original).some(
+      ([key, value]) =>
+        Object.hasOwn(replacement, key) &&
+        mayContainNormalizedUndefined(value, replacement[key])
+    );
+  }
+  return false;
+}
+
+export function isShellExtendedJSON(text: string | null): boolean {
+  return text?.trimStart().startsWith(EXTENDED_JSON_HEADER) ?? false;
+}
+
+export function parseShellExtendedJSON(text: string): unknown {
+  const source = text
+    .trimStart()
+    .slice(EXTENDED_JSON_HEADER.length)
+    .trimStart();
+  if (source.startsWith('// ')) {
+    throw new Error(source.slice(3).split('\n')[0]);
+  }
+  return parseInsertEJSON(source);
+}
+
 function canonicalEJSON(value: unknown): string {
   return EJSON.stringify(value, null, 2, { relaxed: false });
 }
@@ -3176,8 +3720,8 @@ function serializeInsertDocument(
     return '';
   }
   return view === 'shell'
-    ? (toJSString(doc.generateObject()) ?? '')
-    : canonicalEJSON(doc.generateObject());
+    ? (toWriteShellText(doc.generateObject()) ?? '')
+    : checkedInsertEJSON(doc.generateObject());
 }
 
 /**
@@ -3192,15 +3736,17 @@ async function convertInsertText(
   if (from === to || from === 'list' || to === 'list' || !text.trim()) {
     return text;
   }
-  try {
-    const value =
-      from === 'shell'
-        ? await parseShellBSON(text)
-        : EJSON.parse(text, { relaxed: false });
-    return to === 'shell' ? (toJSString(value) ?? text) : canonicalEJSON(value);
-  } catch {
-    // This shouldn't happen as switching is disabled in
-    // the UI when parsing fails.
-    return text;
-  }
+  const value =
+    from === 'shell' ? await parseShellBSON(text) : parseInsertEJSON(text);
+  return to === 'shell'
+    ? (toWriteShellText(value) ?? text)
+    : checkedInsertEJSON(value);
+}
+
+function checkedInsertEJSON(value: unknown): string {
+  assertNoBSONUndefined(value);
+  const text = canonicalEJSON(value);
+  if (!sameBSON(value, parseInsertEJSON(text)))
+    throw new Error(EXTENDED_JSON_ERROR);
+  return text;
 }

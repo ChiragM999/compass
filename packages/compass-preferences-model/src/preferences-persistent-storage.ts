@@ -26,7 +26,7 @@ export class PersistentStorage implements PreferencesStorage {
 
   constructor(basePath?: string, safeStorage?: PreferencesSafeStorage) {
     this.userData = new FileUserData(
-      getPreferencesValidator(),
+      getPreferencesValidator({ recoverDateShortcuts: true }),
       'AppPreferences',
       {
         basePath,

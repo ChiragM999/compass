@@ -1,4 +1,5 @@
 import type { Action, Reducer } from 'redux';
+import { rewriteObjectIdDates } from '@mongodb-js/compass-field-store';
 import HadronDocument from '@mongodb-js/hadron-document';
 import type { AggregateOptions, MongoServerError } from 'mongodb';
 import { prettify } from '@mongodb-js/compass-editor';
@@ -35,8 +36,11 @@ import {
   DEFAULT_PREVIEW_LIMIT,
   DEFAULT_SAMPLE_SIZE,
 } from './pipeline-preview-manager';
-import type { PipelineParserError } from './pipeline-parser/utils';
-import { parseShellBSON } from './pipeline-parser/utils';
+import {
+  OUTPUT_DATES_ERROR,
+  parseShellBSON,
+  PipelineParserError,
+} from './pipeline-parser/utils';
 import { ActionTypes as PipelineModeActionTypes } from './pipeline-mode';
 import type { PipelineModeToggledAction } from './pipeline-mode';
 import { mapPipelineModeToEditorViewType } from './builder-helpers';
@@ -1322,7 +1326,7 @@ export function mapStoreStagesToStageIdAndType(
   return stages.map(({ id, type }) => ({ id, type }));
 }
 
-const reducer: Reducer<StageEditorState, Action> = (
+const stagesReducer: Reducer<StageEditorState, Action> = (
   state: StageEditorState = { stagesIdAndType: [], stages: [] },
   action
 ) => {
@@ -1622,6 +1626,37 @@ const reducer: Reducer<StageEditorState, Action> = (
   }
 
   return state;
+};
+
+const outputDatesError = new PipelineParserError(OUTPUT_DATES_ERROR);
+
+// Depends on all stages together, so it is applied after every change
+function markOutputDates(state: StageEditorState): StageEditorState {
+  const writes = pipelineFromStore(state.stages).some(
+    (stage) => !stage.disabled && isOutputStage(stage.stageOperator)
+  );
+  let changed = false;
+  const stages = state.stages.map((stage) => {
+    if (stage.type !== 'stage') {
+      return stage;
+    }
+    const marked = stage.syntaxError === outputDatesError;
+    const mark =
+      writes &&
+      !stage.disabled &&
+      rewriteObjectIdDates(stage.value ?? '').converted.length > 0;
+    if (mark ? stage.syntaxError : !marked) {
+      return stage;
+    }
+    changed = true;
+    return { ...stage, syntaxError: mark ? outputDatesError : null };
+  });
+  return changed ? { ...state, stages } : state;
+}
+
+const reducer: Reducer<StageEditorState, Action> = (state, action) => {
+  // Also for the first action, which gets the stages the store starts with
+  return markOutputDates(stagesReducer(state, action));
 };
 
 export default reducer;

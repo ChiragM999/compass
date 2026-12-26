@@ -36,7 +36,9 @@ class TopComponent extends React.Component {
     );
 
     this.timer = timer.interval(() => {
-      if (!document.hidden) Actions.top();
+      if (this.props.pollInBackground || !document.hidden) {
+        Actions.top();
+      }
     }, this.props.interval);
   }
 
@@ -172,6 +174,7 @@ class TopComponent extends React.Component {
 TopComponent.propTypes = {
   store: PropTypes.any.isRequired,
   interval: PropTypes.number.isRequired,
+  pollInBackground: PropTypes.bool.isRequired,
 };
 
 TopComponent.displayName = 'TopComponent';

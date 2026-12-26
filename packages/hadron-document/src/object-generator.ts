@@ -35,7 +35,7 @@ const DoesNotExist = Symbol('DoesNotExist');
  * field name, but also whether it is an array index or a regular
  * document property is relevant.
  */
-type SubfieldDescription = {
+export type SubfieldDescription = {
   key: string;
   isArrayIndex: boolean;
 };
@@ -508,7 +508,7 @@ export class ObjectGenerator {
         includeUpdatedFields
       );
 
-    const query: any = {};
+    const query: BSONObject = Object.create(null);
     if (
       originalFields.some(({ path }) =>
         path.some(
@@ -539,6 +539,14 @@ export class ObjectGenerator {
       }
     }
     return query;
+  }
+
+  static getUpdatePaths(target: Document): SubfieldDescription[][] {
+    return this.recursivelyGatherFieldsAndValuesForUpdate(
+      target,
+      {},
+      true
+    ).newFields.map(({ path }) => path);
   }
 
   /**
@@ -573,19 +581,21 @@ export class ObjectGenerator {
           $replaceWith: ObjectGenerator.createSetFieldExpr(path, value),
         };
       });
-    } else {
-      const updateDoc: { $set?: BSONObject; $unset?: BSONObject } = {};
-      for (const { path, value } of newFields) {
-        if (value === DoesNotExist) {
-          updateDoc.$unset ??= {};
-          updateDoc.$unset[path.map(({ key }) => key).join('.')] = true;
-        } else {
-          updateDoc.$set ??= {};
-          updateDoc.$set[path.map(({ key }) => key).join('.')] = value;
-        }
-      }
-      return updateDoc;
     }
+    const set: [string, BSONValue][] = [];
+    const unset: [string, true][] = [];
+    for (const { path, value } of newFields) {
+      const key = path.map((segment) => segment.key).join('.');
+      if (value === DoesNotExist) {
+        unset.push([key, true]);
+      } else {
+        set.push([key, value]);
+      }
+    }
+    return {
+      ...(set.length ? { $set: Object.fromEntries(set) } : {}),
+      ...(unset.length ? { $unset: Object.fromEntries(unset) } : {}),
+    };
   }
 }
 

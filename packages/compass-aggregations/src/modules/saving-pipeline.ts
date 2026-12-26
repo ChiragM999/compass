@@ -1,6 +1,7 @@
-import { getCollationForExecution, isCollationReady } from './collation-string';
+import { openToast } from '@mongodb-js/compass-components';
 import type { AnyAction } from 'redux';
 import { isAction } from '../utils/is-action';
+import { getCollationForExecution, isCollationReady } from './collation-string';
 import type { NewPipelineConfirmedAction } from './is-new-pipeline-confirm';
 import { ActionTypes as ConfirmNewPipelineActions } from './is-new-pipeline-confirm';
 import { getPipelineFromBuilderState } from './pipeline-builder/builder-helpers';
@@ -174,19 +175,27 @@ export const openCreateView = (): PipelineBuilderThunkAction<Promise<void>> => {
     if (!isCollationReady(state.collationString)) {
       return;
     }
-    const [sourcePipeline, collation] = await Promise.all([
-      getPipelineFromBuilderState(state, pipelineBuilder),
-      getCollationForExecution(state.collationString),
-    ]);
+    try {
+      const [sourcePipeline, collation] = await Promise.all([
+        getPipelineFromBuilderState(state, pipelineBuilder, true),
+        getCollationForExecution(state.collationString),
+      ]);
 
-    const meta = {
-      source: sourceNs,
-      pipeline: sourcePipeline,
-      ...(collation && { collation }),
-    };
+      const meta = {
+        source: sourceNs,
+        pipeline: sourcePipeline,
+        ...(collation && { collation }),
+      };
 
-    const { id: connectionId } = connectionInfoRef.current;
+      const { id: connectionId } = connectionInfoRef.current;
 
-    globalAppRegistry.emit('open-create-view', meta, { connectionId });
+      globalAppRegistry.emit('open-create-view', meta, { connectionId });
+    } catch (error) {
+      openToast('create-view-pipeline-error', {
+        title: 'Could not create view',
+        description: error instanceof Error ? error.message : String(error),
+        variant: 'warning',
+      });
+    }
   };
 };

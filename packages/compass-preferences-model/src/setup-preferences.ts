@@ -1,3 +1,8 @@
+import {
+  QueryHistoryFiles,
+  createFieldValueFileReader,
+  getStoragePath,
+} from '@mongodb-js/compass-user-data';
 import { ipcMain } from '@mongodb-js/hadron-ipc';
 import { createLogger } from '@mongodb-js/compass-logging';
 import { Preferences } from './preferences';
@@ -14,6 +19,7 @@ import type { ParsedGlobalPreferencesResult } from './global-config';
 import type { PreferencesSafeStorage } from './preferences-persistent-storage';
 import { PersistentStorage } from './preferences-persistent-storage';
 import { InMemoryStorage } from './preferences-in-memory-storage';
+import { updateQueryHistoryFiles } from './query-history-preferences';
 import { getActiveUser, type PreferencesAccess } from '.';
 
 const compassPreferencesLogger = createLogger('COMPASS-PREFERENCES');
@@ -60,12 +66,70 @@ export async function setupPreferences(
     }
   );
 
+  const history =
+    runningEnvironment === 'desktop'
+      ? new QueryHistoryFiles(
+          () => preferences.getPreferences(),
+          (size) =>
+            ipcMain?.broadcast('compass:query-history-size-changed', size),
+          undefined,
+          (id) => ipcMain?.broadcast('compass:query-history-removed', id)
+        )
+      : undefined;
+
   ipcMain.handle(
     'compass:save-preferences',
-    (event: unknown, attributes: Partial<AllPreferences>) => {
-      return preferences.savePreferences(attributes);
+    async (event: unknown, attributes: Partial<AllPreferences>) => {
+      const previousLimit = preferences.getPreferences().queryHistoryLimit;
+      const next = await preferences.savePreferences(attributes);
+      if (history) {
+        await updateQueryHistoryFiles(
+          history,
+          attributes,
+          previousLimit,
+          next.queryHistoryLimit
+        );
+      }
+      return next;
     }
   );
+
+  if (runningEnvironment === 'desktop') {
+    const reader = () => createFieldValueFileReader(getStoragePath());
+    ipcMain.handle('compass:field-values-path', () => reader().path);
+    ipcMain.handle('compass:field-values-read', () => reader().read());
+  }
+
+  if (history) {
+    ipcMain.handle(
+      'compass:query-history-add',
+      (_event, id: string, record: string, keepValues: boolean) =>
+        history.add(id, record, keepValues)
+    );
+    ipcMain.handle(
+      'compass:query-history-snapshot',
+      (_event, revision?: number) => history.snapshot(revision)
+    );
+    ipcMain.handle(
+      'compass:query-history-has',
+      (_event, id: string, source: 'archive' | 'recent') =>
+        history.has(id, source)
+    );
+    ipcMain.handle(
+      'compass:query-history-write-recent',
+      (_event, id: string, record: string, existing: boolean) =>
+        history.writeRecent(id, record, existing)
+    );
+    ipcMain.handle(
+      'compass:query-history-remove-recent',
+      (_event, id: string) => history.removeRecent(id)
+    );
+    ipcMain.handle('compass:query-history-remove', (_event, id: string) =>
+      history.remove(id)
+    );
+    ipcMain.handle('compass:query-history-clear', () => history.clear());
+    ipcMain.handle('compass:query-history-size', () => history.size());
+  }
 
   ipcMain.handle('compass:get-preferences', () => {
     return preferences.getPreferences();

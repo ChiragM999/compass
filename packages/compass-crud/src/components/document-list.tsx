@@ -1,5 +1,11 @@
-import { isEqual } from 'lodash';
-import React, { useCallback, useLayoutEffect, useMemo, useRef } from 'react';
+import { isEmpty as isEmptyObject, isEqual } from 'lodash';
+import React, {
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { flushSync } from 'react-dom';
 import { ObjectId } from 'bson';
 import {
@@ -8,15 +14,25 @@ import {
   Button,
   CancelLoader,
   css,
+  cx,
   DocumentIcon,
+  DocumentList as DocumentListComponents,
+  type VirtualListRef,
   EmptyContent,
+  palette,
   WorkspaceContainer,
   spacing,
   useCurrentValueRef,
+  useDarkMode,
 } from '@mongodb-js/compass-components';
 import type { Document } from '@mongodb-js/hadron-document';
-import { useTabState } from '@mongodb-js/compass-workspaces/provider';
 import {
+  useIsActiveWorkspaceTab,
+  useIsVisibleWorkspaceTab,
+  useTabState,
+} from '@mongodb-js/compass-workspaces/provider';
+import {
+  useGetQueryBarFilter,
   useIsLastAppliedQueryOutdated,
   useLastAppliedQuery,
 } from '@mongodb-js/compass-query-bar';
@@ -30,6 +46,7 @@ import {
   DOCUMENTS_STATUS_INITIAL,
 } from '../constants/documents-statuses';
 import {
+  CONDITION_BULK_WRITE_BLOCK_REASON,
   eligibleBulkQuery,
   type CrudStore,
   type BSONObject,
@@ -40,6 +57,13 @@ import {
   useDocumentEditsTelemetry,
   type DocumentEditsMode,
 } from '../hooks/use-document-edits-telemetry';
+import { useChosenFields } from '../hooks/use-chosen-fields';
+import {
+  getChosenFields,
+  MAX_CHOSEN_FIELDS,
+  setChosenFields,
+} from '../utils/chosen-fields';
+import { useUpdateFieldQuery } from '../hooks/use-update-field-query';
 import type { InsertDocumentDialogProps } from './insert-document-dialog';
 import InsertDocumentDialog from './insert-document-dialog';
 import type { BulkUpdateModalProps } from './bulk-update-modal';
@@ -55,7 +79,19 @@ import type { DocumentTableViewProps } from './table-view/document-table-view';
 import type LazyDocumentTableView from './table-view/document-table-view';
 import type { CrudToolbarProps } from './crud-toolbar';
 import { CrudToolbar } from './crud-toolbar';
+import { FieldsMenu } from './fields-menu';
 import BulkDeleteModal from './bulk-delete-modal';
+import {
+  LoadedSearch,
+  useLoadedSearch,
+  type LoadedSearchTarget,
+} from './loaded-search';
+import { MARKED_ATTRIBUTE } from './use-loaded-search-highlights';
+import { revealLoadedField } from './reveal-loaded-field';
+import {
+  DocumentCountValuesPanel,
+  useDocumentCountValues,
+} from './document-count-values';
 
 const DOCUMENT_EDITS_MODES = {
   List: 'list',
@@ -84,6 +120,29 @@ const documentsContainerStyles = css({
   height: '100%',
   flexGrow: 1,
   position: 'relative',
+  '& ::highlight(compass-loaded-current)': {
+    backgroundColor: palette.yellow.base,
+    color: palette.gray.dark4,
+  },
+});
+// The syntax colors are not readable enough on a mark.
+const searchMarksLight = css({
+  '& ::highlight(compass-loaded-match)': {
+    backgroundColor: `color-mix(in srgb, ${palette.yellow.base} 28%, transparent)`,
+    color: palette.gray.dark4,
+  },
+  [`&:not([${MARKED_ATTRIBUTE}]) [data-loaded-search-match]`]: {
+    boxShadow: `inset 0 0 0 2px ${palette.yellow.dark2}`,
+  },
+});
+const searchMarksDark = css({
+  '& ::highlight(compass-loaded-match)': {
+    backgroundColor: `color-mix(in srgb, ${palette.yellow.base} 28%, transparent)`,
+    color: palette.gray.light3,
+  },
+  [`&:not([${MARKED_ATTRIBUTE}]) [data-loaded-search-match]`]: {
+    boxShadow: `inset 0 0 0 2px ${palette.yellow.base}`,
+  },
 });
 
 const loaderContainerStyles = css({
@@ -97,7 +156,7 @@ export type DocumentListProps = {
   openInsertDocumentDialog?: (doc: BSONObject, cloned: boolean) => void;
   openBulkUpdateModal: () => void;
   updateBulkUpdatePreview: (updateText: string) => void;
-  runBulkUpdate: () => void;
+  runBulkUpdate: (visibleText: string) => void;
   saveUpdateQuery: (name: string) => void;
   openImportFileDialog?: (origin: 'empty-state' | 'crud-toolbar') => void;
   docs: Document[];
@@ -118,6 +177,7 @@ export type DocumentListProps = {
     >;
   bulkUpdate: CrudStore['state']['bulkUpdate'];
   bulkDelete: CrudStore['state']['bulkDelete'];
+  conditionBulkWriteBlocked?: boolean;
   displayedQuery: CrudStore['state']['displayedQuery'];
   loadingMore: CrudStore['state']['loadingMore'];
   incompleteResult?: boolean;
@@ -127,10 +187,12 @@ export type DocumentListProps = {
   debouncingLoad?: boolean;
   viewChanged: CrudToolbarProps['viewSwitchHandler'];
   isCollectionScan?: boolean;
+  canRetryCount?: boolean;
+  canRetryFind?: boolean;
   isSearchIndexesSupported: boolean;
   isUpdatePreviewSupported: boolean;
 } & Omit<DocumentListViewProps, 'className'> &
-  Omit<DocumentTableViewProps, 'className'> &
+  Omit<DocumentTableViewProps, 'className' | 'onUpdateQuery' | 'getFilter'> &
   Omit<DocumentJsonViewProps, 'className'> &
   Pick<
     InsertDocumentDialogProps,
@@ -148,7 +210,11 @@ export type DocumentListProps = {
     CrudToolbarProps,
     | 'error'
     | 'count'
-    | 'lastCountRunMaxTimeMS'
+    | 'estimatedCount'
+    | 'retryingCount'
+    | 'queryTimeMS'
+    | 'queryIndex'
+    | 'queryCollectionScan'
     | 'loadingCount'
     | 'start'
     | 'end'
@@ -174,20 +240,80 @@ const DocumentViewComponent: React.FunctionComponent<
     scrollTriggerRef?: React.Ref<HTMLDivElement>;
     scrollableContainerRef?: React.Ref<HTMLDivElement>;
     linkRoot: React.RefObject<HTMLDivElement>;
+    fieldLayout: DocumentListComponents.DocumentFields;
+    searchTarget?: LoadedSearchTarget;
   }
 > = ({
   initialScrollTop,
   scrollTriggerRef,
   scrollableContainerRef,
   linkRoot,
+  fieldLayout,
+  searchTarget,
   columnWidths,
   onColumnWidthChange,
   ...props
 }) => {
+  const updateFieldQuery = useUpdateFieldQuery();
+  const getFilter = useGetQueryBarFilter();
   const { retain, invalidate } = useViewRetention(
     props.docs,
     props.isEditable && props.view !== 'JSON'
   );
+  const listRef: VirtualListRef = useRef(null);
+  const jsonRef: VirtualListRef = useRef(null);
+  const { view } = props;
+  // Showing more fields of any other document must not scroll back to the match.
+  const fieldLayoutRef = useCurrentValueRef(fieldLayout);
+  const targetDocument = searchTarget
+    ? props.docs[searchTarget.docIndex]
+    : undefined;
+  useLayoutEffect(() => {
+    if (!searchTarget || view === 'Table') return;
+    const { docIndex, uuid, path } = searchTarget;
+    if (view === 'JSON') {
+      if (targetDocument && !targetDocument.expanded) targetDocument.expand();
+      jsonRef.current?.scrollToItem(docIndex, 'smart');
+      return;
+    }
+    if (!targetDocument || targetDocument.uuid !== uuid) return;
+    const field = revealLoadedField(
+      targetDocument,
+      path,
+      fieldLayoutRef.current
+    );
+    const selector = `[data-testid="hadron-document"][data-id="${uuid}"]`;
+    const root = linkRoot.current;
+    if (!root?.querySelector(selector)) {
+      listRef.current?.scrollToItem(docIndex, 'start');
+    }
+    if (!field) return;
+    const deadline = performance.now() + 500;
+    let frame = 0;
+    let marked: HTMLElement | null | undefined;
+    function find() {
+      const card = root?.querySelector(selector);
+      marked = card?.querySelector<HTMLElement>(
+        `[data-document-element][data-id="${field?.uuid}"]`
+      );
+      if (marked) {
+        marked.setAttribute('data-loaded-search-match', '');
+        marked.scrollIntoView?.({ block: 'center', inline: 'nearest' });
+        frame = requestAnimationFrame(() => {
+          frame = requestAnimationFrame(() =>
+            marked?.scrollIntoView?.({ block: 'center', inline: 'nearest' })
+          );
+        });
+      } else if (performance.now() < deadline) {
+        frame = requestAnimationFrame(find);
+      }
+    }
+    frame = requestAnimationFrame(find);
+    return () => {
+      cancelAnimationFrame(frame);
+      marked?.removeAttribute('data-loaded-search-match');
+    };
+  }, [targetDocument, fieldLayoutRef, linkRoot, searchTarget, view]);
   if (props.docs?.length === 0) {
     return null;
   }
@@ -198,11 +324,14 @@ const DocumentViewComponent: React.FunctionComponent<
         root={linkRoot}
         namespace={props.ns}
         docs={props.docs}
+        resultId={props.resultId}
         store={props.store}
       >
         <RetainedView visible={props.view === 'List'} retain={retain}>
           <VirtualizedDocumentListView
             {...props}
+            fieldLayout={fieldLayout}
+            listRef={listRef}
             initialScrollTop={initialScrollTop}
             scrollTriggerRef={scrollTriggerRef}
             scrollableContainerRef={scrollableContainerRef}
@@ -213,7 +342,10 @@ const DocumentViewComponent: React.FunctionComponent<
           <div ref={scrollTriggerRef} />
           <DocumentTableView
             {...props}
+            found={props.view === 'Table' ? searchTarget : undefined}
             onDraftStart={invalidate}
+            onUpdateQuery={updateFieldQuery}
+            getFilter={getFilter}
             className={tableStyles}
             columnWidths={columnWidths}
             onColumnWidthChange={onColumnWidthChange}
@@ -228,10 +360,12 @@ const DocumentViewComponent: React.FunctionComponent<
       root={linkRoot}
       namespace={props.ns}
       docs={props.docs}
+      resultId={props.resultId}
       store={props.store}
     >
       <VirtualizedDocumentJsonView
         {...props}
+        listRef={jsonRef}
         initialScrollTop={initialScrollTop}
         scrollTriggerRef={scrollTriggerRef}
         scrollableContainerRef={scrollableContainerRef}
@@ -335,7 +469,13 @@ const DocumentList: React.FunctionComponent<DocumentListProps> = (props) => {
     view,
     error,
     count,
-    lastCountRunMaxTimeMS,
+    estimatedCount,
+    canRetryCount,
+    retryingCount,
+    canRetryFind,
+    queryTimeMS,
+    queryIndex,
+    queryCollectionScan,
     loadingCount,
     start,
     end,
@@ -368,6 +508,7 @@ const DocumentList: React.FunctionComponent<DocumentListProps> = (props) => {
     insert,
     bulkUpdate,
     bulkDelete,
+    conditionBulkWriteBlocked,
     displayedQuery,
     loadingMore,
     incompleteResult,
@@ -406,6 +547,21 @@ const DocumentList: React.FunctionComponent<DocumentListProps> = (props) => {
 
   const onCancelClicked = useCallback(() => {
     void store.cancelOperation();
+  }, [store]);
+
+  const onStopLoading = useCallback(() => store.stopLoadingPage(), [store]);
+
+  const onRetryCount = useCallback(() => {
+    void store.retryCount();
+  }, [store]);
+  const onStopCount = useCallback(() => {
+    store.stopCountRetry();
+  }, [store]);
+  const onRetryFind = useCallback(() => {
+    void store.retryTimedOutFind();
+  }, [store]);
+  const onExplainFind = useCallback(() => {
+    store.explainTimedOutFind();
   }, [store]);
 
   const onUpdateButtonClicked = useCallback(() => {
@@ -502,9 +658,67 @@ const DocumentList: React.FunctionComponent<DocumentListProps> = (props) => {
     {}
   );
 
-  const { pinnedColumns, onPinnedColumnsChange } = usePinnedColumns(
-    props.table.path
+  const choice = useChosenFields(ns);
+  const hasProjection = !isEmptyObject(displayedQuery?.project);
+  const only = choice.only && !hasProjection;
+  const [revealState, setRevealState] = useState<{
+    resultId: typeof resultId;
+    documents: ReadonlySet<Document>;
+  }>();
+  const revealed =
+    revealState?.resultId === resultId ? revealState?.documents : undefined;
+  if (revealState && revealState.resultId !== resultId) {
+    setRevealState(undefined);
+  }
+  const setRevealed = useCallback(
+    (document: Document, shouldReveal: boolean) => {
+      setRevealState((current) => {
+        const previous =
+          current?.resultId === resultId ? current?.documents : undefined;
+        if ((previous?.has(document) ?? false) === shouldReveal) return current;
+        const documents = new Set(previous);
+        if (shouldReveal) documents.add(document);
+        else documents.delete(document);
+        return { resultId, documents };
+      });
+    },
+    [resultId]
   );
+  const fieldLayout = useMemo<DocumentListComponents.DocumentFields>(
+    () => ({
+      fields: choice.fields,
+      only,
+      canPin: choice.fields.length < MAX_CHOSEN_FIELDS,
+      revealed,
+      setRevealed,
+      toggle(field) {
+        const current = getChosenFields(ns);
+        const fields = current.fields.includes(field)
+          ? current.fields.filter((key) => key !== field)
+          : [...current.fields, field];
+        setChosenFields(ns, { ...current, fields });
+      },
+    }),
+    [choice.fields, ns, only, revealed, setRevealed]
+  );
+  const root = props.table.path.length === 0;
+  const nestedPins = usePinnedColumns(props.table.path);
+  const pinnedColumns = useMemo(
+    () => (root ? [...choice.fields] : nestedPins.pinnedColumns),
+    [root, choice.fields, nestedPins.pinnedColumns]
+  );
+  const changeRootPins = useCallback(
+    (keys: (string | number)[]) => {
+      setChosenFields(ns, {
+        ...getChosenFields(ns),
+        fields: keys.filter((key): key is string => typeof key === 'string'),
+      });
+    },
+    [ns]
+  );
+  const onPinnedColumnsChange = root
+    ? changeRootPins
+    : nestedPins.onPinnedColumnsChange;
 
   const onColumnWidthChange = useCallback(
     (newColumnWidths: Record<string, number>) => {
@@ -518,7 +732,28 @@ const DocumentList: React.FunctionComponent<DocumentListProps> = (props) => {
     [setColumnWidths]
   );
 
+  const darkMode = useDarkMode();
   const linkRoot = useRef<HTMLDivElement>(null);
+  const active = useIsActiveWorkspaceTab();
+  const visible = useIsVisibleWorkspaceTab();
+  const search = useLoadedSearch({
+    docs,
+    resultId,
+    view,
+    active: active && visible,
+  });
+  const countValues = useDocumentCountValues(
+    store,
+    resultId,
+    visible &&
+      !isDataLake &&
+      !isEmpty &&
+      !!displayedQuery &&
+      status !== DOCUMENTS_STATUS_FETCHING &&
+      status !== DOCUMENTS_STATUS_INITIAL &&
+      status !== DOCUMENTS_STATUS_ERROR,
+    linkRoot
+  );
   const renderPage = useCallback(
     (
       viewProps: DocumentListProps,
@@ -584,7 +819,10 @@ const DocumentList: React.FunctionComponent<DocumentListProps> = (props) => {
               initialScrollTop={currentViewInitialScrollTop}
               scrollableContainerRef={scrollRef}
               linkRoot={linkRoot}
+              searchTarget={search.target}
               scrollTriggerRef={scrollTriggerRef}
+              fieldLayout={fieldLayout}
+              onlyChosen={root ? only : undefined}
               pinnedColumns={pinnedColumns}
               onPinnedColumnsChange={onPinnedColumnsChange}
               columnWidths={columnWidths}
@@ -608,6 +846,10 @@ const DocumentList: React.FunctionComponent<DocumentListProps> = (props) => {
       query,
       scrollRef,
       currentViewInitialScrollTop,
+      search.target,
+      fieldLayout,
+      only,
+      root,
       pinnedColumns,
       onPinnedColumnsChange,
       columnWidths,
@@ -641,7 +883,10 @@ const DocumentList: React.FunctionComponent<DocumentListProps> = (props) => {
 
   return (
     <div
-      className={documentsContainerStyles}
+      className={cx(
+        documentsContainerStyles,
+        darkMode ? searchMarksDark : searchMarksLight
+      )}
       data-testid="compass-crud"
       ref={linkRoot}
     >
@@ -657,67 +902,121 @@ const DocumentList: React.FunctionComponent<DocumentListProps> = (props) => {
       <WorkspaceContainer
         scrollableContainerRef={scrollRef}
         initialTopInView={currentViewInitialScrollTop === 0}
-        toolbar={
-          <CrudToolbar
-            activeDocumentView={view}
-            error={error}
-            count={count}
-            isFetching={isFetching}
-            isMockDataGeneratorEligible={isMockDataGeneratorEligible}
-            lastCountRunMaxTimeMS={lastCountRunMaxTimeMS}
-            loadingCount={loadingCount}
-            loadingMore={loadingMore}
-            onStopLoading={onCancelClicked}
-            start={start}
-            end={end}
-            page={page}
-            getPage={getPage}
-            insertDataHandler={onOpenInsert}
-            onApplyClicked={onApplyClicked}
-            onResetClicked={onResetClicked}
-            onUpdateButtonClicked={onUpdateButtonClicked}
-            onDeleteButtonClicked={onDeleteButtonClicked}
-            onExpandAllClicked={onExpandAllClicked}
-            onCollapseAllClicked={onCollapseAllClicked}
-            openExportFileDialog={openExportFileDialog}
-            onOpenExportToLanguage={store.openQueryExportToLanguageDialog.bind(
-              store
+        overlay={
+          <>
+            {visible && search.open && (
+              <LoadedSearch
+                docs={docs}
+                resultId={resultId}
+                view={view}
+                loadingMore={loadingMore}
+                chosenFields={only && root ? choice.fields : undefined}
+                contentRef={linkRoot}
+                target={search.target}
+                inputRef={search.inputRef}
+                close={search.close}
+                reveal={search.reveal}
+              />
             )}
-            outdated={queryIsOutdated}
-            readonly={!isEditable}
-            canRunBulk={
-              !incompleteResult &&
-              !!eligibleBulkQuery(displayedQuery, status, query)
-            }
-            viewSwitchHandler={handleViewChanged}
-            isWritable={isWritable}
-            instanceDescription={instanceDescription}
-            refreshDocuments={refreshDocuments}
-            hasUnsavedEdits={hasUnsavedEdits}
-            resultId={resultId}
-            querySkip={query.skip}
-            queryLimit={query.limit}
-            insights={getToolbarSignal({
-              query: JSON.stringify(query.filter ?? {}),
-              isCollectionScan: Boolean(isCollectionScan),
-              isSearchIndexesSupported,
-              canCreateIndexes: !preferencesReadOnly && !preferencesReadWrite,
-              onCreateIndex: store.openCreateIndexModal.bind(store),
-              onCreateSearchIndex: store.openCreateSearchIndexModal.bind(store),
-              onAssistantButtonClick: tellMoreAboutInsight
-                ? () =>
-                    tellMoreAboutInsight({
-                      id: 'query-executed-without-index',
-                      query: JSON.stringify(query),
-                    })
-                : undefined,
-            })}
-            docsPerPage={docsPerPage}
-            updateMaxDocumentsPerPage={handleMaxDocsPerPageChanged}
-          />
+            {countValues.session && (
+              <DocumentCountValuesPanel count={countValues} store={store} />
+            )}
+          </>
+        }
+        toolbar={
+          <>
+            <CrudToolbar
+              activeDocumentView={view}
+              onSearchLoaded={isEmpty ? undefined : search.openSearch}
+              error={error}
+              count={count}
+              isFetching={isFetching}
+              isMockDataGeneratorEligible={isMockDataGeneratorEligible}
+              estimatedCount={estimatedCount}
+              retryingCount={retryingCount}
+              onRetryCount={canRetryCount && !error ? onRetryCount : undefined}
+              onStopCount={onStopCount}
+              onRetryFind={canRetryFind ? onRetryFind : undefined}
+              onExplainFind={canRetryFind ? onExplainFind : undefined}
+              queryTimeMS={queryTimeMS}
+              queryIndex={queryIndex}
+              queryCollectionScan={queryCollectionScan}
+              loadingCount={loadingCount}
+              loadingMore={loadingMore}
+              onStopLoading={onStopLoading}
+              start={start}
+              end={end}
+              page={page}
+              getPage={getPage}
+              insertDataHandler={onOpenInsert}
+              onApplyClicked={onApplyClicked}
+              onResetClicked={onResetClicked}
+              onUpdateButtonClicked={onUpdateButtonClicked}
+              onDeleteButtonClicked={onDeleteButtonClicked}
+              onExpandAllClicked={onExpandAllClicked}
+              onCollapseAllClicked={onCollapseAllClicked}
+              openExportFileDialog={openExportFileDialog}
+              onOpenExportToLanguage={store.openQueryExportToLanguageDialog.bind(
+                store
+              )}
+              outdated={queryIsOutdated}
+              readonly={!isEditable}
+              bulkWriteBlockedReason={
+                conditionBulkWriteBlocked
+                  ? CONDITION_BULK_WRITE_BLOCK_REASON
+                  : undefined
+              }
+              canRunBulk={
+                !incompleteResult &&
+                !!eligibleBulkQuery(displayedQuery, status, query)
+              }
+              fieldsMenu={
+                <FieldsMenu
+                  namespace={ns}
+                  docs={docs}
+                  view={view}
+                  choice={choice}
+                  hasProjection={hasProjection}
+                  hasUnsavedEdits={hasUnsavedEdits}
+                />
+              }
+              viewSwitchHandler={handleViewChanged}
+              isWritable={isWritable}
+              instanceDescription={instanceDescription}
+              refreshDocuments={refreshDocuments}
+              hasUnsavedEdits={hasUnsavedEdits}
+              resultId={resultId}
+              querySkip={query.skip}
+              queryLimit={query.limit}
+              insights={getToolbarSignal({
+                query: JSON.stringify(query.filter ?? {}),
+                isCollectionScan: Boolean(isCollectionScan),
+                isSearchIndexesSupported,
+                canCreateIndexes: !preferencesReadOnly && !preferencesReadWrite,
+                onCreateIndex: store.openCreateIndexModal.bind(store),
+                onCreateSearchIndex:
+                  store.openCreateSearchIndexModal.bind(store),
+                onAssistantButtonClick: tellMoreAboutInsight
+                  ? () =>
+                      tellMoreAboutInsight({
+                        id: 'query-executed-without-index',
+                        query: JSON.stringify(query),
+                      })
+                  : undefined,
+              })}
+              docsPerPage={docsPerPage}
+              updateMaxDocumentsPerPage={handleMaxDocsPerPageChanged}
+            />
+          </>
         }
       >
-        {renderContent}
+        {(sentinel) => (
+          <DocumentListComponents.FieldValueCountContext.Provider
+            value={countValues.menuItem}
+          >
+            {renderContent(sentinel)}
+          </DocumentListComponents.FieldValueCountContext.Provider>
+        )}
       </WorkspaceContainer>
 
       {/* An open dialog keeps its text when the collection turns read-only */}
@@ -753,6 +1052,7 @@ const DocumentList: React.FunctionComponent<DocumentListProps> = (props) => {
       {isEditable && (
         <BulkDeleteModal
           open={bulkDelete.status === 'open'}
+          writeBlockedReason={bulkDelete.writeBlockedReason}
           namespace={ns}
           documentCount={bulkDelete.affected}
           filter={bulkDelete.query?.filter ?? {}}

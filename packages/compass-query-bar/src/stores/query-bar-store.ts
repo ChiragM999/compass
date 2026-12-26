@@ -23,7 +23,10 @@ import type {
   RecentQueryStorageAccess,
   RecentQueryStorage,
 } from '@mongodb-js/my-queries-storage/provider';
+import { createQueryHistory } from '@mongodb-js/my-queries-storage/provider';
+import type { FieldStoreService } from '@mongodb-js/compass-field-store';
 import type { TrackFunction } from '@mongodb-js/compass-telemetry';
+import type { Document } from 'mongodb';
 import type Collection from '@mongodb-js/mongodb-collection-model';
 import {
   formatQueryValueForEditor,
@@ -31,7 +34,8 @@ import {
   mapFormFieldsToQuery,
 } from '../utils/query';
 import { QUERY_PROPERTIES } from '../constants/query-properties';
-import { getQueryAttributes } from '../utils';
+import type { BaseQuery } from '../constants/query-properties';
+import { formatQuery, getQueryAttributes } from '../utils';
 import { QueryBarStoreContext } from './context';
 import { aiQueryReducer } from './ai-query-reducer';
 import {
@@ -39,6 +43,7 @@ import {
   INITIAL_STATE as INITIAL_QUERY_BAR_STATE,
   QueryBarActions,
   fetchSavedQueries,
+  removeRecents,
   setQuery,
 } from './query-bar-reducer';
 
@@ -66,6 +71,7 @@ type QueryBarServices = {
   favoriteQueryStorageAccess?: FavoriteQueryStorageAccess;
   recentQueryStorageAccess?: RecentQueryStorageAccess;
   collection: Collection;
+  fieldStore?: Pick<FieldStoreService, 'getSchemaFieldsForNamespace'>;
 };
 
 // TODO(COMPASS-7412): this doesn't have service injector
@@ -85,6 +91,15 @@ export const rootQueryBarReducer = combineReducers({
 
 export type RootState = ReturnType<typeof rootQueryBarReducer>;
 
+// A generation identifies one successful page of original BSON, with encryption known to the reader.
+export type PageValueSource = {
+  getGeneration(): string | number | undefined;
+  read(
+    field: string,
+    signal: AbortSignal
+  ): Promise<readonly (string | number | boolean)[]>;
+};
+
 export type QueryBarExtraArgs = {
   globalAppRegistry: AppRegistry;
   localAppRegistry: AppRegistry;
@@ -100,6 +115,10 @@ export type QueryBarExtraArgs = {
   connectionInfoRef: ConnectionInfoRef;
   atlasAiService: AtlasAiService;
   collection: Collection;
+  fieldStore?: Pick<FieldStoreService, 'getSchemaFieldsForNamespace'>;
+  queryHistory?: ReturnType<typeof createQueryHistory>;
+  pageValueSource?: PageValueSource;
+  getLoadedDocuments?: () => Document[];
 };
 
 export type QueryBarThunkDispatch<A extends AnyAction = AnyAction> =
@@ -129,7 +148,7 @@ export function configureStore(
 export function activatePlugin(
   options: QueryBarStoreOptions,
   services: QueryBarServices & QueryBarExtraServices,
-  { on, cleanup }: ActivateHelpers
+  { on, cleanup, addCleanup }: ActivateHelpers
 ) {
   const { serverVersion, query, applyQuery, namespace } = options;
 
@@ -146,12 +165,23 @@ export function activatePlugin(
     favoriteQueryStorageAccess,
     recentQueryStorageAccess,
     collection,
+    fieldStore,
   } = services;
 
   const favoriteQueryStorage = favoriteQueryStorageAccess?.getStorage();
   const recentQueryStorage = recentQueryStorageAccess?.getStorage();
 
-  const initialQuery = getQueryAttributes(query ?? {});
+  const initialQuery: BaseQuery = getQueryAttributes(query ?? {});
+  // Saved queries leave the time limit out, a query that runs at once keeps it
+  if (
+    applyQuery &&
+    typeof query === 'object' &&
+    query &&
+    'maxTimeMS' in query &&
+    typeof query.maxTimeMS === 'number'
+  ) {
+    initialQuery.maxTimeMS = query.maxTimeMS;
+  }
   const fields = getDefaultFormFields();
   // The documents load right after activation, before setQuery has validated
   // the query, so a query that should run has to be applied from the start.
@@ -195,12 +225,18 @@ export function activatePlugin(
       globalAppRegistry,
       recentQueryStorage,
       favoriteQueryStorage,
+      queryHistory: createQueryHistory(
+        preferences.queryHistory,
+        () => preferences.getPreferences(),
+        formatQuery
+      ),
       preferences,
       logger,
       track,
       connectionInfoRef,
       atlasAiService,
       collection,
+      fieldStore,
     }
   );
 
@@ -225,6 +261,27 @@ export function activatePlugin(
     store.dispatch({ type: QueryBarActions.InterpretFinished });
   });
 
+  // Every open tab gets these messages, so they must not read any files. The
+  // list is read again when the history opens.
+  const unsubscribe = preferences.queryHistory?.onRecentsRemoved?.((id) => {
+    store.dispatch(removeRecents(id));
+  });
+  if (unsubscribe) addCleanup(unsubscribe);
+  const hideRecentsWhenOff = (enabled: boolean) => {
+    if (!enabled) store.dispatch(removeRecents());
+  };
+  addCleanup(
+    preferences.onPreferenceValueChanged(
+      'enableQueryHistory',
+      hideRecentsWhenOff
+    )
+  );
+  addCleanup(
+    preferences.onPreferenceValueChanged(
+      'queryHistoryKeepValues',
+      hideRecentsWhenOff
+    )
+  );
   store.dispatch(fetchSavedQueries());
 
   return { store, deactivate: cleanup, context: QueryBarStoreContext };

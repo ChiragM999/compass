@@ -194,7 +194,8 @@ export type OpenTarget = (
   to: string,
   field: string,
   value: unknown,
-  splitView?: boolean
+  splitView?: boolean,
+  exact?: boolean
 ) => void;
 
 /** Whether finding a document by its _id is cheap in this collection */
@@ -355,7 +356,7 @@ function CopyButton({ copy }: { copy: () => void }) {
 
 type Preview =
   | { kind: 'loading' | 'empty' | 'error' }
-  | { kind: 'ready'; document: Record<string, unknown>; value: unknown };
+  | { kind: 'ready'; document: Record<string, unknown> };
 
 function LinkTarget({
   database,
@@ -388,11 +389,9 @@ function LinkTarget({
     if (!wanted) return;
     const { signal, ...controller } = createRequest();
     void previewLink(dataService, database, target, card.value, signal).then(
-      ({ document, value }) => {
+      ({ document }) => {
         if (signal.aborted) return;
-        setPreview(
-          document ? { kind: 'ready', document, value } : { kind: 'empty' }
-        );
+        setPreview(document ? { kind: 'ready', document } : { kind: 'empty' });
       },
       () => {
         if (!signal.aborted) setPreview({ kind: 'error' });
@@ -401,10 +400,22 @@ function LinkTarget({
     return controller.abort;
   }, [wanted, dataService, database, target, card]);
 
-  const value = preview.kind === 'ready' ? preview.value : card.value;
+  const canOpen =
+    preview.kind !== 'ready' || Object.hasOwn(preview.document, '_id');
   const open = (splitView?: boolean) => {
+    if (!canOpen) return;
     rememberRecent(target);
-    openTarget(target.to, target.toField, value, splitView);
+    if (preview.kind === 'ready' && Object.hasOwn(preview.document, '_id')) {
+      openTarget(
+        target.to,
+        target.toField,
+        preview.document._id,
+        splitView,
+        true
+      );
+    } else {
+      openTarget(target.to, target.toField, card.value, splitView);
+    }
   };
   return (
     <div className={sectionStyles}>
@@ -458,7 +469,12 @@ function LinkTarget({
             Pick another collection
           </Button>
         ) : (
-          <Button size="small" variant="primary" onClick={() => open()}>
+          <Button
+            size="small"
+            variant="primary"
+            disabled={!canOpen}
+            onClick={() => open()}
+          >
             Open
             {only && (
               <span aria-hidden className={shortcutStyles}>
@@ -470,6 +486,7 @@ function LinkTarget({
         <Button
           size="small"
           leftGlyph={<Icon glyph="SplitVertical" />}
+          disabled={!canOpen}
           onClick={() => open(true)}
         >
           Open beside

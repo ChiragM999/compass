@@ -613,10 +613,25 @@ export const CollectionHeader = '[data-testid="collection-header"]';
 // Documents tab
 export const DocumentListActionBarMessage =
   '[data-testid="crud-document-count-display"]';
+export const DocumentPageOptionsButton =
+  '[data-testid="crud-document-per-page-selector"]';
+export const DocumentPageOptionsMenu = '[data-testid="crud-page-options"]';
+export const documentPageSizeOption = (size: 25 | 50 | 75 | 100) =>
+  `${DocumentPageOptionsMenu} [data-testid="crud-page-size-${size}"]`;
+export const ExpandAllDocumentsOption = `${DocumentPageOptionsMenu} [data-testid="crud-expand-all-documents"]`;
+export const CollapseAllDocumentsOption = `${DocumentPageOptionsMenu} [data-testid="crud-collapse-all-documents"]`;
+export const DocumentsPreviousPageButton =
+  '[data-testid="docs-toolbar-prev-page-btn"]';
+export const DocumentsNextPageButton =
+  '[data-testid="docs-toolbar-next-page-btn"]';
+export const RefreshDocumentsButton =
+  '[data-testid="refresh-documents-button"]';
 export const ExportCollectionMenuButton =
   '[data-testid="crud-export-collection-show-actions"]';
 export const ExportCollectionQueryOption =
   '[data-testid="crud-export-collection-export-query-action"]';
+export const ExportCollectionCodeOption =
+  '[data-testid="crud-export-collection-export-to-language-action"]';
 export const ExportCollectionFullCollectionOption =
   '[data-testid="crud-export-collection-export-full-collection-action"]';
 export const DocumentListFetching =
@@ -1322,10 +1337,6 @@ export const queryBarOptionsToggle = (tabName: string): string => {
 export const queryBarResetFilterButton = (tabName: string): string => {
   const tabSelector = collectionContent(tabName);
   return `${tabSelector} [data-testid="query-bar-reset-filter-button"]`;
-};
-export const queryBarExportToLanguageButton = (tabName: string): string => {
-  const tabSelector = collectionContent(tabName);
-  return `${tabSelector} [data-testid="crud-export-to-language-button"]`;
 };
 export const GenAIEntryButton = '[data-testid="open-ai-query-entry-button"]';
 export const GenAITextInput = '[data-testid="ai-user-text-input"]';

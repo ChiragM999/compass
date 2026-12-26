@@ -39,6 +39,7 @@ describe('GeneralSettings', function () {
   const settings: (keyof ReturnType<typeof getSettings>)[] = [
     'enableShell',
     'enableShowDialogOnQuit',
+    'pollPerformanceInBackground',
     'enableDevTools',
   ];
   settings.forEach((option) => {

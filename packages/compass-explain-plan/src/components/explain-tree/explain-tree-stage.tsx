@@ -52,6 +52,8 @@ export const defaultCardWidth = 278;
 export const defaultCardHeight = 84;
 export const shardCardHeight = 32;
 export const highlightFieldHeight = 20;
+// The line above the highlights with its margins
+export const highlightsSeparatorHeight = 2 * spacing[200] + 1;
 
 interface ExecutionstatsProps {
   nReturned: number;

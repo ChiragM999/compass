@@ -101,4 +101,78 @@ describe('VirtualList', function () {
     );
     expect(scrollRef.current?.scrollTop).to.equal(100);
   });
+
+  describe('with reported heights', function () {
+    const originalResizeObserver = globalThis.ResizeObserver;
+    let report: (heights: Record<string, number>) => void;
+    let unreported: Set<Element>;
+
+    beforeEach(function () {
+      unreported = new Set();
+      class FakeResizeObserver implements ResizeObserver {
+        constructor(callback: ResizeObserverCallback) {
+          report = (heights) => {
+            const entries = Array.from(unreported)
+              .filter((target) => (target.textContent ?? '') in heights)
+              .map((target) => {
+                unreported.delete(target);
+                return {
+                  target,
+                  contentRect: new DOMRect(
+                    0,
+                    0,
+                    300,
+                    heights[target.textContent ?? '']
+                  ),
+                  borderBoxSize: [],
+                  contentBoxSize: [],
+                  devicePixelContentBoxSize: [],
+                };
+              });
+            if (entries.length) callback(entries, this);
+          };
+        }
+        observe(target: Element) {
+          unreported.add(target);
+        }
+        unobserve(target: Element) {
+          unreported.delete(target);
+        }
+        disconnect() {
+          unreported.clear();
+        }
+      }
+      globalThis.ResizeObserver = FakeResizeObserver;
+    });
+
+    afterEach(function () {
+      globalThis.ResizeObserver = originalResizeObserver;
+    });
+
+    const top = (id: number) =>
+      screen.getByText(`Div - ${id}`).parentElement?.style.top;
+
+    it('keeps the heights of all reports before the next frame', async function () {
+      render(<VirtualList {...defaultProps} />);
+      report({ 'Div - 1': 250 });
+      report({ 'Div - 2': 30 });
+      await waitFor(() => {
+        expect(top(2)).to.equal('250px');
+        expect(top(3)).to.equal('280px');
+      });
+    });
+
+    it('measures rows again after their estimates changed', async function () {
+      const heights = { 'Div - 1': 250, 'Div - 2': 30, 'Div - 3': 500 };
+      const { rerender } = render(
+        <VirtualList {...defaultProps} estimateRevision={['a']} />
+      );
+      report(heights);
+      await waitFor(() => expect(top(3)).to.equal('280px'));
+      rerender(<VirtualList {...defaultProps} estimateRevision={['b']} />);
+      expect(top(3)).to.equal('210px');
+      report(heights);
+      await waitFor(() => expect(top(3)).to.equal('280px'));
+    });
+  });
 });

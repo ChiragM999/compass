@@ -1,6 +1,6 @@
 import type { Stage } from '@mongodb-js/explain-plan-helper';
 import { ExplainPlan } from '@mongodb-js/explain-plan-helper';
-import { omit } from 'lodash';
+import { isUndefined, omit, omitBy } from 'lodash';
 
 export type ExplainStageHighlights = Record<string, any>;
 export type ExplainStageDetails = Record<string, any>;
@@ -91,11 +91,15 @@ const extractHighlights = (stage: Omit<ExplainTreeNodeData, 'highlights'>) => {
       };
     case '$lookup':
     case '$graphLookup':
-      return {
-        'Documents Examined': stage.details.totalDocsExamined,
-        'Index Keys Examined': stage.details.totalKeysExamined,
-        'Collection Scans': stage.details.collectionScans,
-      };
+      // The server has no counters for `$graphLookup`
+      return omitBy(
+        {
+          'Documents Examined': stage.details.totalDocsExamined,
+          'Index Keys Examined': stage.details.totalKeysExamined,
+          'Collection Scans': stage.details.collectionScans,
+        },
+        isUndefined
+      );
     default:
       return {};
   }

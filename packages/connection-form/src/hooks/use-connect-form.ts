@@ -74,6 +74,10 @@ import {
 import type { UpdateOIDCAction } from '../utils/oidc-handler';
 import { setAppNameParamIfMissing } from '../utils/set-app-name-if-missing';
 import { applyForceConnectionOptions } from '../utils/force-connection-options';
+import {
+  setNetworkCompression,
+  type NetworkCompression,
+} from '../utils/set-network-compression';
 import { useConnectionFormSetting } from './use-connect-form-settings';
 
 export type ConnectionPersonalizationOptions = {
@@ -910,6 +914,7 @@ export async function adjustConnectionOptionsBeforeConnect({
     browserCommandForOIDCAuth?: string;
     telemetryAnonymousId?: string;
     forceConnectionOptions: [string, string][];
+    networkCompression?: NetworkCompression;
   };
 }): Promise<ConnectionOptions> {
   connectionOptions = await adjustCSFLEParams(connectionOptions);
@@ -928,6 +933,7 @@ export async function adjustConnectionOptionsBeforeConnect({
       notifyDeviceFlow,
     }),
     applyForceConnectionOptions(preferences.forceConnectionOptions),
+    setNetworkCompression(preferences.networkCompression ?? 'none'),
   ];
   for (const transformer of transformers) {
     connectionOptions = transformer(connectionOptions);

@@ -77,9 +77,13 @@ async function getRecentQueries(
           const labelTag = attributeTag.$(
             '[data-testid="query-history-query-label"]'
           );
-          const preTag = attributeTag.$('pre');
-          const key = await labelTag.getText();
-          const value = await preTag.getText();
+          const codeTag = attributeTag.$(
+            '[data-testid="query-history-query-code"]'
+          );
+          // getText() is empty for the hidden "filter" label and for text cut
+          // off at the end of the line
+          const key = String(await labelTag.getProperty('textContent'));
+          const value = String(await codeTag.getProperty('textContent'));
           attributes[key] = value;
         });
       return attributes;
@@ -212,7 +216,7 @@ describe('Collection documents tab', function () {
       Selectors.DocumentListActionBarMessage
     );
     const text = await documentListActionBarMessageElement.getText();
-    expect(text).to.equal('1 – 1 of 1');
+    expect(text).to.equal('1–1 of 1');
 
     // Check the telemetry
     const queryExecutedEvent = await telemetryEntry('Query Executed');
@@ -236,7 +240,7 @@ describe('Collection documents tab', function () {
     if (!isTestingWeb()) {
       // no query history in compass-web yet
       const queries = await getRecentQueries(browser, true);
-      expect(queries).to.deep.include.members([{ Filter: '{\n  i: 5\n}' }]);
+      expect(queries).to.deep.include.members([{ filter: '{ i: 5 }' }]);
     }
   });
 
@@ -253,7 +257,7 @@ describe('Collection documents tab', function () {
       Selectors.DocumentListActionBarMessage
     );
     const text = await documentListActionBarMessageElement.getText();
-    expect(text).to.equal('1 – 25 of 50');
+    expect(text).to.equal('1–25 of 50');
 
     // Check the telemetry
     const queryExecutedEvent = await telemetryEntry('Query Executed');
@@ -279,11 +283,11 @@ describe('Collection documents tab', function () {
       const queries = await getRecentQueries(browser, true);
       expect(queries).to.deep.include.members([
         {
-          Filter: '{\n  i: {\n    $gt: 5\n  }\n}',
-          Limit: '50',
-          Project: '{\n  _id: 0\n}',
-          Skip: '5',
-          Sort: '{\n  i: -1\n}',
+          filter: '{ i: { $gt: 5 } }',
+          limit: '50',
+          project: '{ _id: 0 }',
+          skip: '5',
+          sort: '{ i: -1 }',
         },
       ]);
     }
@@ -338,15 +342,14 @@ describe('Collection documents tab', function () {
       );
 
       const displayText = await documentListActionBarMessageElement.getText();
-      expect(displayText).to.equal('1 – 1 of 1');
+      expect(displayText).to.equal('1–1 of 1');
 
       if (!isTestingWeb()) {
         // no query history in compass-web yet
         const queries = await getRecentQueries(browser, true);
         expect(queries).to.deep.include.members([
           {
-            Filter:
-              "{\n  $where: 'function() { return sleep(10000) || true; }'\n}",
+            filter: "{ $where: 'function() { return sleep(10000) || true; }' }",
           },
         ]);
       }
@@ -402,7 +405,7 @@ describe('Collection documents tab', function () {
     );
     const documentsMessage =
       await documentListActionBarMessageElement.getText();
-    expect(documentsMessage).to.equal('1 – 1 of 1');
+    expect(documentsMessage).to.equal('1–1 of 1');
 
     await navigateToTab(browser, 'Schema');
 
@@ -425,9 +428,8 @@ describe('Collection documents tab', function () {
 
     await browser.runFindOperation('Documents', '{ i: 5 }');
 
-    await browser.clickVisible(
-      Selectors.queryBarExportToLanguageButton('Documents')
-    );
+    await browser.clickVisible(Selectors.ExportCollectionMenuButton);
+    await browser.clickVisible(Selectors.ExportCollectionCodeOption);
 
     const text = await browser.exportToLanguage('Java', {
       includeImportStatements: true,
@@ -1461,7 +1463,7 @@ FindIterable<Document> result = collection.find(filter)
     );
     expect(
       await browser.$(Selectors.DocumentListActionBarMessage).getText()
-    ).to.equal('1 – 1 of 1');
+    ).to.equal('1–1 of 1');
   });
 
   it('handles unsafe integer values when querying a document', async function () {

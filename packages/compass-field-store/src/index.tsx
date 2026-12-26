@@ -33,3 +33,9 @@ export {
 } from './stores/field-store-service';
 
 export default FieldStorePlugin;
+
+export {
+  convertIdDateBounds,
+  convertFilterObjectIds,
+  rewriteObjectIdDates,
+} from './object-id-dates';

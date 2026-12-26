@@ -1,4 +1,5 @@
-import React, { useCallback, useMemo } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
+import { css } from '@mongodb-js/compass-components';
 import type { FavoriteQuery } from '@mongodb-js/my-queries-storage';
 import { usePreference } from '@mongodb-js/compass-preferences-model/provider';
 import { useTelemetry } from '@mongodb-js/compass-telemetry/provider';
@@ -7,6 +8,7 @@ import { connect } from '../../stores/context';
 import {
   applyFromHistory,
   deleteFavoriteQuery,
+  openHistoryQueryElsewhere,
 } from '../../stores/query-bar-reducer';
 import { formatQuery, copyToClipboard, getQueryAttributes } from '../../utils';
 import type { BaseQuery } from '../../constants/query-properties';
@@ -14,15 +16,21 @@ import type { RootState } from '../../stores/query-bar-store';
 import {
   QueryItemCard,
   QueryItemContent,
-  QueryItemHeading,
+  querySummary,
   CopyActionButton,
   DeleteActionButton,
+  OpenBulkUpdateActionButton,
+  OpenElsewhereActionButton,
 } from './query-item';
+import { matchesQuerySearch } from './archived-rows';
+import { HistoryRows, MoreButton } from './history-rows';
 import { ZeroGraphic } from './zero-graphic';
-import { OpenBulkUpdateActionButton } from './query-item/query-item-action-buttons';
+
+const nameStyles = css({ fontSize: 13, marginInlineEnd: 10 });
 
 export type FavoriteActions = {
   onApply: (query: BaseQuery) => void;
+  onOpenElsewhere: (namespace: string, query: FavoriteQuery) => void;
   onDelete: (id: string) => void;
   onUpdateFavoriteChoosen: () => void;
 };
@@ -30,18 +38,31 @@ export type FavoriteActions = {
 const FavoriteItem = ({
   query,
   isReadonly,
+  displayScope,
+  locked,
   onApply,
+  onOpenElsewhere,
   onDelete,
   onUpdateFavoriteChoosen,
 }: FavoriteActions & {
   query: FavoriteQuery;
   isReadonly: boolean;
+  locked?: boolean;
+  displayScope?: { namespace: string; host?: string };
 }) => {
   const track = useTelemetry();
   const connectionInfoRef = useConnectionInfoRef();
   const readOnlyCompass = usePreference('readOnly');
   const isUpdateQuery = !!query.update;
-  const isDisabled = isUpdateQuery && (isReadonly || readOnlyCompass);
+  const elsewhere =
+    displayScope &&
+    (query._ns !== displayScope.namespace ||
+      (query._host && query._host !== displayScope.host));
+  const isDisabled = !!(
+    locked ||
+    elsewhere ||
+    (isUpdateQuery && (isReadonly || readOnlyCompass))
+  );
   const attributes = useMemo(() => getQueryAttributes(query), [query]);
 
   const onCardClick = useCallback(() => {
@@ -88,26 +109,45 @@ const FavoriteItem = ({
     onDelete(query._id);
   }, [track, query._id, isUpdateQuery, onDelete, connectionInfoRef]);
 
+  const scope = displayScope
+    ? `${query._ns} · ${query._host || 'unknown host'}`
+    : undefined;
+
   return (
     <QueryItemCard
-      key={query._id}
-      disabled={isDisabled}
-      onClick={onCardClick}
+      favorite
+      onUse={isDisabled ? undefined : onCardClick}
+      date={query._lastExecuted}
+      title={[
+        query._name,
+        querySummary(attributes),
+        scope,
+        elsewhere && `Open ${query._ns} to use this query.`,
+      ]
+        .filter(Boolean)
+        .join('\n')}
+      scope={scope}
       data-testid="favorite-query-list-item"
-      header={(isHovered: boolean) => (
-        <QueryItemHeading title={query._name} isHovered={true}>
-          {isHovered && (
-            <CopyActionButton
-              onClick={() => copyToClipboard(formatQuery(attributes))}
-            />
-          )}
-          {isHovered && <DeleteActionButton onClick={onDeleteClick} />}
-          {isUpdateQuery && !isReadonly && !readOnlyCompass && (
+      actions={
+        <>
+          <CopyActionButton
+            onClick={() => copyToClipboard(formatQuery(attributes))}
+          />
+          <DeleteActionButton onClick={onDeleteClick} />
+          {isUpdateQuery && !isDisabled && (
             <OpenBulkUpdateActionButton onClick={onCardClick} />
           )}
-        </QueryItemHeading>
-      )}
+          {elsewhere && !isUpdateQuery && !locked && (
+            <OpenElsewhereActionButton
+              onClick={() => onOpenElsewhere(query._ns, query)}
+            />
+          )}
+        </>
+      }
     >
+      <span data-testid="query-history-query-title" className={nameStyles}>
+        {query._name}
+      </span>
       <QueryItemContent query={attributes} />
     </QueryItemCard>
   );
@@ -115,28 +155,69 @@ const FavoriteItem = ({
 
 export const FavoriteList = ({
   queries,
+  search = '',
+  queriesEverywhere,
+  scope,
+  locked,
+  onDeleted,
   isReadonly,
   onApply,
+  onOpenElsewhere,
   onDelete,
   onUpdateFavoriteChoosen,
 }: FavoriteActions & {
+  search?: string;
+  queriesEverywhere?: FavoriteQuery[];
+  scope?: { namespace: string; host?: string };
+  locked?: boolean;
+  onDeleted?: (id: string) => void;
   queries: FavoriteQuery[];
   isReadonly: boolean;
 }) => {
-  if (queries.length === 0) {
-    return <ZeroGraphic text={'Your favorite queries will appear here.'} />;
+  const [pages, setPages] = useState(1);
+  const favorites = (scope ? (queriesEverywhere ?? []) : queries).filter(
+    (query) => matchesQuerySearch(query, search)
+  );
+  if (favorites.length === 0) {
+    return (
+      <ZeroGraphic
+        text={
+          search.trim()
+            ? 'No query found.'
+            : 'Your favorite queries will appear here.'
+        }
+      />
+    );
   }
-  const content = queries.map((query) => (
-    <FavoriteItem
-      key={query._id}
-      query={query}
-      isReadonly={isReadonly}
-      onApply={onApply}
-      onDelete={onDelete}
-      onUpdateFavoriteChoosen={onUpdateFavoriteChoosen}
-    />
-  ));
-  return <>{content}</>;
+  const rows = favorites.slice(0, pages * 50).map((query) => ({
+    id: String(query._id),
+    date: query._lastExecuted,
+    element: (
+      <FavoriteItem
+        query={query}
+        isReadonly={isReadonly}
+        onApply={onApply}
+        onOpenElsewhere={onOpenElsewhere}
+        onDelete={(id) => {
+          onDelete(id);
+          onDeleted?.(id);
+        }}
+        locked={locked}
+        displayScope={scope}
+        onUpdateFavoriteChoosen={onUpdateFavoriteChoosen}
+      />
+    ),
+  }));
+  return (
+    <>
+      <HistoryRows rows={rows} />
+      {favorites.length > rows.length && (
+        <MoreButton onClick={() => setPages((value) => value + 1)}>
+          Show 50 more
+        </MoreButton>
+      )}
+    </>
+  );
 };
 
 export default connect(
@@ -146,6 +227,7 @@ export default connect(
   }),
   {
     onApply: applyFromHistory,
+    onOpenElsewhere: openHistoryQueryElsewhere,
     onDelete: deleteFavoriteQuery,
   }
 )(FavoriteList);

@@ -1786,6 +1786,7 @@ const performConnection = (
       const {
         forceConnectionOptions,
         browserCommandForOIDCAuth,
+        networkCompression,
         telemetryAnonymousId,
       } = preferences.getPreferences();
 
@@ -1859,6 +1860,7 @@ const performConnection = (
             preferences: {
               forceConnectionOptions: forceConnectionOptions ?? [],
               browserCommandForOIDCAuth,
+              networkCompression,
               telemetryAnonymousId,
             },
             notifyDeviceFlow: (deviceFlowInfo) => {

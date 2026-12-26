@@ -14,6 +14,7 @@ import {
   MaxKey,
   MinKey,
   ObjectId,
+  serialize,
   Timestamp,
   UUID,
 } from 'bson';
@@ -111,80 +112,30 @@ describe('ejson-conversion', function () {
         ),
       };
 
-      const converted = await convert(
-        EJSON.stringify(allTypes, { relaxed: false })
+      const converted = convertEJSONToShellSyntax(
+        await parseShellBSON(EJSON.stringify(allTypes, { relaxed: false }))
       );
-
-      // At the time of writing, there are discrepancies between the generated
-      // shell syntax from @mongodb-js/shell-bson-parser and actual shell
-      // syntax.
-      const expectedFields = [
-        `'double': Double('1.2')`,
-        `primitiveDouble: Double('1.2')`,
-        `doubleThatIsAlsoAnInteger: Double('1')`,
-        `string: 'Hello, world!'`,
-        `object: { key: 'value' }`,
-        `array: [ NumberInt('1'), NumberInt('2'), NumberInt('3') ]`,
-        // Binary.createFromBase64('AQID', 0) in shell.
-        `binData: BinData(0, 'AQID')`,
-        `objectId: ObjectId('642d766c7300158b1f22e975')`,
-        `'boolean': true`,
-        `date: ISODate('2023-04-05T13:25:08.445Z')`,
-        `null: null`,
-        // /pattern/i in shell
-        `regex: RegExp("pattern", 'i')`,
-        `javascript: Code("function() {}")`,
-        // $symbol should convert to BSONSymbol('symbol'), it currently
-        // degrades to a plain subdocument.
-        `symbol: { value: 'symbol' }`,
-        // The scope is written as JSON rather than shell syntax.
-        `javascriptWithScope: Code("function() {}",{"foo":1,"bar":"a"})`,
-        `'int': NumberInt('12345')`,
-        `primitiveInt: NumberInt('12345')`,
-        `timestamp: Timestamp({ t: 1680701109, i: 1 })`,
-        // TODO(COMPASS-10968): NumberLong should be written as Long('...')
-        `'long': Long('123456789123456789')`,
-        // Eventually NumberDecimal should be written as Decimal128('...')
-        // to standardize on shell syntax.
-        `decimal: Decimal128('5.477284286264328586719275128128001E-4088')`,
-        `minKey: MinKey()`,
-        `maxKey: MaxKey()`,
-        `generic: BinData(0, 'AQID')`,
-        `functionData: BinData(1, '//8=')`,
-        `binaryOld: BinData(2, '//8=')`,
-        `uuidOld: BinData(3, 'c//SZESzTGmQ6OfR38A11A==')`,
-        `uuid: UUID('aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa')`,
-        `md5: BinData(5, 'c//SZESzTGmQ6OfR38A11A==')`,
-        `encrypted: BinData(6, 'c//SZESzTGmQ6OfR38A11A==')`,
-        `custom: BinData(128, '//8=')`,
-        `dbRef: DBRef("collect", ObjectId('642d76b4b7ebfab15d3c4a78'))`,
-        `dbRefWithFields: DBRef("col", ObjectId('642d76b4b7ebfab15d3c4a78'), "datab", {a:NumberInt('1'),b:NumberInt('2')})`,
-        `dbRefWithFieldsNoDB: DBRef("colNoDB", ObjectId('642d76b4b7ebfab15d3c4a78'), undefined, {a:ObjectId('642d76b4b7ebfab15d3c4a55'),b:'test'})`,
-      ];
-      for (const expectedField of expectedFields) {
-        expect(converted).to.include(expectedField);
-      }
+      expect(serialize({ doc: await parseShellBSON(converted) })).to.deep.equal(
+        serialize({ doc: allTypes })
+      );
     });
 
     it('keeps the types of the parts that are already shell syntax', async function () {
-      expect(
-        await convert(`{
-          _id: ObjectId('642d766b7300158b1f22e972'),
-          created: ISODate('2023-04-05T13:25:08.445Z'),
-          data: BinData(0, 'AQID'),
-          big: Long('123456789123456789'),
-          ts: Timestamp(1, 2),
-          re: /abc/i,
-          count: { "$numberLong": "9007199254740993" }
-        }`)
-      ).to.equal(
-        `{ _id: ObjectId('642d766b7300158b1f22e972'), ` +
-          `created: ISODate('2023-04-05T13:25:08.445Z'), ` +
-          `data: BinData(0, 'AQID'), ` +
-          `big: Long('123456789123456789'), ` +
-          `ts: Timestamp({ t: 1, i: 2 }), ` +
-          `re: RegExp("abc", 'i'), ` +
-          `count: Long('9007199254740993') }`
+      const fields = `_id: ObjectId('642d766b7300158b1f22e972'),
+        created: ISODate('2023-04-05T13:25:08.445Z'),
+        data: BinData(0, 'AQID'),
+        big: Long('123456789123456789'),
+        ts: Timestamp(1, 2),
+        re: /abc/i`;
+      const mixed = await parseShellBSON(`{
+        ${fields}, count: { "$numberLong": "9007199254740993" }
+      }`);
+      const expected = await parseShellBSON(`{
+        ${fields}, count: Long('9007199254740993')
+      }`);
+      const roundTrip = await parseShellBSON(convertEJSONToShellSyntax(mixed));
+      expect(serialize({ doc: roundTrip })).to.deep.equal(
+        serialize({ doc: expected })
       );
     });
 

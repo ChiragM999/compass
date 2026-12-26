@@ -33,6 +33,7 @@ const MockQueryBarPlugin = QueryBarPlugin.withMockServices({
   collection: {
     fetchMetadata: () => Promise.resolve({} as any),
   } as any,
+  fieldStore: { getSchemaFieldsForNamespace: () => undefined } as any,
 });
 
 const testErrorMessage =

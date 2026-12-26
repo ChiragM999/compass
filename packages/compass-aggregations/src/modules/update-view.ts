@@ -108,10 +108,21 @@ export const updateView = (): PipelineBuilderThunkAction<Promise<void>> => {
 
     const connectionInfo = connectionInfoRef.current;
 
-    const viewPipeline = await getPipelineFromBuilderState(
-      getState(),
-      pipelineBuilder
-    );
+    let viewPipeline;
+    try {
+      viewPipeline = await getPipelineFromBuilderState(
+        state,
+        pipelineBuilder,
+        true
+      );
+    } catch (error) {
+      dispatch(
+        updateViewErrorOccured(
+          error instanceof Error ? error : new Error(String(error))
+        )
+      );
+      return;
+    }
 
     if (
       VIEW_PIPELINE_UTILS.isVersionSearchCompatibleForViewsCompass(

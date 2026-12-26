@@ -5,6 +5,7 @@ import type HadronDocument from '@mongodb-js/hadron-document';
 import type { BSONObject } from '../stores/crud-store';
 import type { DocumentProps } from './document';
 import Document from './document';
+import { documentCardStyles } from './document-card-styles';
 
 const listStyles = css({
   listStyle: 'none',
@@ -14,7 +15,7 @@ const listStyles = css({
 
 const listItemStyles = css({
   position: 'relative',
-  marginBottom: spacing[100],
+  marginBottom: spacing[200],
 
   '&:last-child': {
     marginBottom: 0,
@@ -31,7 +32,6 @@ export type DocumentListViewProps = {
   | 'isTimeSeries'
   | 'copyToClipboard'
   | 'removeDocument'
-  | 'replaceDocument'
   | 'updateDocument'
   | 'openInsertDocumentDialog'
 >;
@@ -55,14 +55,13 @@ class DocumentListView extends React.Component<DocumentListViewProps> {
           data-testid="document-list-item"
           key={index}
         >
-          <KeylineCard>
+          <KeylineCard className={documentCardStyles}>
             <Document
               doc={doc}
               editable={this.props.isEditable}
               isTimeSeries={this.props.isTimeSeries}
               copyToClipboard={this.props.copyToClipboard}
               removeDocument={this.props.removeDocument}
-              replaceDocument={this.props.replaceDocument}
               updateDocument={this.props.updateDocument}
               openInsertDocumentDialog={this.props.openInsertDocumentDialog}
             />

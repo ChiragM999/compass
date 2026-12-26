@@ -4,6 +4,7 @@ import SettingsList from './settings-list';
 export const generalFields = [
   'enableShell',
   'enableShowDialogOnQuit',
+  'pollPerformanceInBackground',
   'enableDevTools',
   ...(['darwin', 'win32'].includes(process.platform)
     ? (['installURLHandlers'] as const)

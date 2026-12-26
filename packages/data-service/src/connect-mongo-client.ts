@@ -55,20 +55,6 @@ function matchingAllowedHosts(
   return [...new Set(suffixes)];
 }
 
-const LOOPBACK_HOST = /^(localhost|127(\.\d+){3}|\[::1\])(:\d+)?$/i;
-
-// Compressing costs CPU on both sides, which only pays off when the data goes
-// over a real network. Choosing `compressors` in the connection string wins.
-function shouldCompress(url: string, isTunneled: boolean): boolean {
-  const { hosts, searchParams } = new ConnectionString(url, {
-    looseValidation: true,
-  });
-  if ([...searchParams.keys()].some((k) => k.toLowerCase() === 'compressors')) {
-    return false;
-  }
-  return isTunneled || !hosts.every((host) => LOOPBACK_HOST.test(host));
-}
-
 export function prepareOIDCOptions({
   connectionOptions,
   proxyOptions = {},
@@ -208,9 +194,6 @@ export async function connectMongoClientDataService({
   const tunnelOptions = getTunnelOptions(connectionOptions, proxyOptions);
   if (Object.keys(tunnelOptions).length > 0) {
     options.proxy = tunnelOptions;
-  }
-  if (shouldCompress(url, !!options.proxy)) {
-    options.compressors = ['zlib'];
   }
   class CompassMongoClient extends MongoClient {
     constructor(url: string, options?: MongoClientOptions) {

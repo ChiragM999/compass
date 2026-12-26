@@ -1,4 +1,6 @@
+import { Double, Int32, Long } from 'bson';
 import { isObject } from 'lodash';
+import { rewriteObjectIdDates } from '@mongodb-js/compass-field-store';
 import { parse, ParseMode } from '@mongodb-js/shell-bson-parser';
 import type { UserPreferences } from '@mongodb-js/compass-preferences-model';
 import {
@@ -28,17 +30,24 @@ function isNumberValid(input: string | number) {
   return /^\d+$/.test(String(input)) ? parseInt(String(input), 10) : false;
 }
 
-async function isFilterValid(input: string) {
+export type FilterDiagnostic = { code: 'invalid-filter' | 'rewritten-filter' };
+
+export async function validateFilter(input: string) {
   if (isEmpty(input)) {
-    return DEFAULT_QUERY_VALUES.filter;
+    return { value: DEFAULT_QUERY_VALUES.filter };
   }
+  let source = input;
   try {
-    return await parse(input, {
-      mode: ParseMode.Loose,
-    });
+    source = rewriteObjectIdDates(input).source;
+    const value = await parse(source, { mode: ParseMode.Loose });
+    if (value !== false && value !== '') return { value };
   } catch {
-    return false;
+    // Parser errors can contain query text and offsets for rewritten input.
   }
+  const diagnostic: FilterDiagnostic = {
+    code: source === input ? 'invalid-filter' : 'rewritten-filter',
+  };
+  return { value: false, diagnostic };
 }
 
 async function isProjectValid(input: string) {
@@ -64,34 +73,57 @@ async function isSortValid(input: string) {
     if (value === '') {
       return null;
     }
-    if (Array.isArray(value)) {
-      const isValid = value.every(
+    const normalized = normalizeQuerySort(value);
+    if (Array.isArray(normalized)) {
+      return normalized.every(
         (entry) =>
           Array.isArray(entry) &&
           entry.length === 2 &&
           typeof entry[0] === 'string' &&
           isValidSortDirection(entry[1])
-      );
-      return isValid ? value : false;
+      )
+        ? normalized
+        : false;
     }
-
-    if (!isObject(value)) {
-      return false;
-    }
-
-    const isValid = Object.values(value).every(isValidSortDirection);
-    return isValid ? value : false;
+    return isObject(normalized) &&
+      Object.values(normalized).every(isValidSortDirection)
+      ? normalized
+      : false;
   } catch {
     return false;
   }
 }
 
-function isValidSortDirection(direction: any) {
+export function normalizeQuerySort(value: unknown) {
+  const direction = (input: unknown) => {
+    if (
+      input instanceof Double ||
+      input instanceof Int32 ||
+      input instanceof Long
+    ) {
+      const number = input instanceof Long ? input.toNumber() : input.valueOf();
+      if (number === 1 || number === -1) return number;
+    }
+    return input;
+  };
+  if (Array.isArray(value)) {
+    return value.map((item: unknown) =>
+      Array.isArray(item) && item.length === 2
+        ? [item[0], direction(item[1])]
+        : item
+    );
+  }
+  return isObject(value)
+    ? Object.fromEntries(
+        Object.entries(value).map(([key, item]) => [key, direction(item)])
+      )
+    : value;
+}
+
+function isValidSortDirection(direction: unknown) {
   return (
-    ALLOWED_SORT_VALUES.includes(direction) ||
-    (isObject(direction) &&
-      '$meta' in direction &&
-      Boolean((direction as { $meta?: unknown }).$meta))
+    ALLOWED_SORT_VALUES.some((part) => part === direction) ||
+    (isObject(direction) && '$meta' in direction && Boolean(direction.$meta))
   );
 }
 
@@ -149,7 +181,7 @@ function isMaxTimeMSValid(input: string | number): number | false {
 async function validate(what: string, input: string): Promise<any> {
   switch (what) {
     case 'filter':
-      return await isFilterValid(input);
+      return (await validateFilter(input)).value;
     case 'project':
       return await isProjectValid(input);
     case 'sort':

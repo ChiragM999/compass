@@ -1,5 +1,6 @@
 import * as t from '@babel/types';
 import type { Document } from 'bson';
+import { rewriteObjectIdDates } from '@mongodb-js/compass-field-store';
 import type { PreferencesAccess } from '@mongodb-js/compass-preferences-model';
 import { isLastStageOutputStage } from '../../utils/stage';
 import type { DataService } from '../data-service';
@@ -12,12 +13,20 @@ import { PipelineParser } from './pipeline-parser';
 import Stage from './stage';
 import {
   generateUnformatted,
+  OUTPUT_DATES_ERROR,
   parseShellBSON,
   PipelineParserError,
   prettify,
 } from './pipeline-parser/utils';
 
 export const DEFAULT_PIPELINE = `[]`;
+
+function hasOutputStage(pipeline: Document[]): boolean {
+  return pipeline.some(
+    (stage) =>
+      stage && (Object.hasOwn(stage, '$out') || Object.hasOwn(stage, '$merge'))
+  );
+}
 
 // For stages we use real stage id to store pipeline fetching abort controller
 // reference in the queue. For whole pipeline we use special, otherwise
@@ -44,13 +53,16 @@ export class PipelineBuilder {
     this.stopPreview();
   }
 
+  private readonly editingView: boolean;
   private parsePromise: Promise<void> = Promise.resolve();
 
   constructor(
     dataService: DataService,
     preferences: PreferencesAccess,
-    source = DEFAULT_PIPELINE
+    source = DEFAULT_PIPELINE,
+    editingView = false
   ) {
+    this.editingView = editingView;
     this.previewManager = new PipelinePreviewManager(dataService, preferences);
     // Parsed pipeline lands later, callers can wait for it with this.parsePromise
     void this.changeSource(source);
@@ -130,6 +142,18 @@ export class PipelineBuilder {
     if (parseError && this._syntaxError.length === 0) {
       this.syntaxError = [parseError];
     }
+    this.checkOutputDates();
+  }
+
+  private checkOutputDates(): void {
+    if (
+      this.syntaxError.length === 0 &&
+      this.pipeline &&
+      hasOutputStage(this.pipeline) &&
+      rewriteObjectIdDates(this.source).converted.length
+    ) {
+      this.syntaxError = [new PipelineParserError(OUTPUT_DATES_ERROR)];
+    }
   }
 
   /**
@@ -170,6 +194,9 @@ export class PipelineBuilder {
         .filter(Boolean) as PipelineParserError[];
       // shell-bson validation
       await Promise.all(this.stages.map((stage) => stage.validateWithParser()));
+      // The stage errors above replaced the error of the whole pipeline
+      await this.parsePromise;
+      this.checkOutputDates();
     } catch (e) {
       this.syntaxError = [e as PipelineParserError];
     }
@@ -189,7 +216,7 @@ export class PipelineBuilder {
    * Parse current pipeline source to runnable pipeline. Will throw if pipeline
    * contains errors
    */
-  async getPipelineFromSource(): Promise<Document[]> {
+  async getPipelineFromSource(forView = false): Promise<Document[]> {
     // A newer edit can replace parsePromise while we wait, and the superseded
     // parse discards its result, so wait until the settled parse is current.
     let parsePromise: Promise<void>;
@@ -202,6 +229,12 @@ export class PipelineBuilder {
     }
     if (this.pipeline === null) {
       throw new PipelineParserError('Invalid pipeline');
+    }
+    if (
+      !this.allowsObjectIdDates(this.pipeline, forView) &&
+      rewriteObjectIdDates(this.source).converted.length
+    ) {
+      return parseShellBSON<Document[]>(this.source, false);
     }
     return this.pipeline;
   }
@@ -288,15 +321,27 @@ export class PipelineBuilder {
    * contains errors
    */
   async getPipelineFromStages(
-    stages = this.nonEmptyStages
+    stages = this.nonEmptyStages,
+    forView = false
   ): Promise<Document[]> {
     const code = stages
-      // A disabled stage is only a comment, its comma would leave an empty item
       .filter((stage) => !stage.disabled)
       .map((stage) => stage.toString(generateUnformatted))
-      // On a new line because the stage might end with a line comment
       .join('\n,\n');
-    return await parseShellBSON<Document[]>(`[${code}\n]`);
+    const allowDates =
+      !this.stages.some(
+        (stage) =>
+          !stage.disabled && ['$out', '$merge'].includes(stage.operator ?? '')
+      ) && this.allowsObjectIdDates([], forView);
+    const source = `[${code}\n]`;
+    const pipeline = await parseShellBSON<Document[]>(source, allowDates);
+    return allowDates && !this.allowsObjectIdDates(pipeline)
+      ? parseShellBSON<Document[]>(source, false)
+      : pipeline;
+  }
+
+  private allowsObjectIdDates(pipeline: Document[], forView = false): boolean {
+    return !forView && !this.editingView && !hasOutputStage(pipeline);
   }
 
   /**

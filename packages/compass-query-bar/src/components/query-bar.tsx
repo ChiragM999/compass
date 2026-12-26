@@ -9,7 +9,7 @@ import {
   Button,
   DropdownMenuButton,
   type MenuAction,
-  OptionsToggle,
+  Icon,
   SpinLoader,
   css,
   cx,
@@ -48,6 +48,7 @@ import {
 import {
   applyQuery,
   openExportToLanguage,
+  openQueryElsewhere,
   resetQuery,
   explainQuery,
   explainQueryRawOutput,
@@ -68,6 +69,7 @@ import type {
 } from '../stores/query-bar-store';
 import { hideInput, showInput } from '../stores/ai-query-reducer';
 import QueryOptionComponent from './query-option';
+import FilterConditions from './filter-conditions';
 import QueryHistoryButtonPopover from './query-history-button-popover';
 import { QueryBarRow } from './query-bar-row';
 import { QueryAI } from './query-ai';
@@ -79,8 +81,54 @@ const queryBarFormStyles = css({
   flexGrow: 1,
   background: palette.white,
   border: `1px solid ${palette.gray.light2}`,
-  borderRadius: '6px',
+  borderRadius: '8px',
   padding: spacing[200],
+  minWidth: 0,
+  containerType: 'inline-size',
+  containerName: 'query-bar',
+});
+
+const quietQueryActionStyles = css({
+  backgroundColor: 'transparent',
+  borderColor: 'transparent',
+  boxShadow: 'none',
+  textTransform: 'none',
+  borderRadius: 6,
+  '&:disabled, &[aria-disabled="true"]': {
+    backgroundColor: 'transparent',
+    borderColor: 'transparent',
+    boxShadow: 'none',
+    color: palette.gray.dark1,
+  },
+  '&:hover:not(:disabled):not([aria-disabled="true"])': {
+    backgroundColor: palette.gray.light2,
+    borderColor: 'transparent',
+  },
+  '&:focus-visible': { outline: `2px solid ${palette.blue.base}` },
+});
+
+const darkQuietQueryActionStyles = css({
+  '&:disabled, &[aria-disabled="true"]': { color: palette.gray.light1 },
+  '&:hover:not(:disabled):not([aria-disabled="true"])': {
+    backgroundColor: palette.gray.dark2,
+    borderColor: 'transparent',
+  },
+});
+
+const dimFindStyles = css({
+  '&:disabled, &[aria-disabled="true"]': {
+    backgroundColor: palette.green.light3,
+    borderColor: palette.green.light2,
+    color: palette.green.dark2,
+  },
+});
+
+const darkDimFindStyles = css({
+  '&:disabled, &[aria-disabled="true"]': {
+    backgroundColor: palette.green.dark3,
+    borderColor: palette.green.dark2,
+    color: palette.green.light2,
+  },
 });
 
 const compactQueryBarStyles = css({ paddingBlock: spacing[100] });
@@ -112,9 +160,15 @@ const queryBarFirstRowStyles = css({
 const filterContainerStyles = css({
   display: 'flex',
   position: 'relative',
-  flexGrow: 1,
+  flex: '1 1 0',
+  minWidth: 0,
   alignItems: 'flex-start',
   gap: spacing[200],
+});
+
+const filterEditorStyles = css({
+  flex: 1,
+  minWidth: 0,
 });
 
 const aiEntryContainerStyles = css({
@@ -132,28 +186,54 @@ const queryOptionsContainerStyles = css({
 });
 
 const QueryOptionsToggle = connect(
-  (state: RootState) => {
-    return {
-      isExpanded: state.queryBar.expanded,
-    };
-  },
+  ({ queryBar }: RootState) => ({ expanded: queryBar.expanded }),
   { onToggleOptions: toggleQueryOptions }
-)(OptionsToggle);
+)(function QueryOptionsToggle({
+  expanded,
+  onToggleOptions,
+}: {
+  expanded: boolean;
+  onToggleOptions: () => void;
+}) {
+  const darkMode = useDarkMode();
+  return (
+    <Button
+      type="button"
+      size="small"
+      className={cx(
+        quietQueryActionStyles,
+        darkMode && darkQuietQueryActionStyles
+      )}
+      aria-controls="additional-query-options-container"
+      aria-label={expanded ? 'Fewer Options' : 'More Options'}
+      aria-expanded={expanded}
+      data-testid="query-bar-options-toggle"
+      rightGlyph={<Icon glyph={expanded ? 'CaretDown' : 'CaretRight'} />}
+      onClick={onToggleOptions}
+    >
+      Options
+    </Button>
+  );
+});
 
 type FocusField =
   'filter' | 'project' | 'sort' | 'collation' | 'skip' | 'limit';
 type QueryCommands = Partial<
-  Record<FocusField | 'find' | 'reset' | 'explain' | 'options', () => void>
+  Record<
+    FocusField | 'find' | 'reset' | 'explain' | 'options' | 'elsewhere',
+    () => void
+  >
 >;
 type QueryBarProps = {
   commandsRef?: React.Ref<QueryCommands>;
   onToggleOptions: (force?: boolean) => void;
   buttonLabel?: string;
-  onApply: () => Promise<void>;
+  onApply: (undoConversion?: boolean) => Promise<void>;
   onReset: () => void;
   /** Runs or drops an action that replaces the results */
   guard?: (run: () => void) => void;
   onOpenExportToLanguage: () => void;
+  onOpenElsewhere: () => void;
   queryOptionsLayout?: (QueryOption | QueryOption[])[];
   resultId?: string | number;
   /**
@@ -201,6 +281,7 @@ type QueryActionsProps = Pick<
   | 'onExplain'
   | 'onExplainRawOutput'
   | 'onExplainInterpret'
+  | 'onOpenElsewhere'
   | 'isAIFetching'
   | 'isInterpretLoading'
 > & {
@@ -220,6 +301,7 @@ function QueryActions({
   onExplain,
   onExplainRawOutput,
   onExplainInterpret,
+  onOpenElsewhere,
   isAIFetching,
   isInterpretLoading,
   focus,
@@ -229,6 +311,11 @@ function QueryActions({
   valid: isQueryValid,
   queryChanged,
 }: QueryActionsProps) {
+  const darkMode = useDarkMode();
+  const quietAction = cx(
+    quietQueryActionStyles,
+    darkMode && darkQuietQueryActionStyles
+  );
   const {
     enableSearchActivationProgramP2,
     isSearchActivationProgramP2Loading,
@@ -296,6 +383,7 @@ function QueryActions({
       skip: () => focus('skip'),
       limit: () => focus('limit'),
       find: isQueryValid ? onApply : undefined,
+      elsewhere: isQueryValid ? onOpenElsewhere : undefined,
       reset: queryChanged ? handleReset : undefined,
       explain:
         showExplainButton && isQueryValid && !isSearchActivationProgramP2Loading
@@ -312,6 +400,7 @@ function QueryActions({
             aria-label="Explain query"
             title="View the execution plan for the current query"
             data-testid="query-bar-explain-button-loading"
+            className={quietAction}
             disabled
             size="small"
             type="button"
@@ -325,6 +414,7 @@ function QueryActions({
             buttonText="Explain"
             buttonProps={{
               size: 'small',
+              className: quietAction,
               disabled: !isQueryValid || isAIFetching,
               leftGlyph: isInterpretLoading ? <SpinLoader /> : undefined,
             }}
@@ -337,6 +427,7 @@ function QueryActions({
             aria-label="Explain query"
             title="View the execution plan for the current query"
             data-testid="query-bar-explain-button"
+            className={quietAction}
             onClick={onExplain}
             disabled={!isQueryValid || isAIFetching}
             size="small"
@@ -348,6 +439,7 @@ function QueryActions({
       <Button
         aria-label="Reset query"
         data-testid="query-bar-reset-filter-button"
+        className={quietAction}
         onClick={() => void handleReset()}
         disabled={!queryChanged || isAIFetching}
         size="small"
@@ -357,6 +449,7 @@ function QueryActions({
       </Button>
       <Button
         data-testid="query-bar-apply-filter-button"
+        className={cx(dimFindStyles, darkMode && darkDimFindStyles)}
         disabled={!isQueryValid || isAIFetching}
         variant="primary"
         size="small"
@@ -371,7 +464,7 @@ function QueryActions({
 
 // Pending validation changes button and palette availability on each edit.
 const ConnectedQueryActions = connect(({ queryBar }: RootState) => ({
-  queryChanged: !isEqualDefaultQuery(queryBar.fields),
+  queryChanged: !queryBar.conditions && !isEqualDefaultQuery(queryBar.fields),
   valid: isQueryValid(queryBar.fields) && !hasPendingFieldValidation(queryBar),
 }))(QueryActions);
 
@@ -396,6 +489,7 @@ export const QueryBar: React.FunctionComponent<QueryBarProps> = ({
   onExplain,
   onExplainRawOutput,
   onExplainInterpret,
+  onOpenElsewhere,
   isAIInputVisible = false,
   isAIFetching = false,
   isInterpretLoading = false,
@@ -408,6 +502,10 @@ export const QueryBar: React.FunctionComponent<QueryBarProps> = ({
   const track = useTelemetry();
   const apply = useCallback(
     () => guard(() => void onApply()),
+    [guard, onApply]
+  );
+  const undoFilterConversion = useCallback(
+    () => guard(() => void onApply(true)),
     [guard, onApply]
   );
   const onFormSubmit = useCallback(
@@ -518,13 +616,17 @@ export const QueryBar: React.FunctionComponent<QueryBarProps> = ({
       >
         {enableSavedAggregationsQueries && <QueryHistoryButtonPopover />}
         <div className={filterContainerStyles}>
-          <QueryOptionComponent
-            name="filter"
-            id={filterQueryOptionId}
-            onApply={apply}
-            placeholder={filterPlaceholder}
-            disabled={isAIFetching}
-          />
+          <div className={filterEditorStyles}>
+            <QueryOptionComponent
+              name="filter"
+              documentsFilter={source === 'crud'}
+              onUndoFilterConversion={undoFilterConversion}
+              id={filterQueryOptionId}
+              onApply={apply}
+              placeholder={filterPlaceholder}
+              disabled={isAIFetching}
+            />
+          </div>
           {showAIEntryButton && (
             <div className={aiEntryContainerStyles}>
               <AIExperienceEntry
@@ -555,18 +657,17 @@ export const QueryBar: React.FunctionComponent<QueryBarProps> = ({
           onExplain={onExplain}
           onExplainRawOutput={onExplainRawOutput}
           onExplainInterpret={onExplainInterpret}
+          onOpenElsewhere={onOpenElsewhere}
           isAIFetching={isAIFetching}
           isInterpretLoading={isInterpretLoading}
         />
         {queryOptionsLayout && queryOptionsLayout.length > 0 && (
           <div>
-            <QueryOptionsToggle
-              aria-controls="additional-query-options-container"
-              data-testid="query-bar-options-toggle"
-            />
+            <QueryOptionsToggle />
           </div>
         )}
       </div>
+      {source === 'crud' && <FilterConditions />}
       {isQueryOptionsExpanded &&
         queryOptionsLayout &&
         queryOptionsLayout.length > 0 && (
@@ -647,8 +748,13 @@ export default connect(
       onOpenExportToLanguage: () => {
         dispatch(openExportToLanguage());
       },
-      onApply: async () => {
-        const applied = await dispatch(applyQuery(ownProps.source));
+      onOpenElsewhere: () => {
+        dispatch(openQueryElsewhere());
+      },
+      onApply: async (undoConversion?: boolean) => {
+        const applied = await dispatch(
+          applyQuery(ownProps.source, undoConversion)
+        );
         if (applied === false) {
           return;
         }

@@ -934,7 +934,7 @@ class DocumentTable implements DocumentTableCommands {
     if (!doc || this.modes.get(uuid) !== 'editing' || !this.canModify(doc))
       return;
     this.finish();
-    if (force) void this.props.replaceDocument(doc);
+    if (force) void this.props.updateDocument(doc, true);
     else void this.props.updateDocument(doc);
   };
 

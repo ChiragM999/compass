@@ -594,6 +594,12 @@ export interface DataService {
     options?: FindOptions & Abortable & { prefetch?: boolean }
   ): AsyncGenerator<Document>;
 
+  findCursorBatches?(
+    ns: string,
+    filter: Filter<Document>,
+    options?: FindOptions & Abortable & { prefetch?: boolean }
+  ): AsyncGenerator<Document[]>;
+
   /**
    * Returns explain plan for the provided filter and options on the collection.
    *

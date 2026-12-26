@@ -116,6 +116,7 @@ export type HeaderProps = Readonly<{
   field: Field;
   pinning: ColumnPinning;
   pinTabIndex?: number;
+  pinLimit?: boolean;
   onResizeStart?: (event: React.MouseEvent | React.TouchEvent) => void;
 }>;
 

@@ -64,6 +64,181 @@ describe('OptionEditor', function () {
     cleanup();
   });
 
+  for (const { value, reason, position } of [
+    {
+      value: '{ other: 1,\n city: }',
+      reason: 'Missing value after city:',
+      position: 'Line 2, column 8.',
+    },
+    {
+      value: '{ other: "\u{10400}", city: }',
+      reason: 'Missing value after city:',
+      position: 'Line 1, column 21.',
+    },
+    {
+      value: '{ city: 1',
+      reason: 'Close the bracket with }.',
+      position: 'Line 1, column 10.',
+    },
+  ]) {
+    it(`explains and jumps to the original filter error (${position})`, async function () {
+      await renderOptionEditor({
+        value,
+        hasError: true,
+        filterDiagnostic: { code: 'invalid-filter' },
+        diagnosticText: value,
+      });
+      expect(screen.queryByText(reason)).to.be.null;
+      fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
+      expect(screen.getByText(reason)).to.have.attribute(
+        'title',
+        `${reason} ${position}`
+      );
+      userEvent.click(screen.getByText('Go to error'));
+      expect(document.activeElement).to.equal(screen.getByRole('textbox'));
+    });
+  }
+
+  it('does not lose Enter while a new suggestion list still ignores keys', async function () {
+    const onApply = sinon.spy();
+    const onApplyQuery = sinon.spy();
+    await renderOptionEditor({
+      onApply,
+      onApplyQuery,
+      recentQueries: [
+        { _id: '1', _lastExecuted: new Date(), filter: { a: 1 } },
+      ],
+    });
+    const editor = screen.getByRole('textbox');
+    userEvent.click(editor);
+    await waitFor(() => screen.getByLabelText('Completions'));
+    fireEvent.keyDown(editor, { key: 'Enter' });
+    expect(onApply.callCount + onApplyQuery.callCount).to.equal(1);
+  });
+
+  it('uses the general reason without an offset when validation rewrote the filter', async function () {
+    const value = '{ city: }';
+    await renderOptionEditor({
+      value,
+      hasError: true,
+      filterDiagnostic: { code: 'rewritten-filter' },
+      diagnosticText: value,
+    });
+    const reason = 'Invalid filter. Check the field names and values.';
+    expect(screen.queryByText(reason)).to.be.null;
+    expect(await screen.findByText(reason, {}, { timeout: 2000 })).to.be
+      .visible;
+    expect(screen.queryByText('Go to error')).to.be.null;
+  });
+
+  it('converts hex lists and undoes the conversion independently of the paste', async function () {
+    const ids = ['ABCDEF123456ABCDEF123456', 'abcdef123456abcdef123456'];
+    await renderOptionEditor({ documentsFilter: true });
+    userEvent.tab();
+    const textbox = screen.getByRole('textbox');
+    await waitFor(() => expect(textbox.textContent).to.equal('{}'));
+    fireEvent(textbox, new MockPasteEvent(ids.join(',')));
+    expect(textbox.textContent).to.equal(
+      `{ _id: { $in: ${JSON.stringify(ids)} } }`
+    );
+    userEvent.click(screen.getByText('Undo'));
+    expect(textbox.textContent).to.equal(`{${ids.join(',')}}`);
+    userEvent.keyboard('{Control>}z{/Control}');
+    expect(textbox.textContent).to.equal('{}');
+  });
+
+  it('leaves text IDs as pasted until the explicit action is used', async function () {
+    await renderOptionEditor({ documentsFilter: true });
+    userEvent.tab();
+    const textbox = screen.getByRole('textbox');
+    await waitFor(() => expect(textbox.textContent).to.equal('{}'));
+    fireEvent(textbox, new MockPasteEvent('001,002,001'));
+    expect(textbox.textContent).to.equal('{001,002,001}');
+    userEvent.click(screen.getByText('Use as text IDs'));
+    expect(textbox.textContent).to.equal('{ _id: { $in: ["001","002"] } }');
+    expect(screen.getByRole('status')).to.have.text(
+      '2 IDs pasted · 1 duplicate removed '
+    );
+  });
+
+  it('pastes a large filter object without adding a second pair of braces', async function () {
+    const onChange = sinon.spy();
+    await renderOptionEditor({ documentsFilter: true, onChange });
+    userEvent.tab();
+    const textbox = screen.getByRole('textbox');
+    await waitFor(() => expect(textbox.textContent).to.equal('{}'));
+    const object = `{ payload: "${'a'.repeat(65536)}" }`;
+    fireEvent(textbox, new MockPasteEvent(object));
+    expect(onChange.lastCall.firstArg === object).to.equal(true);
+    expect(screen.queryByText(/List too large/)).to.be.null;
+  });
+
+  it('reports and refuses a list with an unpaired Unicode surrogate', async function () {
+    await renderOptionEditor({ documentsFilter: true });
+    userEvent.tab();
+    const textbox = screen.getByRole('textbox');
+    await waitFor(() => expect(textbox.textContent).to.equal('{}'));
+    fireEvent(textbox, new MockPasteEvent(JSON.stringify(['\ud800', 'okay'])));
+    expect(screen.getByText(/IDs contain invalid Unicode/)).to.be.visible;
+    expect(textbox.textContent).to.equal('{}');
+  });
+
+  it('reads page values only after the explicit suggestion and inserts a draft', async function () {
+    const read = sinon.stub().resolves(['open', 'sent']);
+    const onApply = sinon.spy();
+    const source = { getGeneration: () => 7, read };
+    await renderOptionEditor({
+      documentsFilter: true,
+      onApply,
+      getPageValueSource: () => source,
+      value: '{ status: ',
+    });
+    const textbox = screen.getByRole('textbox');
+    userEvent.click(textbox);
+    userEvent.keyboard('{End}');
+    fireEvent.keyDown(textbox, { key: ' ', code: 'Space', ctrlKey: true });
+    const request = await screen.findByText('Show page values');
+    expect(read.called).to.equal(false);
+    userEvent.click(request);
+    const value = await screen.findByText('"open"');
+    expect(read.firstCall.args[0]).to.equal('status');
+    userEvent.click(value);
+    expect(textbox.textContent).to.include('status: "open"');
+    expect(onApply.called).to.equal(false);
+  });
+
+  it('inserts an absolute date range without applying Find', async function () {
+    const onApply = sinon.spy();
+    const clock = sinon.useFakeTimers({
+      now: new Date('2026-01-03T12:00Z'),
+      toFake: ['Date'],
+    });
+    try {
+      await renderOptionEditor({
+        documentsFilter: true,
+        onApply,
+        value: '{ createdAt: ',
+      });
+      const textbox = screen.getByRole('textbox');
+      userEvent.click(textbox);
+      userEvent.keyboard('{End}');
+      fireEvent.keyDown(textbox, { key: ' ', code: 'Space', ctrlKey: true });
+      const today = await screen.findByText('Today');
+      userEvent.click(today);
+      expect(textbox.textContent).to.include(
+        'ISODate("2026-01-03T00:00:00.000Z")'
+      );
+      expect(textbox.textContent).to.include(
+        'ISODate("2026-01-04T00:00:00.000Z")'
+      );
+      expect(onApply.called).to.equal(false);
+      userEvent.keyboard('{Control>}z{/Control}');
+      expect(textbox.textContent).to.equal('{ createdAt: ');
+    } finally {
+      clock.restore();
+    }
+  });
+
   describe('with autofix enabled', function () {
     it('fills the input with an empty object "{}" when empty on focus', async function () {
       await renderOptionEditor();

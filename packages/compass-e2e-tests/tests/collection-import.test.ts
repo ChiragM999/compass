@@ -230,7 +230,7 @@ describe('Collection import', function () {
     const messageElement = browser.$(Selectors.DocumentListActionBarMessage);
     await browser.waitUntil(async () => {
       const text = await messageElement.getText();
-      return text === '1 – 1 of 1';
+      return text === '1–1 of 1';
     });
 
     const result = await browser.getFirstListDocument();
@@ -323,7 +323,7 @@ describe('Collection import', function () {
     const messageElement = browser.$(Selectors.DocumentListActionBarMessage);
     await browser.waitUntil(async () => {
       const text = await messageElement.getText();
-      return text === '1 – 1 of 1';
+      return text === '1–1 of 1';
     });
 
     const result = await browser.getFirstListDocument();
@@ -383,7 +383,7 @@ describe('Collection import', function () {
     const messageElement = browser.$(Selectors.DocumentListActionBarMessage);
     await browser.waitUntil(async () => {
       const text = await messageElement.getText();
-      return text === '1 – 25 of 1000';
+      return text === '1–25 of 1,000';
     });
 
     const result = await browser.getFirstListDocument();
@@ -452,7 +452,7 @@ describe('Collection import', function () {
     const messageElement = browser.$(Selectors.DocumentListActionBarMessage);
     await browser.waitUntil(async () => {
       const text = await messageElement.getText();
-      return text === '1 – 25 of 16116';
+      return text === '1–25 of 16,116';
     });
 
     const result = await browser.getFirstListDocument();
@@ -497,7 +497,7 @@ describe('Collection import', function () {
     const messageElement = browser.$(Selectors.DocumentListActionBarMessage);
     await browser.waitUntil(async () => {
       const text = await messageElement.getText();
-      return text === '1 – 1 of 1';
+      return text === '1–1 of 1';
     });
 
     const result = await browser.getFirstListDocument();
@@ -772,7 +772,7 @@ describe('Collection import', function () {
     const messageElement = browser.$(Selectors.DocumentListActionBarMessage);
     await browser.waitUntil(async () => {
       const text = await messageElement.getText();
-      return text === '1 – 25 of 16116';
+      return text === '1–25 of 16,116';
     });
 
     const result = await browser.getFirstListDocument();
@@ -967,7 +967,7 @@ describe('Collection import', function () {
     const messageElement = browser.$(Selectors.DocumentListActionBarMessage);
     await browser.waitUntil(async () => {
       const text = await messageElement.getText();
-      return text === '1 – 3 of 3';
+      return text === '1–3 of 3';
     });
 
     // show the array and object fields
@@ -1049,7 +1049,7 @@ describe('Collection import', function () {
     const messageElement = browser.$(Selectors.DocumentListActionBarMessage);
     await browser.waitUntil(async () => {
       const text = await messageElement.getText();
-      return text === '1 – 1 of 1';
+      return text === '1–1 of 1';
     });
 
     const result = await browser.getFirstListDocument();
@@ -1194,7 +1194,7 @@ describe('Collection import', function () {
     const messageElement = browser.$(Selectors.DocumentListActionBarMessage);
     await browser.waitUntil(async () => {
       const text = await messageElement.getText();
-      return text === '1 – 1 of 1';
+      return text === '1–1 of 1';
     });
 
     const result = await browser.getFirstListDocument();
@@ -1391,8 +1391,8 @@ describe('Collection import', function () {
       // Check at least one and fewer than 16116 documents were imported.
       const messageElement = browser.$(Selectors.DocumentListActionBarMessage);
       const documentsText = await messageElement.getText();
-      expect(documentsText).to.not.equal('1 – 20 of 16116');
-      expect(documentsText).to.not.include('16116');
+      expect(documentsText).to.not.equal('1–20 of 16,116');
+      expect(documentsText).to.not.include('16,116');
 
       // Close toast.
       await browser.clickVisible(
@@ -1456,8 +1456,8 @@ describe('Collection import', function () {
       // Check at least one and fewer than 16116 documents were imported.
       const messageElement = browser.$(Selectors.DocumentListActionBarMessage);
       const documentsText = await messageElement.getText();
-      expect(documentsText).to.not.equal('1 – 20 of 16116');
-      expect(documentsText).to.not.include('16116');
+      expect(documentsText).to.not.equal('1–20 of 16,116');
+      expect(documentsText).to.not.include('16,116');
 
       // Close toast.
       await browser.clickVisible(

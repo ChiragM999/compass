@@ -67,3 +67,17 @@ export const recentQueryStorageAccessLocator = createServiceLocator(
   useRecentQueryStorageAccess,
   'recentQueryStorageAccessLocator'
 );
+
+export {
+  EXACT_KEY,
+  serializeExactQuery,
+  deserializeExactQuery,
+  hasExactValues,
+} from './exact-query-codec';
+export { mapValues, simplifyNumbers } from './bson-values';
+export { QueryTooLargeError } from './query-too-large-error';
+
+export { isPipelineStageList } from '@mongodb-js/compass-editor';
+
+export { createQueryHistory } from './query-history';
+export type { ArchivedQuery, QueryHistoryQuery } from './query-history';

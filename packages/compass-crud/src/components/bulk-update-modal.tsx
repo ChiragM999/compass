@@ -328,6 +328,7 @@ const BulkUpdatePreview: React.FunctionComponent<BulkUpdatePreviewProps> = ({
 export type BulkUpdateModalProps = {
   isOpen: boolean;
   writesBlocked?: boolean;
+  writeBlockedReason?: string;
   ns: string;
   filter: BSONObject;
   collation?: BSONObject | null;
@@ -340,13 +341,14 @@ export type BulkUpdateModalProps = {
   isValidating?: boolean;
   closeBulkUpdateModal: () => void;
   updateBulkUpdatePreview: (updateText: string) => void;
-  runBulkUpdate: () => void;
+  runBulkUpdate: (visibleText: string) => void;
   saveUpdateQuery: (name: string) => void;
 };
 
 export default function BulkUpdateModal({
   isOpen,
   writesBlocked = false,
+  writeBlockedReason,
   ns,
   filter,
   collation,
@@ -439,6 +441,9 @@ export default function BulkUpdateModal({
     >
       <ModalHeader title={modalTitleAndButtonText} subtitle={ns} />
       <ModalBody>
+        {writeBlockedReason && (
+          <Banner variant={BannerVariant.Warning}>{writeBlockedReason}</Banner>
+        )}
         <div className={enablePreview ? columnsStyles : undefined}>
           <div className={queryStyles}>
             <div className={queryFieldStyles}>
@@ -529,7 +534,7 @@ export default function BulkUpdateModal({
         <div className={modalFooterAdditionalActionsStyles}>
           {favoriteQueryStorageAvailable && (
             <InlineSaveQueryModal
-              disabled={disabled}
+              disabled={disabled || !!writeBlockedReason}
               onSave={saveUpdateQuery}
             />
           )}
@@ -543,9 +548,9 @@ export default function BulkUpdateModal({
             Cancel
           </Button>
           <Button
-            disabled={disabled || writesBlocked}
+            disabled={disabled || writesBlocked || !!writeBlockedReason}
             variant="primary"
-            onClick={runBulkUpdate}
+            onClick={() => runBulkUpdate(text)}
             data-testid="update-button"
           >
             {modalTitleAndButtonText}

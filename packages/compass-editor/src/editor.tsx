@@ -47,6 +47,7 @@ import {
   autocompletion,
   completionKeymap,
   closeBrackets,
+  completionStatus,
   closeBracketsKeymap,
   snippetCompletion,
   startCompletion,
@@ -664,6 +665,15 @@ export function createFoldMarker(open: boolean): HTMLElement {
   return document.importNode(marker, true);
 }
 
+export function listenForCompletionMenu(
+  change: (open: boolean) => void
+): Extension {
+  return EditorView.updateListener.of(({ startState, state }) => {
+    const open = completionStatus(state) === 'active';
+    if (open !== (completionStatus(startState) === 'active')) change(open);
+  });
+}
+
 function createFoldGutterExtension() {
   return foldGutter({ markerDOM: createFoldMarker });
 }
@@ -672,6 +682,89 @@ const javascriptExpression = javascriptLanguage.configure({
   // We always use editor to edit single expressions in Compass
   top: 'SingleExpression',
 });
+
+export function getConditionRanges(source: string) {
+  if (new TextEncoder().encode(source).length > 64 * 1024) return;
+  const tree = javascriptExpression.parser.parse(source);
+  const root = tree.topNode;
+  const object = root.firstChild;
+  if (!object || object.name !== 'ObjectExpression' || object.nextSibling)
+    return;
+  let safe = true;
+  tree.iterate({
+    enter(node) {
+      if (
+        node.type.isError ||
+        node.name === 'BlockComment' ||
+        node.name === 'LineComment' ||
+        node.name === 'Spread' ||
+        node.name === 'ComputedPropertyName'
+      ) {
+        safe = false;
+        return false;
+      }
+    },
+  });
+  if (!safe) return;
+
+  const top = object.getChildren('Property');
+  const sourceOf = (node: { from: number; to: number }) =>
+    source.slice(node.from, node.to);
+  const keyOf = (property: typeof object) => {
+    const key = property.firstChild;
+    if (!key || key.nextSibling?.name !== ':') return;
+    const text = sourceOf(key);
+    if (/^[$A-Za-z_][$\w]*$/.test(text)) return text;
+    if (/^("[^"\\\r\n]+"|'[^'\\\r\n]+')$/.test(text)) return text.slice(1, -1);
+  };
+  const and = top.length === 1 && keyOf(top[0]) === '$and';
+  const array = and ? top[0].getChild('ArrayExpression') : null;
+  if (and && !array) return;
+
+  const clauses = [];
+  if (array) {
+    let expectingClause = true;
+    for (let child = array.firstChild; child; child = child.nextSibling) {
+      if (child.name === '[' || child.name === ']') continue;
+      if (child.name === ',') {
+        if (expectingClause) return;
+        expectingClause = true;
+        continue;
+      }
+      if (
+        !expectingClause ||
+        child.name !== 'ObjectExpression' ||
+        child.getChildren('Property').length !== 1
+      )
+        return;
+      clauses.push(child);
+      expectingClause = false;
+    }
+  } else {
+    clauses.push(...top);
+  }
+  if (clauses.length < 1 || clauses.length > 100) return;
+  const names = new Set<string>();
+  const ranges = [];
+  for (const clause of clauses) {
+    const property = array ? clause.getChild('Property') : clause;
+    const name = property && keyOf(property);
+    if (!name || name.startsWith('$') || names.has(name)) return;
+    names.add(name);
+    ranges.push({ from: clause.from, to: clause.to, field: name });
+    clause.cursor().iterate((cursor) => {
+      if (cursor.name === 'Property') {
+        const key = keyOf(cursor.node);
+        if (!key || /^\$(and|or|nor|not|expr|where|elemMatch)$/.test(key)) {
+          safe = false;
+          return false;
+        }
+      }
+    });
+    if (!safe) return;
+  }
+  return { and, ranges };
+}
 
 export const languages: Record<EditorLanguage, () => LanguageSupport> = {
   json,

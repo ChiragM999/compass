@@ -1,7 +1,5 @@
 import { EventEmitter } from 'node:events';
 import { deserialize } from 'bson';
-import { selectTopTimes } from './top-times';
-import type { TopChartReply } from './top-times';
 import type { DevtoolsProxyOptions } from '@mongodb-js/devtools-proxy-support';
 import {
   ExplainVerbosity,
@@ -68,9 +66,11 @@ import type {
 } from 'mongodb';
 import ConnectionStringUrl from 'mongodb-connection-string-url';
 import parseNamespace from '@mongodb-js/mongodb-ns';
-import { abortable } from '@mongodb-js/compass-events';
+import { abortable, addAbortListener } from '@mongodb-js/compass-events';
 import type { DevtoolsConnectionState } from '@mongodb-js/devtools-connect';
 import { omit } from 'lodash';
+import type { TopChartReply } from './top-times';
+import { selectTopTimes } from './top-times';
 import type {
   ConnectionFleOptions,
   ConnectionOptions,
@@ -1755,7 +1755,23 @@ class DataServiceImpl
   ): Promise<IndexDefinition[]> {
     if (options?.full === false) {
       const indexes = Object.entries(
-        await this._collection(ns, 'CRUD').indexes({ ...options, full: false })
+        await this._cancellableOperation(
+          (session, signal) => {
+            const cursorOptions = {
+              ...options,
+              full: false,
+              ...(session && { session }),
+              signal,
+            };
+            // Keep the compact result while giving cancellation access to its session.
+            return this._collection(ns, 'CRUD').indexes({
+              ...cursorOptions,
+              full: false,
+            });
+          },
+          undefined,
+          executionOptions?.abortSignal
+        )
       );
       return indexes.map((compactIndexEntry) => {
         const [name, keys] = compactIndexEntry;
@@ -2052,13 +2068,64 @@ class DataServiceImpl
   ): AsyncGenerator<Document[]> {
     const pipeline = this._buildSamplingPipeline(samplingOptions);
 
-    return this.aggregateCursorBatches(ns, pipeline, {
+    const aggregateOptions = {
       allowDiskUse: true,
       // When the read preference isn't set in the connection string explicitly,
       // then we allow consumers to default to a read preference, for instance
       // secondaryPreferred to avoid using the primary for analyzing documents.
       ...this._getOptionsWithFallbackReadPreference(options, executionOptions),
+    };
+    const executionSignal = executionOptions?.abortSignal;
+    const signal =
+      executionSignal && aggregateOptions.signal
+        ? AbortSignal.any([executionSignal, aggregateOptions.signal])
+        : (executionSignal ?? aggregateOptions.signal);
+
+    if (signal && !aggregateOptions.session) {
+      return this._sampleCursorWithAbort(
+        ns,
+        pipeline,
+        aggregateOptions,
+        signal
+      );
+    }
+    return this.aggregateCursorBatches(
+      ns,
+      pipeline,
+      signal ? { ...aggregateOptions, signal } : aggregateOptions
+    );
+  }
+
+  private async *_sampleCursorWithAbort(
+    ns: string,
+    pipeline: Document[],
+    options: AggregateOptions,
+    signal: AbortSignal
+  ): AsyncGenerator<Document[]> {
+    signal.throwIfAborted();
+    const session = this._startSession('CRUD');
+    let killing: Promise<unknown> | undefined;
+    // The driver does not pass the cursor's signal to a pending getMore.
+    using _abort = addAbortListener(signal, () => {
+      killing = this._killSessions(session).catch(() => {});
     });
+    try {
+      for await (const batch of this.aggregateCursorBatches(ns, pipeline, {
+        ...options,
+        session,
+        signal,
+      })) {
+        signal.throwIfAborted();
+        yield batch;
+      }
+      signal.throwIfAborted();
+    } catch (error) {
+      signal.throwIfAborted();
+      throw error;
+    } finally {
+      await killing;
+      await session.endSession();
+    }
   }
 
   sample(
@@ -2134,7 +2201,6 @@ class DataServiceImpl
 
     const session = this._startSession('CRUD');
 
-    let result: T;
     const abort = async () => {
       const logAbortError = (error: Error) => {
         this._logger.warn(
@@ -2148,7 +2214,7 @@ class DataServiceImpl
     };
 
     try {
-      result = await abortable(start(session, abortSignal), {
+      return await abortable(start(session, abortSignal), {
         signal: abortSignal,
       });
     } catch (err) {
@@ -2156,9 +2222,9 @@ class DataServiceImpl
         await abort();
       }
       throw err;
+    } finally {
+      await session.endSession();
     }
-
-    return result;
   }
 
   isCancelError(error: unknown): error is Error {

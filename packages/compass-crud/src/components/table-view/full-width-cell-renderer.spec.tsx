@@ -150,7 +150,7 @@ describe('<FullWidthCellRenderer />', function () {
         sinon.assert.callOrder(commands.finish, commands.update);
       });
 
-      it('keeps server errors across scrolling and replaces a blocked update on confirmation', function () {
+      it('keeps server errors across scrolling and reviews a blocked update', function () {
         const doc = new HadronDocument({ _id: '1', field1: 'before' });
         const docs = [
           doc,
@@ -178,8 +178,12 @@ describe('<FullWidthCellRenderer />', function () {
         );
         click('Update');
         act(() => doc.onUpdateBlocked());
-        click('Replace');
-        expect(actions.replaceDocument).to.have.been.calledOnceWithExactly(doc);
+        actions.updateDocument.resetHistory();
+        click('Review changes');
+        expect(actions.updateDocument).to.have.been.calledOnceWithExactly(
+          doc,
+          true
+        );
         act(() => doc.onUpdateSuccess({ _id: '1', field1: 'saved' }));
         expect(screen.queryByTestId('document-footer')).not.to.exist;
         expect(cell(0, 'field1').textContent).to.include('saved');

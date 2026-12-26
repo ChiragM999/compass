@@ -10,6 +10,8 @@ import {
 
 const formStyles = css({
   display: 'flex',
+  alignItems: 'center',
+  padding: '1px 8px',
 });
 
 const labelStyles = css({
@@ -52,6 +54,7 @@ export const SaveQueryForm = forwardRef<HTMLFormElement, SaveQueryFormProps>(
         <TextInput
           // eslint-disable-next-line jsx-a11y/no-autofocus
           autoFocus={true}
+          sizeVariant="small"
           placeholder="Favorite Name"
           className={textInputStyles}
           id={controlId}
@@ -66,12 +69,14 @@ export const SaveQueryForm = forwardRef<HTMLFormElement, SaveQueryFormProps>(
           className={submitButtonStyles}
           type="submit"
           variant="primary"
+          size="small"
         >
           Save
         </Button>
         <Button
           data-testid="recent-query-save-favorite-cancel"
           type="button"
+          size="small"
           onClick={onCancel}
         >
           Cancel

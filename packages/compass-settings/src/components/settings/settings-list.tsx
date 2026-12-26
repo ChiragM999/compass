@@ -5,6 +5,7 @@ import {
   featureFlags,
   SORT_ORDER_VALUES,
   LEGACY_UUID_ENCODINGS,
+  NETWORK_COMPRESSION_VALUES,
   getTimezones,
 } from '@mongodb-js/compass-preferences-model/provider';
 import {
@@ -32,6 +33,7 @@ import { settingStateLabels } from './state-labels';
 const ENUM_PREFERENCE_CONFIG = {
   defaultSortOrder: SORT_ORDER_VALUES,
   legacyUUIDDisplayEncoding: LEGACY_UUID_ENCODINGS,
+  networkCompression: NETWORK_COMPRESSION_VALUES,
   get timezone() {
     return getTimezones();
   },
@@ -45,9 +47,9 @@ type BooleanPreferences = KeysMatching<
   UserConfigurablePreferences,
   boolean | undefined
 >;
-type NumericPreferences = KeysMatching<
-  UserConfigurablePreferences,
-  number | undefined
+type NumericPreferences = Exclude<
+  KeysMatching<UserConfigurablePreferences, number | undefined>,
+  'queryHistoryLimit'
 >;
 type StringPreferences = KeysMatching<
   UserConfigurablePreferences,
@@ -369,7 +371,12 @@ function isSupported(props: AnySetting): props is
       value?: boolean;
       onChange: HandleChange<BooleanPreferences>;
     } {
-  return ['number', 'string', 'boolean'].includes(props.type as string);
+  return (
+    props.name !== 'queryHistoryLimit' &&
+    (props.type === 'number' ||
+      props.type === 'string' ||
+      props.type === 'boolean')
+  );
 }
 
 function SettingsInput({

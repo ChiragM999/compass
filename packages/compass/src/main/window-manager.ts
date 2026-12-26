@@ -15,6 +15,7 @@ import type {
 } from 'electron';
 import {
   app as electronApp,
+  dialog,
   shell,
   screen as electronScreen,
   BrowserWindow,
@@ -467,6 +468,7 @@ function showConnectWindow(
     );
   });
 
+  const crashedWindow = window;
   window.webContents.on('render-process-gone', (_e, details) => {
     if (details.reason === 'clean-exit') {
       return;
@@ -486,9 +488,31 @@ function showConnectWindow(
       reason: details.reason,
       exit_code: details.exitCode,
     });
+
+    void offerReloadAfterCrash(crashedWindow, details.reason);
   });
 
   return window;
+}
+
+// Without this a crashed window stays empty and gives no hint what happened
+async function offerReloadAfterCrash(window: BrowserWindow, reason: string) {
+  if (window.isDestroyed()) return;
+  const { response } = await dialog.showMessageBox(window, {
+    type: 'error',
+    message:
+      reason === 'oom'
+        ? 'This window ran out of memory'
+        : 'This window stopped working',
+    detail:
+      'Unsaved changes are lost. Your saved connections, queries and diagrams are safe.',
+    buttons: ['Reload', 'Close window'],
+    defaultId: 0,
+    cancelId: 1,
+  });
+  if (window.isDestroyed()) return;
+  if (response === 0) window.webContents.reload();
+  else window.destroy();
 }
 
 const onFindInPage = (

@@ -21,6 +21,8 @@ type ListenerEmitter = {
 // Plugins that live as long as the window subscribe to every connection. A
 // strong reference here would keep each closed connection in memory. The emitter
 // itself holds the listener, so it exists for as long as it has to be removed.
+// An object that only forwards to another emitter (the connections service) has
+// to live as long as the plugin, or its listeners are not removed.
 // This is not inlined because the closure would share the scope of `on`
 function removeListenerLater(
   emitterRef: WeakRef<ListenerEmitter>,

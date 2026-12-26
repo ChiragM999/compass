@@ -28,6 +28,8 @@ export type RequiredDataServiceProps =
 // { ..., getCSFLEMode(): 'unavailable' } | {  ..., getCSFLEMode(): 'unavailable' | 'enabled' | 'disabled', isUpdateAllowed(): ..., knownSchemaForCollection(): ... }
 // so that either these methods are always present together or always absent
 export type OptionalDataServiceProps =
+  | 'on'
+  | 'off'
   | 'findCursor'
   | 'getCSFLEMode'
   | 'isUpdateAllowed'

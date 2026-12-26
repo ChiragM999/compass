@@ -13,9 +13,14 @@ class ServerStatsListsComponent extends React.Component {
     return (
       <div className="listview">
         <DetailViewComponent />
-        <TopComponent interval={this.props.interval} store={TopStore} />
+        <TopComponent
+          interval={this.props.interval}
+          pollInBackground={this.props.pollInBackground}
+          store={TopStore}
+        />
         <CurrentOpComponent
           interval={this.props.interval}
+          pollInBackground={this.props.pollInBackground}
           store={CurrentOpStore}
         />
       </div>
@@ -25,6 +30,7 @@ class ServerStatsListsComponent extends React.Component {
 
 ServerStatsListsComponent.propTypes = {
   interval: PropTypes.number.isRequired,
+  pollInBackground: PropTypes.bool.isRequired,
 };
 
 module.exports = ServerStatsListsComponent;

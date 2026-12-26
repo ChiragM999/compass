@@ -10,6 +10,7 @@ import {
   type ContextMenuWrapperProps,
   contextMenuClassName,
 } from '@mongodb-js/compass-context-menu';
+import { thinScrollbarStyles } from '../hooks/thin-scrollbar-styles';
 import { Menu, MenuItem, MenuSeparator, SubMenu } from './leafygreen';
 
 export type {
@@ -106,9 +107,8 @@ export function ContextMenu({
         open={menu.isOpen}
         setOpen={menu.close}
         justify="start"
-        // The default of 344 hides the last items of a document's menu
-        maxHeight={640}
-        className={cx(menuStyles, contextMenuClassName)}
+        maxHeight={Number.MAX_SAFE_INTEGER}
+        className={cx(menuStyles, thinScrollbarStyles, contextMenuClassName)}
       >
         {itemGroups.map(
           (itemGroup: ContextMenuItemGroup, groupIndex: number) => {
@@ -189,17 +189,22 @@ export function ContextMenu({
   );
 }
 
-function useCommittedGroupReader<Groups>(read: () => Groups): () => Groups {
+function useCommittedGroupReader<Groups>(
+  read: (event: MouseEvent) => Groups
+): (event: MouseEvent) => Groups {
   const latest = useRef(read);
   useLayoutEffect(() => {
     latest.current = read;
   }, [read]);
-  return React.useCallback(() => latest.current(), [latest]);
+  return React.useCallback(
+    (event: MouseEvent) => latest.current(event),
+    [latest]
+  );
 }
 
 /** Registers context menu groups - groups and items that are `undefined` will get filtered. */
 export function useContextMenuGroups(
-  getGroups: () => (
+  getGroups: (event: MouseEvent) => (
     | (Omit<ContextMenuItemGroup, 'items'> & {
         items: undefined | (ContextMenuItem | undefined)[];
       })
@@ -209,22 +214,25 @@ export function useContextMenuGroups(
 ): React.RefCallback<HTMLElement> {
   const readGroupsCurrent = useCommittedGroupReader(getGroups);
   const contextMenu = useContextMenu();
-  const readGroups = React.useCallback(() => {
-    const groups = readGroupsCurrent();
-    // Cleanup all undefined fields across items and groups which is used
-    // for conditional displaying of groups and items.
-    return groups
-      .filter(
-        (group): group is ContextMenuItemGroup =>
-          group !== undefined &&
-          group.items !== undefined &&
-          group.items.length > 0
-      )
-      .map(({ items, telemetryLabel }) => ({
-        items: items?.filter((item) => item !== undefined),
-        telemetryLabel,
-      }));
-  }, [readGroupsCurrent]);
+  const readGroups = React.useCallback(
+    (event: MouseEvent) => {
+      const groups = readGroupsCurrent(event);
+      // Cleanup all undefined fields across items and groups which is used
+      // for conditional displaying of groups and items.
+      return groups
+        .filter(
+          (group): group is ContextMenuItemGroup =>
+            group !== undefined &&
+            group.items !== undefined &&
+            group.items.length > 0
+        )
+        .map(({ items, telemetryLabel }) => ({
+          items: items?.filter((item) => item !== undefined),
+          telemetryLabel,
+        }));
+    },
+    [readGroupsCurrent]
+  );
   return useMemo(
     () => contextMenu.registerItemGroups(readGroups),
     [contextMenu, readGroups]

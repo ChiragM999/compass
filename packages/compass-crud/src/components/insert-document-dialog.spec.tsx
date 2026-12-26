@@ -201,6 +201,29 @@ describe('InsertDocumentDialog', function () {
     expect(screen.getByTestId('insert-document-dialog-view-shell')).to.exist;
   });
 
+  it('can insert a cloned regex represented as Extended JSON', async function () {
+    const insertDocument = sinon.spy();
+    render(
+      <InsertDocumentDialog
+        {...defaultProps}
+        doc={new HadronDocument({})}
+        editorText={
+          '/* Extended JSON */\n{"regex":{"$regularExpression":{"pattern":"x y","options":"ix"}}}'
+        }
+        insertDocument={insertDocument}
+        updateInsertDocText={noop}
+        insertView="shell"
+      />
+    );
+
+    const button = screen.getByRole('button', { name: 'Insert' });
+    await waitFor(() => {
+      expect(button).to.not.have.attribute('aria-disabled', 'true');
+    });
+    userEvent.click(button);
+    expect(insertDocument).to.have.been.calledOnce;
+  });
+
   it('disables switching views while a number exceeds the safe integer range', async function () {
     const doc = new HadronDocument({});
     doc.editing = true;

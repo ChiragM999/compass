@@ -327,7 +327,7 @@ function itemsWithChanges({
       : (left as Branch).value
   ) as any[];
 
-  const items = value.map((leftValue, index): ItemBranch => {
+  let items = value.map((leftValue, index): ItemBranch => {
     const item = {
       implicitChangeType,
       index,
@@ -411,6 +411,7 @@ function itemsWithChanges({
       }
     }
 
+    const additions = new Map<number, ItemBranch>();
     for (const [_index, change] of Object.entries(delta)) {
       if (_index.startsWith('_')) {
         // already handled
@@ -431,20 +432,10 @@ function itemsWithChanges({
           throw new Error('array changes are not supported');
         }
 
-        // added
-
-        // adjust the indexes of all items after this one
-        for (const item of items) {
-          if (item.index >= index && item.changeType !== 'removed') {
-            item.index = item.index + 1;
-          }
-        }
-
-        items.splice(index, 0, {
+        additions.set(index, {
           implicitChangeType,
           changeType: 'added',
           index,
-          // NOTE: no leftValue or leftPath
           right: {
             path: [...(right ?? left).path, index],
             value: change[0],
@@ -453,6 +444,26 @@ function itemsWithChanges({
         });
       }
     }
+
+    const ordered: ItemBranch[] = [];
+    let rightIndex = 0;
+    const placeAdditions = () => {
+      let addition = additions.get(rightIndex);
+      while (addition) {
+        ordered.push(addition);
+        addition = additions.get(++rightIndex);
+      }
+    };
+    for (const item of items) {
+      placeAdditions();
+      if (item.right && right) {
+        item.index = rightIndex;
+        item.right.path = [...right.path, rightIndex++];
+      }
+      ordered.push(item);
+    }
+    placeAdditions();
+    items = ordered;
   }
 
   for (const item of items) {
@@ -490,14 +501,15 @@ export function getImplicitChangeType(obj: UnifiedBranch) {
 
 export function unifyDocuments(
   before: Document,
-  after: Document
+  after: Document,
+  compareBSONTypes = false
 ): ObjectBranch {
   // The idea here is to format BSON leaf values as text (shell syntax) so that
   // jsondiffpatch can easily diff them. Because we calculate the left and right
   // path for every value we can easily look up the BSON leaf value again and
   // use that when displaying if we choose to.
-  const left = unBSON(before);
-  const right = unBSON(after);
+  const left = unBSON(before, compareBSONTypes);
+  const right = unBSON(after, compareBSONTypes);
 
   const delta = differ.diff(left, right) ?? null;
 

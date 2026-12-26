@@ -1,3 +1,8 @@
+import type {
+  FieldValueFileReadResult,
+  QueryHistoryTransport,
+} from '@mongodb-js/compass-user-data';
+import { createFieldValueCatalog } from '@mongodb-js/compass-user-data';
 import type { HadronIpcRenderer } from '@mongodb-js/hadron-ipc';
 import { ipcRenderer } from '@mongodb-js/hadron-ipc';
 import type {
@@ -41,7 +46,60 @@ export const makePreferencesIpc = (
     return { ...cachedPreferences };
   }
 
+  // Every open collection tab listens, one IPC listener serves all of them.
+  const ipc = ipcRenderer;
+  function sharedListener<T>(channel: string) {
+    const listeners = new Set<(value: T) => void>();
+    const handler = (_event: unknown, value: T) => {
+      for (const listener of [...listeners]) listener(value);
+    };
+    return (listener: (value: T) => void) => {
+      if (!listeners.size) ipc.on(channel, handler);
+      listeners.add(listener);
+      return () => {
+        if (listeners.delete(listener) && !listeners.size) {
+          ipc.removeListener(channel, handler);
+        }
+      };
+    };
+  }
+  const sizeChanged = sharedListener<number>(
+    'compass:query-history-size-changed'
+  );
+  const recentsRemoved = sharedListener<string | undefined>(
+    'compass:query-history-removed'
+  );
+
+  const queryHistory: QueryHistoryTransport = {
+    add: (id, record, keepValues) =>
+      ipcRenderer.invoke('compass:query-history-add', id, record, keepValues),
+    snapshot: (revision) =>
+      ipcRenderer.invoke('compass:query-history-snapshot', revision),
+    clear: () => ipcRenderer.invoke('compass:query-history-clear'),
+    has: (id, source) =>
+      ipcRenderer.invoke('compass:query-history-has', id, source),
+    writeRecent: (id, record, existing) =>
+      ipcRenderer.invoke(
+        'compass:query-history-write-recent',
+        id,
+        record,
+        existing
+      ),
+    removeRecent: (id) =>
+      ipcRenderer.invoke('compass:query-history-remove-recent', id),
+    remove: (id) => ipcRenderer.invoke('compass:query-history-remove', id),
+    size: () => ipcRenderer.invoke('compass:query-history-size'),
+    onSizeChanged: (listener) => sizeChanged(listener),
+    onRecentsRemoved: (listener) => recentsRemoved(listener),
+  };
+
   return {
+    queryHistory,
+    fieldValues: createFieldValueCatalog({
+      path: () => ipcRenderer.invoke('compass:field-values-path'),
+      read: (): Promise<FieldValueFileReadResult> =>
+        ipcRenderer.invoke('compass:field-values-read'),
+    }),
     async savePreferences(
       attributes: Partial<UserPreferences>
     ): Promise<AllPreferences> {

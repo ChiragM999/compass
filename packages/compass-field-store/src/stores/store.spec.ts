@@ -12,7 +12,9 @@ import type { activatePlugin } from './store';
 
 describe('FieldStore', function () {
   let store: ReturnType<typeof activatePlugin>['store'];
-  let connectionsStore: any;
+  let connectionsStore: ReturnType<
+    typeof activatePluginWithConnections
+  >['connectionsStore'];
   const connectionInfo = { id: '1234' };
   const updateFieldsFromDocuments = (
     ns: string,
@@ -56,10 +58,10 @@ describe('FieldStore', function () {
       );
       expect(store.getState()).to.have.keys(['1234', 'QWERTY']);
     });
-    it('removes the namespaces information for the disconnected connection', function () {
-      connectionsStore.actions.disconnect('QWERTY');
+    it('removes the namespaces information for the disconnected connection', async function () {
+      await connectionsStore.actions.disconnect('QWERTY');
       expect(store.getState()).to.have.keys(['1234']);
-      connectionsStore.actions.disconnect('1234');
+      await connectionsStore.actions.disconnect('1234');
       expect(Object.keys(store.getState())).to.be.of.length(0);
     });
   });
@@ -498,6 +500,7 @@ describe('FieldStore', function () {
             name: 'a',
             path: ['a'],
             type: 'Array',
+            elementTypes: [],
           },
         };
         expect(state.fields).to.be.deep.equal(expected);
@@ -513,6 +516,7 @@ describe('FieldStore', function () {
             name: 'a',
             path: ['a'],
             type: 'Array',
+            elementTypes: ['Number'],
           },
         };
         expect(state.fields).to.be.deep.equal(expected);
@@ -533,6 +537,7 @@ describe('FieldStore', function () {
             name: 'a',
             path: ['a'],
             type: 'Array',
+            elementTypes: ['String'],
           },
         };
         expect(state.fields).to.be.deep.equal(expected);
@@ -560,23 +565,22 @@ describe('FieldStore', function () {
             name: 'a',
             path: ['a'],
             type: 'Array',
+            elementTypes: ['String'],
           },
         };
         expect(state.fields).to.be.deep.equal(expected);
       });
 
-      it('multiple calls chooses latest array definition', async function () {
-        // Ideally in this polymorphic case we'd store all the types,
-        // but that's much harder to reason about and not needed at this time
+      it('keeps array element types observed across updates', async function () {
         const expected = {
           a: {
             count: 2,
             name: 'a',
             path: ['a'],
             type: 'Array',
+            elementTypes: ['String', 'Number'],
           },
         };
-        // Should effectively be a no-op call
         const doc1 = {
           a: [
             ['1_1', '1_2', '1_3'],
@@ -585,7 +589,6 @@ describe('FieldStore', function () {
         };
         await updateFieldsFromDocuments('test.test', [doc1]);
 
-        // Call that matters, the one that should be kept around
         const doc2 = { a: [1, 2, 3] };
         await updateFieldsFromDocuments('test.test', [doc2]);
 
@@ -606,6 +609,7 @@ describe('FieldStore', function () {
             name: 'a',
             path: ['a'],
             type: 'Array',
+            elementTypes: ['Document'],
           },
           'a.b': {
             count: 2,
@@ -632,6 +636,7 @@ describe('FieldStore', function () {
             name: 'a',
             path: ['a'],
             type: 'Array',
+            elementTypes: ['Document'],
           },
           'a.b': {
             count: 4,
@@ -655,6 +660,7 @@ describe('FieldStore', function () {
             name: 'a',
             path: ['a'],
             type: 'Array',
+            elementTypes: ['Document'],
           },
           'a.b': {
             count: 2,
@@ -686,6 +692,7 @@ describe('FieldStore', function () {
             name: 'b',
             path: ['a', 'b'],
             type: 'Array',
+            elementTypes: ['Document'],
           },
           'a.b.c': {
             count: 2,
@@ -698,6 +705,7 @@ describe('FieldStore', function () {
             name: 'd',
             path: ['a', 'b', 'c', 'd'],
             type: 'Array',
+            elementTypes: ['Number'],
           },
         };
         const doc = {
@@ -736,6 +744,7 @@ describe('FieldStore', function () {
             name: 'foo1',
             path: ['foo1'],
             type: 'Array',
+            elementTypes: ['Document'],
           },
           'foo1.age': {
             count: 1,
@@ -765,6 +774,7 @@ describe('FieldStore', function () {
             name: 'foo1',
             path: ['foo1'],
             type: 'Array',
+            elementTypes: ['Document'],
           },
           'foo1.age': {
             count: 1,

@@ -8,9 +8,9 @@ import { useDarkMode } from './use-theme';
 
 const scrollbarSize = 10;
 
-// Every element that matches a scrollbar style takes about twice as long to
-// style, even when it never scrolls. So there is no `*` here, and what lists and
-// editors repeat a lot (span, button, svg, input) is left out. With `:where` the
+// An element that matches a scrollbar style takes a little longer to style, even
+// when it never scrolls. So there is no `*` here, and what lists and editors
+// repeat a lot (span, button, svg, input) is left out. With `:where` the
 // styles stay as easy to override as with `*`.
 const scrollableTags = [
   'html',

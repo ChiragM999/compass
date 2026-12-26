@@ -51,6 +51,7 @@ function HeaderCellRenderer({
   pinning,
   onResizeStart,
   pinTabIndex,
+  pinLimit,
 }: HeaderProps) {
   const { kind, key, type, parent } = field;
   const pinned = kind === 'field' && pinning.isPinned(key);
@@ -88,7 +89,8 @@ function HeaderCellRenderer({
           type="button"
           tabIndex={pinTabIndex}
           aria-label={action}
-          title={action}
+          title={pinLimit && !pinned ? '50 fields at most' : action}
+          disabled={pinLimit && !pinned}
           className={pinStyle}
           active={pinned}
           data-pinned={pinned || undefined}

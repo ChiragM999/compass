@@ -1,5 +1,7 @@
 import React from 'react';
 import {
+  Banner,
+  BannerVariant,
   Modal,
   ModalHeader,
   ModalBody,
@@ -63,6 +65,7 @@ const exportToLanguageButtonStyles = css({
 });
 
 type BulkDeleteModalProps = {
+  writeBlockedReason?: string;
   open: boolean;
   documentCount?: number;
   filter: BSONObject;
@@ -75,6 +78,7 @@ type BulkDeleteModalProps = {
 };
 
 const BulkDeleteModal: React.FunctionComponent<BulkDeleteModalProps> = ({
+  writeBlockedReason,
   open,
   documentCount,
   filter,
@@ -113,6 +117,9 @@ const BulkDeleteModal: React.FunctionComponent<BulkDeleteModalProps> = ({
         variant={'danger'}
       />
       <ModalBody variant={'danger'} className={modalBodySpacingStyles}>
+        {writeBlockedReason && (
+          <Banner variant={BannerVariant.Warning}>{writeBlockedReason}</Banner>
+        )}
         <div className={queryBarStyles}>
           <ReadonlyFilter filterQuery={toJSString(filter) ?? ''} />
           <Button
@@ -157,6 +164,7 @@ const BulkDeleteModal: React.FunctionComponent<BulkDeleteModalProps> = ({
         </Button>
         <Button
           variant="danger"
+          disabled={!!writeBlockedReason}
           onClick={onConfirmDeletion}
           data-testid="delete-button"
         >

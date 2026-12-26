@@ -91,6 +91,8 @@ type QueryOptionProps = {
   name: QueryBarProperty;
   value?: string;
   hasError: boolean;
+  documentsFilter?: boolean;
+  onUndoFilterConversion?: () => void;
   onChange: (name: QueryBarProperty, value: string) => void;
   placeholder?: string | (() => HTMLElement);
   onApply?(): void;
@@ -120,6 +122,8 @@ const WithOptionDefinitionTextInputProps: React.FunctionComponent<{
 
 const QueryOption: React.FunctionComponent<QueryOptionProps> = ({
   hasError,
+  documentsFilter,
+  onUndoFilterConversion,
   onChange,
   id,
   placeholder: inputPlaceholder,
@@ -205,6 +209,8 @@ const QueryOption: React.FunctionComponent<QueryOptionProps> = ({
         {isDocumentEditor ? (
           <OptionEditor
             optionName={name as QueryOptionOfTypeDocument}
+            documentsFilter={documentsFilter}
+            onUndoFilterConversion={onUndoFilterConversion}
             id={id}
             onChange={onValueChange}
             onEdit={trackEdit}

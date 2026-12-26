@@ -65,6 +65,8 @@ const NetworkStore = Reflux.createStore({
         return;
       }
       this.lastSampleTime = sampleTime;
+      // A slow answer, or polling that was paused while the window was hidden, can
+      // put much more than one second between two samples
       const elapsedSeconds = Math.max(1, elapsed / 1000);
       const skipped = !this.starting && elapsed > 2000;
 

@@ -4,6 +4,7 @@ import React, {
   useLayoutEffect,
   useMemo,
   useRef,
+  useSyncExternalStore,
   useState,
 } from 'react';
 import { createPortal } from 'react-dom';
@@ -30,16 +31,24 @@ import {
 import type {
   CollectionLink,
   CollectionLinkCatalog,
+  CollectionLinkFields,
   ContextMenuItem,
 } from '@mongodb-js/compass-components';
 import { useConnectionInfo } from '@mongodb-js/compass-connections/provider';
-import { useOpenWorkspace } from '@mongodb-js/compass-workspaces/provider';
+import {
+  useIsVisibleWorkspaceTab,
+  useOpenWorkspace,
+} from '@mongodb-js/compass-workspaces/provider';
 import toNS from '@mongodb-js/mongodb-ns';
 import type { BSONObject, CrudStore } from '../stores/crud-store';
 import {
   checkLinkIndex,
+  createTargetLookup,
   CollectionLinkMenuContext,
   elementLinkValue,
+  exactLinkFilter,
+  findVisibleElement,
+  readLinkAddress,
   linkFilter,
   type LinkDataService,
   type OpenCollectionWorkspace,
@@ -53,6 +62,12 @@ import {
   UsedByList,
   type CardData,
 } from './collection-link-card';
+import {
+  LinkPopulation,
+  pageLinkSources,
+  PopulatedLink,
+  type PopulationSource,
+} from './collection-link-population';
 
 const SELECTOR = '[data-collection-link]';
 const NO_LINKS: readonly CollectionLink[] = [];
@@ -77,13 +92,21 @@ type LinkValue = {
 };
 
 type DialogData =
-  | { kind: 'pick'; link: LinkValue; openOnSelect: boolean }
+  | {
+      kind: 'pick';
+      link: LinkValue;
+      openOnSelect: boolean;
+      populateAddress?: string;
+      nested?: { collection: string; apply: (target: string) => void };
+    }
   | { kind: 'usedBy'; id: unknown };
 
 type ControllerProps = {
   root: React.RefObject<HTMLDivElement>;
   namespace: string;
   docs: readonly (HadronDocument | BSONObject)[];
+  resultId: string;
+  visible?: boolean;
   catalog?: CollectionLinkCatalog;
   collections?: readonly string[];
   dataService: LinkDataService;
@@ -94,41 +117,12 @@ type ControllerProps = {
   children?: React.ReactNode;
 };
 
-/** Every shown value asks for its field, so each field is resolved once */
-function createTargetLookup(
-  fields: ReturnType<CollectionLinkCatalog['fields']>,
-  isValid: (name: string) => boolean
-) {
-  const known = new Map<string, readonly CollectionLink[]>();
-  return (field: string): readonly CollectionLink[] => {
-    let links = known.get(field);
-    if (!links) {
-      links = fields?.find(field, ({ to }) => isValid(to)) ?? [];
-      known.set(field, links);
-    }
-    return links;
-  };
-}
-
 function toLinkValue(element: HadronElement): LinkValue | undefined {
   const value = elementLinkValue(element);
   if (value === undefined) return;
   const { field } = getLinkElementPath(element);
   if (!field) return;
   return { value, field, copy: () => element.toShellSyntax() };
-}
-
-function findVisibleElement(
-  parent: HadronDocument | HadronElement,
-  uuid: string
-): HadronElement | undefined {
-  for (const el of parent.getVisibleElements()) {
-    if (el.uuid === uuid) return el;
-    if (el.expanded && el.elements) {
-      const child = findVisibleElement(el, uuid);
-      if (child) return child;
-    }
-  }
 }
 
 function isModifier(event: MouseEvent) {
@@ -139,28 +133,12 @@ function hasSelection() {
   return window.getSelection()?.isCollapsed === false;
 }
 
-function readLinkAddress(
-  raw: string
-): [string, (string | number)[]] | undefined {
-  const address: unknown = JSON.parse(raw);
-  if (!Array.isArray(address)) return;
-  const [uuid, path]: unknown[] = address;
-  if (
-    typeof uuid === 'string' &&
-    Array.isArray(path) &&
-    path.every(
-      (key: unknown): key is string | number =>
-        typeof key === 'string' || typeof key === 'number'
-    )
-  ) {
-    return [uuid, path];
-  }
-}
-
 export function CollectionLinkController({
   root,
   namespace,
   docs,
+  resultId,
+  visible = true,
   catalog,
   collections,
   dataService,
@@ -205,20 +183,37 @@ export function CollectionLinkController({
       ),
     [docs]
   );
+  const population = useMemo(() => {
+    return new LinkPopulation(namespace, dataService);
+    // New results can reuse the same connection and namespace.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [namespace, dataService, resultId]);
+  const populationRows = useSyncExternalStore(
+    population.subscribe,
+    population.getSnapshot
+  );
+  useLayoutEffect(() => {
+    population.activate();
+    return () => population.abort();
+  }, [population]);
 
-  const fieldAttributes = useMemo(
-    () =>
-      catalog
-        ? {
-            value: (element: HadronElement) => {
-              if (elementLinkValue(element) === undefined) return;
-              const { uuid, path, field } = getLinkElementPath(element);
-              if (targets(field).length > 0 || isUsedId(field))
-                return JSON.stringify([uuid, path]);
-            },
-          }
-        : undefined,
-    [catalog, targets, isUsedId]
+  useLayoutEffect(() => {
+    if (visible) population.activate();
+    else population.abort(true);
+  }, [population, visible]);
+
+  const populate = useCallback(
+    (
+      sources: PopulationSource[],
+      links: readonly CollectionLink[],
+      page: boolean
+    ) => {
+      population.start(sources, links, {
+        hasIdIndex,
+        page,
+      });
+    },
+    [population, hasIdIndex]
   );
 
   const [card, setCard] = useState<CardData>();
@@ -241,6 +236,13 @@ export function CollectionLinkController({
     shown.current = undefined;
     setCard(undefined);
   }, []);
+  useEffect(() => {
+    if (!visible) {
+      indexCheck.current?.abort();
+      queueMicrotask(closeCard);
+    }
+  }, [closeCard, visible]);
+
   const showCard = useCallback((next: CardData) => {
     indexCheck.current?.abort();
     shown.current = next.signature;
@@ -248,12 +250,20 @@ export function CollectionLinkController({
   }, []);
 
   const openTarget = useCallback(
-    (to: string, field: string, value: unknown, splitView = false) => {
+    (
+      to: string,
+      field: string,
+      value: unknown,
+      splitView = false,
+      exact = false
+    ) => {
       if (!validTarget(to) || !isLinkQueryPath(field)) return;
       closeCard();
       setDialog(undefined);
       open(connectionId, `${database}.${to}`, {
-        initialQuery: { filter: linkFilter(field, value) },
+        initialQuery: {
+          filter: exact ? exactLinkFilter(value) : linkFilter(field, value),
+        },
         applyInitialQuery: true,
         newTab: true,
         splitView,
@@ -263,12 +273,102 @@ export function CollectionLinkController({
   );
 
   const pick = useCallback(
-    (link: LinkValue, openOnSelect: boolean) => {
+    (link: LinkValue, openOnSelect: boolean, populateAddress?: string) => {
       closeCard();
-      setDialog({ kind: 'pick', link, openOnSelect });
+      setDialog({ kind: 'pick', link, openOnSelect, populateAddress });
     },
     [closeCard]
   );
+
+  const cardContext = useMemo(
+    () => ({
+      catalog,
+      database,
+      validTarget,
+      hasIdIndex,
+      open: (target: CollectionLink, value: unknown, exact = false) => {
+        rememberRecent(target);
+        openTarget(target.to, target.toField, value, false, exact);
+      },
+      pick: (
+        collection: string,
+        element: HadronElement,
+        apply: (target: string) => void
+      ) => {
+        const link = toLinkValue(element);
+        if (!link) return;
+        closeCard();
+        setDialog({
+          kind: 'pick',
+          link,
+          openOnSelect: false,
+          nested: { collection, apply },
+        });
+      },
+    }),
+    [catalog, database, validTarget, hasIdIndex, openTarget, closeCard]
+  );
+
+  const fieldAttributes = useMemo<CollectionLinkFields | undefined>(() => {
+    if (!catalog) return;
+    const resolve = (element: HadronElement) => {
+      const value = elementLinkValue(element);
+      if (value === undefined) return;
+      const { uuid, path, field } = getLinkElementPath(element);
+      const links = targets(field);
+      if (links.length || isUsedId(field)) {
+        return { address: JSON.stringify([uuid, path]), links, value };
+      }
+    };
+    return {
+      value: (element) => resolve(element)?.address,
+      listValue: (element) => {
+        const resolved = resolve(element);
+        if (!resolved) return;
+        const { address, links, value } = resolved;
+        if (!links.length) return { address };
+        const row = populationRows.get(address);
+        const entries = links.flatMap((link) => {
+          const entry = row?.find(
+            ({ target, source }) =>
+              target.to === link.to &&
+              target.toField === link.toField &&
+              isEqual(source.value, value)
+          );
+          return entry ? [entry] : [];
+        });
+        const expanded = entries.length > 0;
+        return {
+          address,
+          population: {
+            expanded,
+            label: `Populate ${String(element.currentKey)}`,
+            content: expanded ? (
+              <PopulatedLink
+                entries={entries}
+                field={String(element.currentKey)}
+                depth={1}
+                context={cardContext}
+                close={(target) => population.close(address, target)}
+                pick={() => {
+                  const link = toLinkValue(element);
+                  if (link) pick(link, false, address);
+                }}
+              />
+            ) : undefined,
+          },
+        };
+      },
+    };
+  }, [
+    catalog,
+    cardContext,
+    targets,
+    isUsedId,
+    population,
+    populationRows,
+    pick,
+  ]);
 
   const fieldItems = useCallback(
     (element: HadronElement): ContextMenuItem[] => {
@@ -346,12 +446,47 @@ export function CollectionLinkController({
       )?.dataset.id;
       const doc = docId ? docsById.get(docId) : undefined;
       if (!doc || doc.editing) return [];
+      const clickedDocument = event.target.closest<HTMLElement>(
+        '[data-testid="hadron-document"]'
+      );
+      if (clickedDocument && clickedDocument.dataset.id !== docId) {
+        return [];
+      }
       const fieldId = event.target.closest<HTMLElement>(
         '[data-document-element]'
       )?.dataset.id;
       const element = fieldId ? findVisibleElement(doc, fieldId) : undefined;
+      const field = element && getLinkElementPath(element).field;
+      const links = field ? targets(field) : NO_LINKS;
+      const link = element && !links.length ? toLinkValue(element) : undefined;
       const items = [
         ...(element ? fieldItems(element) : []),
+        ...(field && links.length > 0
+          ? [
+              {
+                label: `Populate ${field} on this page`,
+                onAction: () => {
+                  closeCard();
+                  populate(
+                    pageLinkSources(docsById.values(), field),
+                    links,
+                    true
+                  );
+                },
+              },
+            ]
+          : []),
+        ...(element && link?.value instanceof ObjectId
+          ? [
+              {
+                label: 'Populate in…',
+                onAction: () => {
+                  const { uuid, path } = getLinkElementPath(element);
+                  pick(link, false, JSON.stringify([uuid, path]));
+                },
+              },
+            ]
+          : []),
         ...documentItems(doc),
       ];
       return items.length
@@ -360,14 +495,24 @@ export function CollectionLinkController({
     });
     ref(node);
     return () => ref(null);
-  }, [root, docsById, fieldItems, documentItems]);
+  }, [
+    root,
+    docsById,
+    fieldItems,
+    documentItems,
+    targets,
+    closeCard,
+    populate,
+    pick,
+  ]);
 
   useEffect(() => {
     const node = root.current;
-    if (!node || !fieldAttributes) return;
+    if (!node || !catalog) return;
 
     const anchorOf = (event: MouseEvent) =>
-      event.target instanceof Element
+      event.target instanceof Element &&
+      !event.target.closest('[data-linked-document]')
         ? event.target.closest<HTMLElement>(SELECTOR)
         : null;
 
@@ -449,6 +594,39 @@ export function CollectionLinkController({
       if (link) showCard(link);
     }
     function clickWithModifier(event: MouseEvent) {
+      if (
+        event.target instanceof Element &&
+        event.target.closest('[data-linked-document]')
+      )
+        return;
+      const button =
+        event.target instanceof Element
+          ? event.target.closest<HTMLButtonElement>('[data-populate-link]')
+          : null;
+      if (button) {
+        event.stopPropagation();
+        if (event.type !== 'click') return;
+        const signature = button.dataset.populateLink;
+        const address = signature && readLinkAddress(signature);
+        if (!signature || !address) return;
+        const [uuid, path] = address;
+        const doc = docsById.get(uuid);
+        if (!doc || doc.editing) return;
+        const element = doc.getChild(path);
+        const link = element && toLinkValue(element);
+        if (!link) return;
+        closeCard();
+        const shown = button.getAttribute('aria-expanded') === 'true';
+        population.close(signature);
+        if (!shown) {
+          populate(
+            [{ address: signature, value: link.value, parent: doc }],
+            targets(link.field),
+            false
+          );
+        }
+        return;
+      }
       const anchor = anchorOf(event);
       if (!anchor || !isModifier(event) || event.button !== 0 || hasSelection())
         return;
@@ -471,7 +649,9 @@ export function CollectionLinkController({
   }, [
     root,
     docsById,
-    fieldAttributes,
+    catalog,
+    population,
+    populate,
     targets,
     incoming,
     isUsedId,
@@ -513,7 +693,7 @@ export function CollectionLinkController({
     function closeOnSelection() {
       if (hasSelection()) closeCard();
     }
-    if (!fieldAttributes) return;
+    if (!catalog) return;
     window.addEventListener('mousedown', pressOutside, true);
     window.addEventListener('scroll', closeOutside, true);
     window.addEventListener('keydown', closeOnKey, true);
@@ -524,7 +704,7 @@ export function CollectionLinkController({
       window.removeEventListener('keydown', closeOnKey, true);
       document.removeEventListener('selectionchange', closeOnSelection);
     };
-  }, [closeCard, fieldAttributes]);
+  }, [closeCard, catalog]);
 
   useLayoutEffect(() => {
     if (
@@ -540,36 +720,80 @@ export function CollectionLinkController({
     <CollectionLinkFieldsContext.Provider value={fieldAttributes}>
       <CollectionLinkMenuContext.Provider value={menu}>
         {children}
-        {card && (cardTargets.length > 0 || isUsedId(card.field)) && (
-          <LinkCard
-            key={card.signature}
-            database={database}
-            collection={collection}
-            dataService={dataService}
-            hasIdIndex={hasIdIndex}
-            card={card}
-            panel={panel}
-            targets={cardTargets}
-            usedBy={card.field === '_id' ? incoming : NO_LINKS}
-            remembered={!!catalog?.choice(collection, card.field)}
-            openTarget={openTarget}
-            choose={choose}
-            close={closeCard}
-            pick={(openOnSelect) => pick(card, openOnSelect)}
-          />
-        )}
+        {visible &&
+          card &&
+          (cardTargets.length > 0 || isUsedId(card.field)) && (
+            <LinkCard
+              key={card.signature}
+              database={database}
+              collection={collection}
+              dataService={dataService}
+              hasIdIndex={hasIdIndex}
+              card={card}
+              panel={panel}
+              targets={cardTargets}
+              usedBy={card.field === '_id' ? incoming : NO_LINKS}
+              remembered={!!catalog?.choice(collection, card.field)}
+              openTarget={openTarget}
+              choose={choose}
+              close={closeCard}
+              pick={(openOnSelect) => pick(card, openOnSelect)}
+            />
+          )}
         {dialog?.kind === 'pick' && (
           <CollectionPicker
-            currentChoice={catalog?.choice(collection, dialog.link.field)?.to}
+            currentChoice={
+              catalog?.choice(
+                dialog.nested?.collection ?? collection,
+                dialog.link.field
+              )?.to
+            }
             collections={collections}
             database={database}
             dataService={dataService}
             onPick={async (target) => {
-              await choose(collection, dialog.link.field, target);
+              await choose(
+                dialog.nested?.collection ?? collection,
+                dialog.link.field,
+                target
+              );
               if (!mounted.current) return;
-              if (dialog.openOnSelect && target)
+              if (target) dialog.nested?.apply(target);
+              const address = dialog.populateAddress
+                ? readLinkAddress(dialog.populateAddress)
+                : undefined;
+              if (
+                target &&
+                dialog.populateAddress &&
+                address &&
+                docsById.has(address[0])
+              ) {
+                population.close(dialog.populateAddress);
+                populate(
+                  [
+                    {
+                      address: dialog.populateAddress,
+                      value: dialog.link.value,
+                      parent: docsById.get(address[0]),
+                    },
+                  ],
+                  [
+                    {
+                      from: collection,
+                      field: dialog.link.field,
+                      to: target,
+                      toField: '_id',
+                      guess: false,
+                    },
+                  ],
+                  false
+                );
+              }
+              if (dialog.openOnSelect && target) {
                 openTarget(target, '_id', dialog.link.value);
-              else setDialog(undefined);
+              } else {
+                setDialog(undefined);
+              }
             }}
             close={() => setDialog(undefined)}
           />
@@ -715,7 +939,7 @@ const COLLECTION_EVENTS = [
 
 type DesktopProps = Pick<
   ControllerProps,
-  'root' | 'namespace' | 'docs' | 'children'
+  'root' | 'namespace' | 'docs' | 'resultId' | 'children'
 > & { store: Pick<CrudStore, 'instance' | 'dataService'> };
 
 export function DocumentCollectionLinks(props: DesktopProps) {
@@ -742,6 +966,7 @@ function DesktopCollectionLinks({
   const catalog = useCollectionLinkCatalog();
   const connection = useConnectionInfo();
   const { openCollectionWorkspace } = useOpenWorkspace();
+  const visible = useIsVisibleWorkspaceTab();
   const { database } = useMemo(() => toNS(props.namespace), [props.namespace]);
   const hasDocs = props.docs.length > 0;
 
@@ -796,6 +1021,7 @@ function DesktopCollectionLinks({
     <CollectionLinkController
       {...props}
       catalog={catalog}
+      visible={visible}
       dataService={dataService}
       hasIdIndex={hasIdIndex}
       collections={collections}

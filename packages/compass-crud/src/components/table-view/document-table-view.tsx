@@ -7,6 +7,7 @@ import React, {
   useState,
 } from 'react';
 import { flushSync } from 'react-dom';
+import { ObjectId } from 'bson';
 import {
   functionalUpdate,
   getCoreRowModel,
@@ -31,7 +32,10 @@ import {
   createContextMenuRef,
   type CollectionLinkFields,
   css,
+  DocumentList,
   formatBSONCellText,
+  showNumberDateTitle,
+  renderBSONCellValue,
   spacing,
   withDarkMode,
   fontFamilies,
@@ -43,6 +47,9 @@ import type {
   CrudStore,
   TableState,
 } from '../../stores/crud-store';
+import { MAX_CHOSEN_FIELDS } from '../../utils/chosen-fields';
+import type { LoadedSearchTarget } from '../loaded-search';
+import { CollectionLinkMenuContext } from '../collection-link-actions';
 import type { GridActions, TableHeaderType } from '../../stores/grid-store';
 import BreadcrumbComponent from './breadcrumb';
 import CellRenderer, { collectionLabel } from './cell-renderer';
@@ -62,7 +69,6 @@ import {
   type Viewport,
 } from './table-contract';
 import './document-table-view.less';
-import { CollectionLinkMenuContext } from '../collection-link-actions';
 
 export type DocumentTableViewProps = {
   addColumn: GridActions['addColumn'];
@@ -78,6 +84,7 @@ export type DocumentTableViewProps = {
   elementRemoved: GridActions['elementRemoved'];
   elementTypeChanged: GridActions['elementTypeChanged'];
   isEditable: boolean;
+  isTimeSeries?: boolean;
   ns: string;
   openInsertDocumentDialog?: CrudActions['openInsertDocumentDialog'];
   pathChanged: (path: (string | number)[], types: TableHeaderType[]) => void;
@@ -87,7 +94,6 @@ export type DocumentTableViewProps = {
   replaceDoc: GridActions['replaceDoc'];
   resetColumns: GridActions['resetColumns'];
   removeDocument: CrudActions['removeDocument'];
-  replaceDocument: CrudActions['replaceDocument'];
   updateDocument: CrudActions['updateDocument'];
   start: number;
   store: Pick<CrudStore, 'gridStore'>;
@@ -96,7 +102,11 @@ export type DocumentTableViewProps = {
   darkMode?: boolean;
   compactDocuments?: boolean;
   onDraftStart?: () => void;
+  onUpdateQuery?: DocumentList.UpdateFieldQuery;
+  getFilter?: () => Record<string, unknown> | undefined;
   pinnedColumns?: (string | number)[];
+  found?: LoadedSearchTarget;
+  onlyChosen?: boolean;
   onPinnedColumnsChange?: (next: (string | number)[]) => void;
   columnWidths: Record<string, number>;
   onColumnWidthChange: (newColumnWidths: Record<string, number>) => void;
@@ -291,7 +301,13 @@ function useGridViewport(box: React.RefObject<HTMLDivElement>) {
       node.removeEventListener('scrollend', onScrollEnd);
     };
   }, [box, update]);
-  return { ...size, observeElementOffset, onScroll, direction };
+  return {
+    ...size,
+    observeElementOffset,
+    onScroll,
+    direction,
+    syncOffset: update,
+  };
 }
 
 // The available center changes with pins and resizing even when the grid
@@ -349,6 +365,9 @@ type CellContext = {
 function plainValue(value: Element) {
   const type = value.currentType;
   if (type === 'Array' || type === 'Object') return collectionLabel(value);
+  if (type === 'ObjectId' && value.currentValue instanceof ObjectId) {
+    return renderBSONCellValue(type, value.currentValue);
+  }
   const formatted = formatBSONCellText<Element['currentType']>(
     type,
     value.currentValue
@@ -388,11 +407,13 @@ const BodyCell = React.memo(function BodyCell({
   colors,
   column: { field, style, index },
   focused,
+  found,
   isActive,
   showActions,
 }: CellContext & {
   column: VisibleColumn;
   focused: boolean;
+  found?: boolean;
   isActive: boolean;
   showActions: boolean;
 }) {
@@ -429,6 +450,7 @@ const BodyCell = React.memo(function BodyCell({
       role="gridcell"
       aria-colindex={index + 1}
       data-field={fieldKey(field)}
+      data-loaded-search-match={found || undefined}
       data-collection-link={collectionLink}
       className={cx(
         collectionLink && collectionLinkValueStyles,
@@ -481,6 +503,7 @@ const BodyRow = React.memo(function BodyRow({
   active,
   editorRevision,
   focusedColumn,
+  foundColumn,
   editing,
   linkFields,
   cells,
@@ -494,6 +517,7 @@ const BodyRow = React.memo(function BodyRow({
   columns: VisibleColumn[];
   active?: string;
   focusedColumn?: string;
+  foundColumn?: string;
 }) {
   const [hovered, setHovered] = useState<string>();
   const interactive = hovered === entry.doc.uuid;
@@ -514,6 +538,8 @@ const BodyRow = React.memo(function BodyRow({
       role="row"
       onMouseEnter={activate}
       data-testid={TEST_IDS.row}
+      data-loaded-search-table-row
+      data-id={entry.doc.uuid}
       data-document-index={documentIndex}
       aria-rowindex={rowIndex}
       className="table-view-row"
@@ -535,6 +561,9 @@ const BodyRow = React.memo(function BodyRow({
             active === column.field.id ? editorRevision : undefined
           }
           focused={focusedColumn === column.field.id}
+          found={
+            foundColumn && foundColumn === column.field.id ? true : undefined
+          }
           showActions={
             column.field.kind === 'actions' &&
             (interactive || focusedColumn !== undefined)
@@ -583,11 +612,17 @@ function useRowSlots(ids: string[]) {
 
 function DocumentTableView(props: DocumentTableViewProps) {
   'use no memo';
-  const { snapshot, commands } = useDocumentTable(props);
-  const { entries, fields, active } = snapshot;
+  const { timezone } = DocumentList.useBSONDisplayOptions();
+  const { snapshot, commands } = useDocumentTable({
+    ...props,
+    isEditable: props.isEditable && !props.isTimeSeries,
+  });
+  const { entries, fields: allFields, active } = snapshot;
   const {
     columnWidths,
     onColumnWidthChange,
+    onUpdateQuery,
+    getFilter,
     table: { path, types },
   } = props;
   const pathId = JSON.stringify(path);
@@ -600,17 +635,51 @@ function DocumentTableView(props: DocumentTableViewProps) {
       setLocalPins((current) => ({ ...current, [pathId]: keys })),
     [pathId]
   );
-  const changePins = props.onPinnedColumnsChange ?? setPathPins;
+  const hasLayout = props.onlyChosen !== undefined && !path.length;
+  const setPins = props.onPinnedColumnsChange ?? setPathPins;
+  const changePins = useCallback(
+    (keys: (string | number)[]) => {
+      if (!hasLayout || keys.length <= MAX_CHOSEN_FIELDS) setPins(keys);
+    },
+    [hasLayout, setPins]
+  );
   const pinning = useColumnPinning({
     pinned: props.pinnedColumns ?? localPins[pathId],
     onChange: changePins,
     path,
   });
+  const chosen = useMemo(() => new Set(pinning.left), [pinning.left]);
+  const only = hasLayout && props.onlyChosen;
+  const found = props.found;
+  const foundKey =
+    found && path.every((part, index) => found.path[index] === part)
+      ? found.path[path.length]
+      : undefined;
+  const fields = useMemo(() => {
+    if (!only || active || entries.some((entry) => entry.kind === 'footer')) {
+      return allFields;
+    }
+    return allFields.filter(
+      (field) =>
+        field.kind !== 'field' ||
+        chosen.has(field.key) ||
+        field.key === foundKey
+    );
+  }, [active, allFields, chosen, entries, foundKey, only]);
+  const noChosenFields =
+    only &&
+    !allFields.some((field) => field.kind === 'field' && chosen.has(field.key));
   const box = useRef<HTMLDivElement>(null);
   const linkFields = useContext(CollectionLinkFieldsContext);
   const linkMenu = useContext(CollectionLinkMenuContext);
-  const { width, height, observeElementOffset, onScroll, direction } =
-    useGridViewport(box);
+  const {
+    width,
+    height,
+    observeElementOffset,
+    onScroll,
+    direction,
+    syncOffset,
+  } = useGridViewport(box);
   const rowHeight = props.compactDocuments ? 26 : 28;
   const [cells] = useState(() => new Map<string, HTMLDivElement>());
   const [core] = useState(() => getCoreRowModel<Entry>());
@@ -649,10 +718,10 @@ function DocumentTableView(props: DocumentTableViewProps) {
     let space = width - NUMBER_WIDTH - ACTION_WIDTH - MIN_CENTER_WIDTH;
     function pin(field: Field) {
       const size = sizing[field.id] ?? DEFAULT_WIDTH;
-      if (space >= size) {
-        left.push(field.id);
-        space -= size;
-      }
+      if (space < size) return false;
+      left.push(field.id);
+      space -= size;
+      return true;
     }
     for (const f of fields) {
       if (f.kind === 'number') left.unshift(f.id);
@@ -662,10 +731,27 @@ function DocumentTableView(props: DocumentTableViewProps) {
     }
     for (const key of pinning.left) {
       const field = keys.get(key);
-      if (field) pin(field);
+      if (field && !pin(field) && hasLayout) break;
     }
     return { left, right };
-  }, [width, fields, sizing, pinning.left]);
+  }, [width, fields, sizing, pinning.left, hasLayout]);
+  const storedOrder = (orders ?? EMPTY_PATH_ORDERS)[pathId] ?? EMPTY_ORDER;
+  const columnOrder = useMemo(() => {
+    if (!hasLayout) return storedOrder;
+    const frozen = new Set(pins.left);
+    const byKey = new Map(
+      fields
+        .filter((field) => field.kind === 'field')
+        .map((field) => [field.key, field.id])
+    );
+    const first = pinning.left.flatMap((key) => {
+      const id = byKey.get(key);
+      return id && !frozen.has(id) ? [id] : [];
+    });
+    if (!first.length) return storedOrder;
+    const firstIds = new Set(first);
+    return [...first, ...storedOrder.filter((id) => !firstIds.has(id))];
+  }, [fields, hasLayout, pinning.left, pins.left, storedOrder]);
   const dragged = useRef<Field>();
   const resizeInfo = useRef<ColumnSizingInfoState>();
   const table = useReactTable({
@@ -676,7 +762,7 @@ function DocumentTableView(props: DocumentTableViewProps) {
     state: {
       columnPinning: pins,
       columnSizing: sizing,
-      columnOrder: (orders ?? EMPTY_PATH_ORDERS)[pathId] ?? EMPTY_ORDER,
+      columnOrder,
     },
     onColumnOrderChange: (updater) =>
       setOrders((current) => ({
@@ -716,12 +802,13 @@ function DocumentTableView(props: DocumentTableViewProps) {
       [...left, ...center, ...right].flatMap((col) => byId.get(col.id) ?? []),
     [left, center, right, byId]
   );
+  const getCountItem = useContext(DocumentList.FieldValueCountContext);
   useLayoutEffect(() => {
     const grid = box.current;
-    if (!grid || !linkMenu) return;
+    if (!grid || (!linkMenu && !onUpdateQuery && !getCountItem)) return;
     const ref = createContextMenuRef((event) => {
       if (!(event.target instanceof HTMLElement)) return [];
-      const cell = event.target.closest('[role="gridcell"]');
+      const cell = event.target.closest<HTMLElement>('[role="gridcell"]');
       const row = event.target.closest('[role="row"]');
       const entry =
         rows[Number(row?.getAttribute('aria-rowindex')) - 2]?.original;
@@ -733,17 +820,41 @@ function DocumentTableView(props: DocumentTableViewProps) {
         active?.uuid !== entry.doc.uuid &&
         !entry.doc.editing &&
         commands.value({ uuid: entry.doc.uuid, columnId: column.id });
-      const items = [
-        ...(element ? linkMenu.fieldItems(element) : []),
-        ...linkMenu.documentItems(entry.doc),
+      const queryItems =
+        element && onUpdateQuery
+          ? DocumentList.fieldQueryMenuItems(
+              element,
+              getFilter?.(),
+              onUpdateQuery
+            )
+          : [];
+      const countItem = element && getCountItem?.(element, cell ?? undefined);
+      if (countItem) queryItems.push(countItem);
+      const linkItems = [
+        ...(element ? (linkMenu?.fieldItems(element) ?? []) : []),
+        ...(linkMenu?.documentItems(entry.doc) ?? []),
       ];
-      return items.length
-        ? [{ telemetryLabel: 'Collection links', items }]
-        : [];
+      return [
+        ...(queryItems.length
+          ? [{ telemetryLabel: 'Element Field', items: queryItems }]
+          : []),
+        ...(linkItems.length
+          ? [{ telemetryLabel: 'Collection links', items: linkItems }]
+          : []),
+      ];
     });
     ref(grid);
     return () => ref(null);
-  }, [active, commands, linkMenu, rows, visualFields]);
+  }, [
+    active,
+    commands,
+    getFilter,
+    getCountItem,
+    linkMenu,
+    onUpdateQuery,
+    rows,
+    visualFields,
+  ]);
   const moveField = useCallback(
     (source: Field, target: Field) => {
       if (
@@ -752,10 +863,18 @@ function DocumentTableView(props: DocumentTableViewProps) {
         source.id === target.id
       )
         return;
-      if (pins.left.includes(target.id)) {
+      if (
+        hasLayout ? pinning.isPinned(target.key) : pins.left.includes(target.id)
+      ) {
         changePins(move(pinning.left, source.key, target.key));
       } else {
-        if (pins.left.includes(source.id)) pinning.unpin(source.key);
+        if (
+          hasLayout
+            ? pinning.isPinned(source.key)
+            : pins.left.includes(source.id)
+        ) {
+          pinning.unpin(source.key);
+        }
         table.setColumnOrder(
           move(
             visualFields.map((field) => field.id),
@@ -765,7 +884,7 @@ function DocumentTableView(props: DocumentTableViewProps) {
         );
       }
     },
-    [changePins, pinning, pins.left, table, visualFields]
+    [changePins, hasLayout, pinning, pins.left, table, visualFields]
   );
 
   // Column identity and geometry stay stable across changes to the visible slice.
@@ -864,6 +983,11 @@ function DocumentTableView(props: DocumentTableViewProps) {
     }),
     [cells, rowInfo, rowHeight, center, centerWidth, centerHeight]
   );
+  const foundColumn = found
+    ? (visualFields.find(
+        (field) => field.kind === 'field' && field.key === foundKey
+      )?.id ?? visualFields.find((field) => field.kind === 'number')?.id)
+    : undefined;
   const orderedModel = useMemo(
     () => ({ snapshot: { ...snapshot, fields: visualFields }, commands }),
     [snapshot, visualFields, commands]
@@ -912,6 +1036,23 @@ function DocumentTableView(props: DocumentTableViewProps) {
     observeElementOffset,
     observeElementRect: useCenterRect(centerWidth, centerHeight),
   });
+  const lastReveal = useRef<{ sequence: number; columnId: string }>();
+  useLayoutEffect(() => {
+    if (!found || !foundColumn) {
+      lastReveal.current = undefined;
+      return;
+    }
+    if (
+      lastReveal.current?.sequence === found.sequence &&
+      lastReveal.current.columnId === foundColumn
+    )
+      return;
+    const node = box.current;
+    if (!node || !width || !height) return;
+    viewport.reveal({ uuid: found.uuid, columnId: foundColumn });
+    syncOffset(node, false);
+    lastReveal.current = { sequence: found.sequence, columnId: foundColumn };
+  }, [found, foundColumn, viewport, syncOffset, width, height]);
   const visible = horizontal.getVirtualItems();
   // Add focus targets only outside the overscan range. Changing the range
   // extractor for every arrow would recreate the columns of every row.
@@ -1049,6 +1190,7 @@ function DocumentTableView(props: DocumentTableViewProps) {
               <HeaderComponent
                 field={field}
                 pinning={pinning}
+                pinLimit={hasLayout && pinning.left.length >= MAX_CHOSEN_FIELDS}
                 pinTabIndex={-1}
                 onResizeStart={
                   canResize
@@ -1064,7 +1206,7 @@ function DocumentTableView(props: DocumentTableViewProps) {
         })}
       </div>
     ),
-    [headers, mounted, moveField, pinning, table, visualFields]
+    [hasLayout, headers, mounted, moveField, pinning, table, visualFields]
   );
   const items = vertical.getVirtualItems();
   const slots = useRowSlots(items.map((item) => rows[item.index].id));
@@ -1083,10 +1225,14 @@ function DocumentTableView(props: DocumentTableViewProps) {
     >
       <div className={cx('table-view-wrapper', props.className)}>
         {breadcrumb}
+        {noChosenFields && (
+          <div>None of the chosen fields are on this page</div>
+        )}
         <div
           ref={box}
           {...keyboard.gridProps}
           onScroll={onScroll}
+          onPointerOver={(event) => showNumberDateTitle(event.target, timezone)}
           role="grid"
           aria-label="Documents"
           aria-rowcount={rows.length + 1}
@@ -1167,6 +1313,11 @@ function DocumentTableView(props: DocumentTableViewProps) {
                     }
                     colors={props.darkMode ? darkColors : lightColors}
                     cellEvents={keyboard.cellEvents}
+                    foundColumn={
+                      found && found.uuid === entry.doc.uuid
+                        ? foundColumn
+                        : undefined
+                    }
                   />
                 );
               })}

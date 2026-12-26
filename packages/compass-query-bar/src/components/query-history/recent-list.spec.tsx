@@ -6,6 +6,7 @@ import {
   screen,
   cleanup,
   userEvent,
+  within,
 } from '@mongodb-js/testing-library-compass';
 
 import { RecentList } from './recent-list';
@@ -16,6 +17,7 @@ function renderRecentList(
   return render(
     <RecentList
       onApply={props?.onApply || Sinon.spy()}
+      onOpenElsewhere={props?.onOpenElsewhere || Sinon.spy()}
       onDelete={props?.onDelete || Sinon.spy()}
       onSaveFavorite={props?.onSaveFavorite || Sinon.spy()}
       onFavorite={props?.onFavorite || Sinon.spy()}
@@ -50,6 +52,7 @@ describe('Recent List [Component]', function () {
               filter: { a: 1 },
               update: { $set: { a: 2 } },
               _lastExecuted: new Date(),
+              _connectionId: 'TEST',
             } as any,
           ],
         });
@@ -57,7 +60,7 @@ describe('Recent List [Component]', function () {
 
       it('does nothing when clicked', function () {
         const queryItem = screen.getByTestId('recent-query-list-item');
-        userEvent.click(queryItem);
+        userEvent.click(within(queryItem).getAllByRole('button')[0]);
 
         expect(onApplySpy).to.not.be.called;
       });
@@ -77,6 +80,7 @@ describe('Recent List [Component]', function () {
               filter: { a: 1 },
               update: { $set: { a: 2 } },
               _lastExecuted: new Date(),
+              _connectionId: 'TEST',
             } as any,
           ],
         });
@@ -84,7 +88,7 @@ describe('Recent List [Component]', function () {
 
       it('calls on apply when clicked', function () {
         const queryItem = screen.getByTestId('recent-query-list-item');
-        userEvent.click(queryItem);
+        userEvent.click(within(queryItem).getAllByRole('button')[0]);
 
         expect(onApplySpy).to.have.been.called;
         expect(onUpdateRecentChoosenSpy).to.have.been.called;

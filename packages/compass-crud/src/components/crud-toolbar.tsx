@@ -1,4 +1,10 @@
-import React, { useCallback, useMemo, useLayoutEffect, useRef } from 'react';
+import React, {
+  useCallback,
+  useMemo,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import { useTelemetry } from '@mongodb-js/compass-telemetry/provider';
 
 import {
@@ -7,14 +13,19 @@ import {
   DropdownMenuButton,
   Icon,
   IconButton,
+  InteractivePopover,
+  palette,
+  useDarkMode,
   SpinLoader,
   css,
   cx,
   spacing,
   WarningSummary,
   ErrorSummary,
-  Select,
-  Option,
+  Menu,
+  MenuItem,
+  MenuSeparator,
+  fontFamilies,
   SignalPopover,
   useContextMenuGroups,
   Tooltip,
@@ -30,11 +41,11 @@ import {
 } from '@mongodb-js/compass-workspaces/provider';
 import { QueryBar } from '@mongodb-js/compass-query-bar';
 import { useConnectionInfoRef } from '@mongodb-js/compass-connections/provider';
-import { type DocumentView } from '../stores/crud-store';
+import { isFindTimeout, type DocumentView } from '../stores/crud-store';
 import {
-  DOCUMENT_NARROW_ICON_BREAKPOINT,
-  getIconBreakpoint,
-} from '../constants/document-narrow-icon-breakpoint';
+  compactActionGlyphStyles,
+  quietButtonStyles,
+} from './crud-toolbar-styles';
 import { BulkActionsMenu } from './bulk-actions-menu';
 import { AddDataMenu } from './add-data-menu';
 import { ViewSwitcher } from './view-switcher';
@@ -64,46 +75,72 @@ const compactCrudBarStyles = css({
 const crudBarStyles = css({
   width: '100%',
   display: 'flex',
-  gap: spacing[200],
   justifyContent: 'space-between',
+  alignItems: 'center',
   flexWrap: 'wrap',
-  rowGap: spacing[100],
+  gap: '4px 8px',
+  '--crud-control-hover': palette.gray.light2,
+});
+const darkCrudBarStyles = css({
+  '--crud-control-hover': palette.gray.dark4,
 });
 
 const toolbarLeftActionStyles = css({
   display: 'flex',
   alignItems: 'center',
-  gap: spacing[200],
+  gap: 2,
 });
 
 const toolbarRightActionStyles = css({
   display: 'flex',
+  flex: '1 1 0',
+  minWidth: 'min-content',
+  justifyContent: 'flex-end',
   alignItems: 'center',
-  gap: spacing[200],
-});
-
-const prevNextStyles = css({
-  display: 'flex',
-  alignItems: 'center',
-});
-
-const exportCollectionButtonStyles = css({
+  gap: '0.25em',
+  fontSize: 13,
   whiteSpace: 'nowrap',
-});
-
-const exportCodeButtonTextStyles = css({
-  [`@container ${WorkspaceContainer.toolbarContainerQueryName} (width < ${DOCUMENT_NARROW_ICON_BREAKPOINT})`]:
+  [`@container ${WorkspaceContainer.toolbarContainerQueryName} (width < 500px)`]:
     {
-      display: 'none',
+      flexBasis: '100%',
     },
 });
 
-const outputOptionsButtonStyles = css({
-  whiteSpace: 'nowrap',
+const pageInfoStyles = css({
+  display: 'flex',
+  alignItems: 'center',
+  gap: spacing[100],
+  flexShrink: 0,
+  fontFamily: fontFamilies.default,
+  fontSize: 13,
+  fontVariantNumeric: 'tabular-nums',
 });
 
-const docsPerPageOptionStyles = css({
-  width: spacing[1600] + spacing[300],
+const pageButtonStyles = css({
+  paddingBlock: 0,
+  paddingInline: '6px 0',
+  color: 'inherit',
+  font: 'inherit',
+  cursor: 'pointer',
+});
+
+const menuHeadingStyles = css({
+  padding: '4px 12px',
+  fontSize: 12,
+  fontWeight: 600,
+  color: palette.gray.dark1,
+});
+const darkMenuHeadingStyles = css({ color: palette.gray.light1 });
+
+const toolbarControlStyles = css({
+  display: 'flex',
+  alignItems: 'center',
+  flexShrink: 0,
+  gap: 2,
+});
+
+const viewControlStyles = css({
+  marginInlineStart: spacing[150],
 });
 
 const loaderContainerStyles = css({
@@ -117,41 +154,133 @@ const countUnavailableTextStyles = css({
   textUnderlineOffset: '3px',
 });
 
-type ExportDataOption = 'export-query' | 'export-full-collection';
+type ExportDataOption =
+  | 'export-query'
+  | 'export-full-collection'
+  | 'export-to-language'
+  | 'open-elsewhere';
 const exportDataActions: MenuAction<ExportDataOption>[] = [
-  { action: 'export-query', label: 'Export query results' },
-  { action: 'export-full-collection', label: 'Export the full collection' },
+  { action: 'export-query', label: 'Export query results…' },
+  { action: 'export-full-collection', label: 'Export the full collection…' },
+  { separator: true },
 ];
-
-type ExpandControlsOption = 'expand-all' | 'collapse-all';
-const expandControlsOptions: MenuAction<ExpandControlsOption>[] = [
-  { action: 'expand-all', label: 'Expand all documents' },
-  { action: 'collapse-all', label: 'Collapse all documents' },
-];
+const exportToLanguage: MenuAction<ExportDataOption> = {
+  action: 'export-to-language',
+  label: 'Export query as code…',
+};
+const openElsewhere: MenuAction<ExportDataOption> = {
+  action: 'open-elsewhere',
+  label: 'Open query in another connection…',
+};
+const pageSizes = [25, 50, 75, 100];
 
 const OUTDATED_WARNING = `The content is outdated and no longer in sync
 with the current query. Press "Find" again to see the results for
 the current query.`;
 
-// From https://github.com/mongodb/mongo/blob/master/src/mongo/base/error_codes.yml#L86
-const ERROR_CODE_OPERATION_TIMED_OUT = 50;
+const collectionScanLight = css({ color: palette.yellow.dark3 });
+const collectionScanDark = css({ color: palette.yellow.light2 });
+const queryFactsContainerStyles = css({
+  flex: '0 1 auto',
+  minWidth: 0,
+  maxWidth: 210,
+  overflow: 'hidden',
+  whiteSpace: 'nowrap',
+});
+const queryFactsStyles = css({
+  display: 'block',
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  fontSize: 13,
+  color: 'inherit',
+  [`@container ${WorkspaceContainer.toolbarContainerQueryName} (width < 1040px)`]:
+    {
+      display: 'none',
+    },
+});
+const shortQueryFactsStyles = css({
+  display: 'none',
+  [`@container ${WorkspaceContainer.toolbarContainerQueryName} (width < 1040px)`]:
+    {
+      display: 'block',
+      overflow: 'hidden',
+      textOverflow: 'ellipsis',
+    },
+});
+const countButtonStyles = css({
+  background: 'none',
+  border: 0,
+  padding: 0,
+  color: 'inherit',
+  font: 'inherit',
+  cursor: 'pointer',
+});
+const errorActionsStyles = css({
+  display: 'flex',
+  alignItems: 'center',
+  flexWrap: 'wrap',
+  gap: spacing[200],
+  width: '100%',
+});
 
-const INCREASE_MAX_TIME_MS_HINT =
-  'Operation exceeded time limit. Please try increasing the maxTimeMS for the query in the expanded filter options.';
+const compactCountFormat = new Intl.NumberFormat(undefined, {
+  notation: 'compact',
+  maximumFractionDigits: 1,
+});
+const exactCountFormat = new Intl.NumberFormat();
+const countUnavailableMessage =
+  'The count is unavailable. Counting may have failed or exceeded its time limit.';
 
-const countUnavailableTooltipText = (maxTimeMS: number) =>
-  `The count is not available for this query. This can happen when the count operation fails or exceeds the maxTimeMS of ${maxTimeMS}.`;
-
-type ErrorWithPossibleCode = Error & {
-  code?: {
-    value: number;
-  };
-};
-
-function isOperationTimedOutError(err: ErrorWithPossibleCode) {
+function CountUnavailable({ onRetry }: { onRetry?: () => void }) {
+  const [open, setOpen] = useState(false);
+  if (!onRetry) {
+    return (
+      <Tooltip
+        trigger={
+          <span
+            data-testid="crud-document-count-unavailable"
+            className={countUnavailableTextStyles}
+          >
+            N/A
+          </span>
+        }
+      >
+        <Body>{countUnavailableMessage}</Body>
+      </Tooltip>
+    );
+  }
   return (
-    err.name === 'MongoServerError' &&
-    err.code?.value === ERROR_CODE_OPERATION_TIMED_OUT
+    <InteractivePopover<HTMLButtonElement>
+      open={open}
+      setOpen={setOpen}
+      trigger={({ ref, onClick, children }) => (
+        <>
+          <button
+            ref={ref}
+            type="button"
+            aria-label="Document count unavailable"
+            aria-expanded={open}
+            data-testid="crud-document-count-unavailable"
+            className={cx(countUnavailableTextStyles, countButtonStyles)}
+            onClick={onClick}
+          >
+            N/A
+          </button>
+          {children}
+        </>
+      )}
+    >
+      <Body>{countUnavailableMessage}</Body>
+      <Button
+        size="xsmall"
+        onClick={() => {
+          setOpen(false);
+          onRetry();
+        }}
+      >
+        Count again
+      </Button>
+    </InteractivePopover>
   );
 }
 
@@ -159,14 +288,22 @@ export type CrudToolbarProps = {
   activeDocumentView: DocumentView;
   count?: number;
   end: number;
-  error?: ErrorWithPossibleCode | null;
+  error?: Error | null;
   getPage: (page: number) => void;
   insertDataHandler: (openInsertKey: 'insert-document' | 'import-file') => void;
   instanceDescription: string;
   isWritable: boolean;
   isFetching: boolean;
   isMockDataGeneratorEligible?: boolean;
-  lastCountRunMaxTimeMS: number;
+  estimatedCount?: number;
+  retryingCount?: boolean;
+  onRetryCount?: () => void;
+  onStopCount?: () => void;
+  onRetryFind?: () => void;
+  onExplainFind?: () => void;
+  queryTimeMS?: number;
+  queryIndex?: string;
+  queryCollectionScan?: 'all' | 'some';
   loadingCount: boolean;
   loadingMore?: number;
   onStopLoading: () => void;
@@ -182,11 +319,14 @@ export type CrudToolbarProps = {
   page: number;
   readonly: boolean;
   canRunBulk?: boolean;
+  bulkWriteBlockedReason?: string;
   refreshDocuments: (onApply?: boolean, refreshStats?: boolean) => void;
   hasUnsavedEdits?: () => boolean;
   resultId: string;
   start: number;
+  onSearchLoaded?: () => void;
   viewSwitchHandler: (view: DocumentView) => void;
+  fieldsMenu?: React.ReactNode;
   insights?: Signal;
   queryLimit?: number;
   querySkip?: number;
@@ -231,7 +371,15 @@ const CrudToolbar: React.FunctionComponent<CrudToolbarProps> = ({
   isWritable,
   isFetching,
   isMockDataGeneratorEligible,
-  lastCountRunMaxTimeMS,
+  estimatedCount,
+  retryingCount,
+  onRetryCount,
+  onStopCount,
+  onRetryFind,
+  onExplainFind,
+  queryTimeMS,
+  queryIndex,
+  queryCollectionScan,
   loadingCount,
   loadingMore = 0,
   onStopLoading,
@@ -247,11 +395,14 @@ const CrudToolbar: React.FunctionComponent<CrudToolbarProps> = ({
   page,
   readonly,
   canRunBulk = true,
+  bulkWriteBlockedReason,
   refreshDocuments,
   hasUnsavedEdits,
   resultId,
   start,
   viewSwitchHandler,
+  onSearchLoaded,
+  fieldsMenu,
   insights,
   queryLimit,
   querySkip,
@@ -261,8 +412,13 @@ const CrudToolbar: React.FunctionComponent<CrudToolbarProps> = ({
   const track = useTelemetry();
   const connectionInfoRef = useConnectionInfoRef();
   const compact = usePreference('compactDocuments');
+  const darkMode = useDarkMode();
+  const timedOut = error && isFindTimeout(error);
   const isImportExportEnabled = usePreference('enableImportExport');
 
+  const [pageOptionsOpen, setPageOptionsOpen] = useState(false);
+  const countLabel =
+    typeof count === 'number' ? exactCountFormat.format(count) : undefined;
   const remaining =
     typeof count === 'number'
       ? Math.min(loadingMore, count - end)
@@ -328,6 +484,7 @@ const CrudToolbar: React.FunctionComponent<CrudToolbarProps> = ({
         json: () => viewSwitchHandler('JSON'),
         table: () => viewSwitchHandler('Table'),
         refresh: onClickRefreshDocuments,
+        searchLoaded: onSearchLoaded,
         insert:
           !readonly && isWritable
             ? () => insertDataHandler('insert-document')
@@ -336,6 +493,7 @@ const CrudToolbar: React.FunctionComponent<CrudToolbarProps> = ({
     },
     [
       viewSwitchHandler,
+      onSearchLoaded,
       onClickRefreshDocuments,
       readonly,
       isWritable,
@@ -345,8 +503,8 @@ const CrudToolbar: React.FunctionComponent<CrudToolbarProps> = ({
 
   const enableExplainPlan = usePreference('enableExplainPlan');
   const shouldDisableBulkOp = useMemo(
-    () => !canRunBulk || querySkip || queryLimit,
-    [canRunBulk, querySkip, queryLimit]
+    () => !canRunBulk || !!bulkWriteBlockedReason || querySkip || queryLimit,
+    [canRunBulk, bulkWriteBlockedReason, querySkip, queryLimit]
   );
 
   const contextMenuRef = useContextMenuGroups(
@@ -438,6 +596,18 @@ const CrudToolbar: React.FunctionComponent<CrudToolbarProps> = ({
     ]
   );
 
+  const collectionScan =
+    queryCollectionScan === 'all'
+      ? 'whole collection scanned'
+      : queryCollectionScan
+        ? 'collection scan on some shards'
+        : undefined;
+  const queryFacts =
+    queryTimeMS !== undefined && !error
+      ? `${queryTimeMS} ms${collectionScan ? ` · ${collectionScan}` : queryIndex ? ` · index ${queryIndex}` : ''}`
+      : undefined;
+  const scanColor = darkMode ? collectionScanDark : collectionScanLight;
+
   return (
     <div
       className={cx(crudToolbarStyles, compact && compactToolbarStyles)}
@@ -459,7 +629,13 @@ const CrudToolbar: React.FunctionComponent<CrudToolbarProps> = ({
         <DocumentCommandsHandler collect={collectCommands} />
       </div>
 
-      <div className={cx(crudBarStyles, compact && compactCrudBarStyles)}>
+      <div
+        className={cx(
+          crudBarStyles,
+          darkMode && darkCrudBarStyles,
+          compact && compactCrudBarStyles
+        )}
+      >
         <div className={toolbarLeftActionStyles}>
           {!readonly && (
             <AddDataMenu
@@ -474,120 +650,182 @@ const CrudToolbar: React.FunctionComponent<CrudToolbarProps> = ({
               isWritable={isWritable && !shouldDisableBulkOp}
               disabledTooltip={
                 isWritable
-                  ? 'Remove limit and skip in your query to perform a bulk operation'
+                  ? (bulkWriteBlockedReason ??
+                    'Remove limit and skip in your query to perform a bulk operation')
                   : instanceDescription
               }
               onUpdate={onUpdateButtonClicked}
               onDelete={onDeleteButtonClicked}
             ></BulkActionsMenu>
           )}
-          {isImportExportEnabled && (
-            <DropdownMenuButton<ExportDataOption>
-              data-testid="crud-export-collection"
-              actions={exportDataActions}
-              onAction={(action: ExportDataOption) =>
-                openExportFileDialog(action === 'export-full-collection')
-              }
-              buttonText="Export Data"
-              buttonProps={{
-                className: exportCollectionButtonStyles,
-                size: 'xsmall',
-                leftGlyph: <Icon glyph="Export" />,
-              }}
-              narrowBreakpoint={getIconBreakpoint(compact)}
-            />
-          )}
-          <Button
-            onClick={onOpenExportToLanguage}
-            title="Export query to language"
-            aria-label="Export query to language"
-            data-testid="crud-export-to-language-button"
-            className={exportCollectionButtonStyles}
-            size="xsmall"
-            leftGlyph={<Icon glyph="Code" />}
-          >
-            {!compact && (
-              <span className={exportCodeButtonTextStyles}>Export Code</span>
-            )}
-          </Button>
+          <DropdownMenuButton<ExportDataOption>
+            data-testid="crud-export-collection"
+            actions={[
+              ...(isImportExportEnabled ? exportDataActions : []),
+              exportToLanguage,
+              openElsewhere,
+            ]}
+            onAction={(action) => {
+              if (action === 'export-to-language') onOpenExportToLanguage();
+              else if (action === 'open-elsewhere')
+                queryCommands.current?.elsewhere?.();
+              else openExportFileDialog(action === 'export-full-collection');
+            }}
+            buttonText="Export"
+            buttonProps={{
+              'aria-label': 'Export',
+              className: quietButtonStyles,
+              size: 'xsmall',
+              leftGlyph: (
+                <Icon className={compactActionGlyphStyles} glyph="Export" />
+              ),
+            }}
+            narrowBreakpoint="760px"
+          />
           {insights && <SignalPopover signals={insights} />}
         </div>
         <div className={toolbarRightActionStyles}>
-          <Select
-            data-testid="crud-document-per-page-selector"
-            size="xsmall"
-            disabled={isFetching}
-            allowDeselect={false}
-            dropdownWidthBasis="option"
-            aria-label="Update number of documents per page"
-            value={`${docsPerPage}`}
-            onChange={(value: string) =>
-              runWithDiscardConfirmation(() =>
-                updateMaxDocumentsPerPage(parseInt(value))
-              )
-            }
+          <div
+            className={pageInfoStyles}
+            data-testid="crud-document-count-display"
           >
-            {['25', '50', '75', '100'].map((value) => (
-              <Option
-                className={docsPerPageOptionStyles}
-                key={value}
-                value={value}
+            <Menu
+              data-testid="crud-page-options"
+              open={pageOptionsOpen}
+              setOpen={setPageOptionsOpen}
+              justify="end"
+              trigger={
+                <button
+                  type="button"
+                  data-testid="crud-document-per-page-selector"
+                  aria-label={`${start} to ${end}${countLabel ? ` of ${countLabel}` : ''} documents, page options`}
+                  title="Page options"
+                  className={cx(quietButtonStyles, pageButtonStyles)}
+                >
+                  {`${start}–${end}`}
+                  {countLabel && ` of ${countLabel}`}
+                </button>
+              }
+            >
+              <li
+                className={cx(
+                  menuHeadingStyles,
+                  darkMode && darkMenuHeadingStyles
+                )}
+                role="presentation"
               >
-                {value}
-              </Option>
-            ))}
-          </Select>
-          <Body data-testid="crud-document-count-display">
-            {start} – {end}{' '}
-            {!loadingCount && (
+                Documents per page
+              </li>
+              {pageSizes.map((size) => (
+                <MenuItem
+                  key={size}
+                  data-testid={`crud-page-size-${size}`}
+                  active={size === docsPerPage}
+                  disabled={isFetching}
+                  onClick={() => {
+                    setPageOptionsOpen(false);
+                    if (size === docsPerPage) return;
+                    runWithDiscardConfirmation(() =>
+                      updateMaxDocumentsPerPage(size)
+                    );
+                  }}
+                >
+                  {size}
+                </MenuItem>
+              ))}
+              <MenuSeparator />
+              <MenuItem
+                data-testid="crud-expand-all-documents"
+                disabled={activeDocumentView === 'Table'}
+                onClick={() => {
+                  setPageOptionsOpen(false);
+                  onExpandAllClicked();
+                }}
+              >
+                Expand all documents
+              </MenuItem>
+              <MenuItem
+                data-testid="crud-collapse-all-documents"
+                disabled={activeDocumentView === 'Table'}
+                onClick={() => {
+                  setPageOptionsOpen(false);
+                  onCollapseAllClicked();
+                }}
+              >
+                Collapse all documents
+              </MenuItem>
+            </Menu>
+            {!countLabel && (estimatedCount !== undefined || !loadingCount) && (
               <span>
                 {'of '}
-                {count ?? (
+                {estimatedCount !== undefined ? (
                   <Tooltip
                     trigger={
-                      <span
-                        data-testid="crud-document-count-unavailable"
-                        className={countUnavailableTextStyles}
-                      >
-                        N/A
+                      <span className={countUnavailableTextStyles}>
+                        about{' '}
+                        {compactCountFormat
+                          .format(estimatedCount)
+                          .replace(/(\d)([KMBT])$/, '$1 $2')}
                       </span>
                     }
                   >
-                    <Body>
-                      {countUnavailableTooltipText(lastCountRunMaxTimeMS)}
-                    </Body>
+                    {exactCountFormat.format(estimatedCount)}
                   </Tooltip>
+                ) : (
+                  <CountUnavailable onRetry={onRetryCount} />
                 )}
               </span>
             )}
-            {remaining > 0 && <small> (loading {remaining} more)</small>}
-          </Body>
-          {remaining > 0 && (
-            <Button
-              size="xsmall"
-              aria-label="Stop loading more documents"
-              onClick={onStopLoading}
-            >
-              Stop
-            </Button>
-          )}
-          {loadingCount && (
-            <div className={loaderContainerStyles}>
-              <SpinLoader size="12px" title="Fetching document count…" />
+            {remaining > 0 && <small>(loading {remaining} more)</small>}
+          </div>
+          {queryFacts && (
+            <div className={queryFactsContainerStyles} title={queryFacts}>
+              <Body
+                className={cx(queryFactsStyles, collectionScan && scanColor)}
+              >
+                <span aria-hidden>· </span>
+                {queryFacts}
+              </Body>
+              <Body
+                className={cx(
+                  shortQueryFactsStyles,
+                  collectionScan && scanColor
+                )}
+              >
+                <span aria-hidden>· </span>
+                {collectionScan
+                  ? queryCollectionScan === 'all'
+                    ? 'full scan'
+                    : 'shard scan'
+                  : `${queryTimeMS} ms`}
+              </Body>
             </div>
           )}
-          {!loadingCount && !isFetching && (
-            <IconButton
-              aria-label="Refresh documents"
-              title="Refresh documents"
-              data-testid="refresh-documents-button"
-              onClick={onClickRefreshDocuments}
-            >
-              <Icon glyph="Refresh" />
-            </IconButton>
-          )}
+          <div className={toolbarControlStyles}>
+            {remaining > 0 && (
+              <Button
+                size="xsmall"
+                aria-label="Stop loading more documents"
+                onClick={onStopLoading}
+              >
+                Stop
+              </Button>
+            )}
+            {loadingCount && (
+              <div className={loaderContainerStyles}>
+                <SpinLoader size="12px" title="Fetching document count…" />
+              </div>
+            )}
+            {retryingCount && (
+              <Button
+                size="xsmall"
+                aria-label="Stop counting documents"
+                onClick={onStopCount}
+              >
+                Stop
+              </Button>
+            )}
 
-          <div className={prevNextStyles}>
             <IconButton
               data-testid="docs-toolbar-prev-page-btn"
               aria-label="Previous Page"
@@ -610,41 +848,47 @@ const CrudToolbar: React.FunctionComponent<CrudToolbarProps> = ({
             >
               <Icon glyph="ChevronRight" />
             </IconButton>
+            {!loadingCount && !isFetching && (
+              <IconButton
+                aria-label="Refresh documents"
+                title="Refresh documents"
+                data-testid="refresh-documents-button"
+                onClick={onClickRefreshDocuments}
+              >
+                <Icon glyph="Refresh" />
+              </IconButton>
+            )}
+
+            {fieldsMenu}
+            <div className={viewControlStyles}>
+              <ViewSwitcher
+                activeView={activeDocumentView}
+                onChange={viewSwitchHandler}
+              />
+            </div>
           </div>
-
-          <DropdownMenuButton<ExpandControlsOption>
-            data-testid="crud-export-collection"
-            actions={expandControlsOptions}
-            onAction={(action: ExpandControlsOption) =>
-              action === 'expand-all'
-                ? onExpandAllClicked()
-                : onCollapseAllClicked()
-            }
-            buttonText=""
-            buttonProps={{
-              className: outputOptionsButtonStyles,
-              size: 'xsmall',
-              title: 'Output Options',
-              ['aria-label']: 'Output Options',
-              disabled: activeDocumentView === 'Table',
-            }}
-          />
-
-          <ViewSwitcher
-            activeView={activeDocumentView}
-            onChange={viewSwitchHandler}
-          />
         </div>
       </div>
       {error && (
-        <ErrorSummary
-          data-testid="document-list-error-summary"
-          errors={
-            isOperationTimedOutError(error)
-              ? INCREASE_MAX_TIME_MS_HINT
-              : error.message
-          }
-        />
+        <div className={errorActionsStyles}>
+          <ErrorSummary
+            data-testid="document-list-error-summary"
+            errors={timedOut ? 'Operation exceeded time limit.' : error.message}
+          />
+          {onRetryFind && (
+            <Button
+              size="xsmall"
+              onClick={() => runWithDiscardConfirmation(onRetryFind)}
+            >
+              Try again with 5 minutes
+            </Button>
+          )}
+          {onExplainFind && enableExplainPlan && (
+            <Button size="xsmall" onClick={onExplainFind}>
+              Explain
+            </Button>
+          )}
+        </div>
       )}
       {outdated && !error && (
         <WarningSummary

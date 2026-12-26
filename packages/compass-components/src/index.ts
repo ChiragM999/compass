@@ -166,6 +166,7 @@ export {
   type FocusState,
 } from './hooks/use-focus-hover';
 export { resetGlobalCSS } from './utils/reset-global-css';
+export { thinScrollbarStyles } from './hooks/thin-scrollbar-styles';
 export { getScrollbarStyles, useScrollbars } from './hooks/use-scrollbars';
 export {
   withDarkMode,
@@ -210,6 +211,7 @@ export {
   formatBSONCellText,
   renderBSONCellValue,
 } from './components/bson-value';
+export { showNumberDateTitle } from './components/document-list/number-date';
 export * as DocumentList from './components/document-list';
 export { KeylineCard } from './components/keyline-card';
 export { variantColors as codePalette } from '@leafygreen-ui/code';

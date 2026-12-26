@@ -39,7 +39,8 @@ function debounceActions(actions) {
   };
 }
 
-// More at once would open more connections, which then stay open
+// Queries of the user share the connection pool with these requests. More at once
+// would make a query wait behind them, and open more connections that stay open
 const MAX_BACKGROUND_REQUESTS = 6;
 
 /**
