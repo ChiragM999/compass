@@ -8,25 +8,119 @@ https://github.com/user-attachments/assets/e48e97d9-5a80-45d5-be5c-7843c80ecf60
 
 The startup times in the video (2.46 s and 0.47 s) come from a real recording on the same laptop, one app after the other in a small window. Both apps had been opened before. The table below was measured in a full 4K window, so its startup times are higher.
 
-Download the unsigned installer for your system from [GitHub Releases](https://github.com/ChiragM999/compass/releases). Compass Fast keeps its own settings and saved connections. Telemetry, AI and Insights are off.
+Telemetry, AI and Insights are off. Compass Fast keeps its own settings and connections, so it can sit next to official Compass.
 
-**It never updates itself.** Security fixes for Electron and Compass only reach you when you install a newer version from that page.
+## Install
+
+Get the file for your system from the [latest release](https://github.com/ChiragM999/compass/releases/latest).
+
+| System                | File                                          |
+| --------------------- | --------------------------------------------- |
+| Debian, Ubuntu        | `compass-fast_1.54.1_amd64.deb`               |
+| Fedora, openSUSE      | `compass-fast-1.54.1.x86_64.rpm`              |
+| Windows               | `compass-fast-1.54.1-win32-x64.exe` or `.msi` |
+| macOS (Apple silicon) | `compass-fast-1.54.1-darwin-arm64.dmg`        |
+
+The installers are unsigned, so Windows and macOS will warn you. I use it on Linux. The Windows and macOS builds come straight from GitHub Actions and I haven't tried them.
+
+**It never updates itself.** Security fixes for Electron and Compass only reach you when you install a newer version.
 
 ## What's different
 
-- Right-click a saved connection and choose **Mark as Production** to lock writes in the desktop UI. Type the connection name to unlock writes in that window for 15 minutes. Mark each saved connection separately, even when two point to the same server.
-- Review conflicting edits before saving. If another change is detected during review, Compass asks again.
-- Explore large diagrams one collection at a time, browse groups, or switch to the full map. Follow sampling progress in the analysis log.
-- Split two tabs side by side. Drag between groups, move a tab with Ctrl+Alt+Left or Right, and focus a side with Ctrl+1 or Ctrl+2.
+### Safer edits
+
+- **Production lock.** Right-click a saved connection and choose **Mark as Production**. Writes are blocked until you type the connection name, which unlocks them in that window for 15 minutes. Disconnecting or restarting locks it again.
+- **Conflict review.** If someone else changed the document while you were editing, you see your values next to theirs before saving. Their changes to other fields are kept.
+- Refresh, paging, Find and closing a tab ask before dropping open edits.
+- A saved bulk update opened from My Queries keeps its filter. In official Compass 1.54.1 it could update the whole collection.
+- Numbers, dates, ObjectIds and UUIDs keep their type when you edit.
+
+**The embedded shell can still write to a locked connection.** The lock lives in this profile only, so mark every saved connection separately, even when two point to the same server. It can't cancel writes that were already sent. For protection on the server, use a read-only database role.
+
+### Follow an ID
+
 - Click an ID to preview the document it points to, or Ctrl/Cmd+click to open it. Click an `_id` to find what uses it.
-- Press Ctrl+P for tabs, databases, collections, pins and recents. Ctrl+Shift+P opens the command palette.
-- Hold Ctrl and tap Tab to cycle through a group. Middle-click to close a tab and Ctrl+Shift+T to reopen it. Ctrl+B toggles the sidebar.
-- Table view uses TanStack Table and Virtual. Pin columns per tab and nested path. The root `_id` starts pinned. Compact rows are optional.
-- Aggregations open at the last stage. CSV import handles rows in batches and preserves leading zeros.
+- Open linked documents in place, inside the document you're reading.
+- Paste an ID into Ctrl+P to look for it in every collection of the current database.
 
-**The embedded shell can still write.** The Production setting is local to this profile. It does not change MongoDB permissions or cancel writes already sent. Use a read-only database role when you need server-enforced protection.
+The links come from your Data Modeling diagrams or a small JSON file.
 
-## What I measured
+### Queries
+
+- Switch single conditions of a filter off and on without deleting them.
+- Paste a list of IDs into an empty filter to search for all of them.
+- Use date shortcuts like Today or Last 7 days, and add your own in Settings.
+- See why a filter is invalid.
+- Search older queries. You choose how many to keep, and whether to store their values.
+- Open the same query on another connection.
+- Keep an explain plan and compare it with the next one.
+
+### Documents and Table view
+
+- Ctrl+F searches the documents on the page.
+- Choose which fields to show, or count the values of a field.
+- Table view is rebuilt on TanStack Table and Virtual. Pin columns and move around with the keyboard. Compact rows are optional.
+- CSV import reads rows in batches and preserves leading zeros.
+
+### Large diagrams
+
+- Explore one collection at a time and follow its links, browse groups, or switch to the full map.
+- Automatic sampling decides how many documents to read per collection. The analysis log shows the progress.
+- Export the current view as a PNG.
+
+In my test a database with 380 collections was analysed in 25 seconds.
+
+### Tabs and keyboard
+
+| Keys                  | What it does                                     |
+| --------------------- | ------------------------------------------------ |
+| Ctrl+P                | Go to a tab, database, collection, pin or recent |
+| Ctrl+Shift+P          | Command palette                                  |
+| Ctrl+\\               | Split view, two tabs side by side                |
+| Ctrl+Alt+Left / Right | Move the tab to the other side                   |
+| Ctrl+1 / Ctrl+2       | Focus a side                                     |
+| Ctrl+Tab              | Hold Ctrl and tap Tab to switch tabs             |
+| Ctrl+Shift+T          | Reopen a closed tab                              |
+| Ctrl+B                | Show or hide the sidebar                         |
+
+Middle-click closes a tab. Aggregations open at the last stage.
+
+## What I made faster
+
+I measured each change when I made it, against official Compass or my build just before it. They come from different builds, so don't add them up. The [release notes](https://github.com/ChiragM999/compass/releases/latest) have the full list.
+
+| Area                          | What changed                                                                      |                     Result |
+| ----------------------------- | --------------------------------------------------------------------------------- | -------------------------: |
+| Startup                       | Compiled code is cached instead of compiling about 21 MB of JavaScript every time |             2,454 → 856 ms |
+| Connecting                    | The database helper starts early                                                  |               694 → 345 ms |
+| Opening a large collection    | Documents show up before the statistics arrive                                    |             1,268 → 445 ms |
+| Running a query               | Less work per result                                                              |               890 → 291 ms |
+| Opening Table view            | TanStack Table and Virtual instead of AG Grid                                     |               277 → 101 ms |
+| Switching tabs                | Only what changed is redrawn                                                      |                 66 → 32 ms |
+| Typing in a 20-stage pipeline | Other stages stay untouched                                                       |      16.5 → 3.0 ms per key |
+| Large explain plans           | Faster tree                                                                       |             1,505 → 242 ms |
+| Schema with 300 fields        | No timers or long text copies                                                     |             4,966 → 960 ms |
+| Creating a diagram            | Data Modeling reuses its analysis                                                 |               45.3 → 8.2 s |
+| Opening the shell             | The session starts on demand                                                      |         630 → about 200 ms |
+| Shell memory                  | No Babel for ordinary commands                                                    |                202 → 93 MB |
+| Importing 10,000 CSV rows     | Rows are read in groups                                                           |             1,928 → 639 ms |
+| Exporting 200,000 documents   | Smaller steps, so the window stays responsive                                     | longest freeze 550 → 17 ms |
+| Remote servers                | Replies are compressed                                                            |    one page 4,866 → 585 KB |
+
+Closed tabs really free their memory, and hidden tabs stop polling the server.
+
+## Bugs I fixed
+
+- On encrypted or sharded collections, an edit that lost against someone else's change was shown as saved.
+- Writes the server did not confirm were shown as successful.
+- A slow old search could replace the results of a newer one.
+- A double-click could insert a document twice.
+- Passwords and addresses from connections stay out of the logs.
+- A failed import now tells you how many documents were written.
+- Disabled aggregation stages keep their comments, and explain plans include later stages and the slowest shard.
+- The app asks before closing a shell with a draft or a running command.
+
+## Official Compass vs Compass Fast
 
 I ran the same 169 steps with up to 31 tabs on an i5-13500H laptop (P-cores, 4K at 120 Hz). These are medians of three runs, except for memory at startup, which uses five launches. The fork used a warmed startup cache.
 
@@ -50,9 +144,15 @@ I ran the same 169 steps with up to 31 tabs on an i5-13500H laptop (P-cores, 4K 
 | Schema scroll, average fps               |                      47 |          106 |
 | List scroll, average fps                 |                      80 |          101 |
 
-These measurements come from an earlier Linux build, before the new diagram tools and Production protection. The release installers were not benchmarked.
+These numbers come from my Linux build of 22 December, before the diagram tools, conflict review and the Production lock. I haven't benchmarked the installers.
 
 Some things got slower. The first time you open Export to Language takes about 40 ms longer. Exporting a small collection to JSON takes 0.15 to 0.2 s longer. If you fling through Schema very fast you can see fields appear a frame late.
+
+## Known issues
+
+- Some replacements need a separate read before the write. A change made in between can still be missed.
+- Some chained method calls in filters are now rejected. This comes from the stricter parser in upstream Compass.
+- CSV import skips blank rows without counting them. In a file with one column, that drops every empty value.
 
 ## Build from source
 

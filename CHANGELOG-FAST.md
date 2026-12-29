@@ -6,7 +6,12 @@ December 2026 · Includes upstream changes through [0c8a4df78](https://github.co
 
 - Mark a saved connection as Production to lock writes in the desktop UI. Type the connection name to unlock for 15 minutes. Disconnecting or restarting locks it again. Blocked writes require a retry. Shell commands can still write.
 - Review conflicting edits before saving. Some replacements require a separate read before the write, so a simultaneous change can still slip through.
-- Search the current page of documents, choose fields, count values and compare query plans.
+- Search the current page of documents (Ctrl+F), choose fields, count values and compare explain plans.
+- Open linked documents in place, inside the document you are reading.
+- Paste an ID into Ctrl+P to look for it in every collection of the current database.
+- Switch single filter conditions off and on, paste a list of IDs into the filter and use date shortcuts. An invalid filter now says why.
+- Search older queries, choose how many to keep and whether to store their values. Open the same query on another connection.
+- Suggest filter values from a local file (Settings).
 - Follow links, browse groups and export the current view as a PNG in large diagrams. Automatic sampling and the analysis log help track progress.
 - Merge upstream updates including Electron 45.8.2 and a stricter query parser. Some chained method calls in filters are now rejected.
 
